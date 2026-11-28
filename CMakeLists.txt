@@ -710,6 +710,11 @@ target_include_directories(atto_forge_checked_i64 INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(atto_forge_checked_i64 INTERFACE cxx_std_20)
 
+add_executable(native_call_slot_plan_test tests/native_call_slot_plan.cpp)
+target_link_libraries(native_call_slot_plan_test PRIVATE oresforge_core)
+target_compile_features(native_call_slot_plan_test PRIVATE cxx_std_20)
+add_test(NAME native_call_slot_plan_test COMMAND native_call_slot_plan_test)
+
 add_executable(checked_i64_test tests/checked_i64.cpp)
 target_link_libraries(checked_i64_test PRIVATE atto_forge_checked_i64)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
