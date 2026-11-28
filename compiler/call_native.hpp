@@ -52,6 +52,9 @@ struct Node {
   std::string name;
   std::vector<int> children;
   int callee = -1;
+  // Children are in lexical evaluation order; nonempty map is formal to source.
+  std::vector<std::string> actual_labels{};
+  std::vector<std::size_t> formal_sources{};
 };
 struct Function {
   std::string name;
