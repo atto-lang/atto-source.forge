@@ -43,6 +43,34 @@ bool reserved_predicate_word(std::string_view s) {
          s=="match" || s=="over" || s=="on";
 }
 
+// This binding computation is host-only; guest code projects evaluated slots.
+std::vector<std::size_t> bind_call_slots(const Node& node,const Function& target) {
+  if(node.children.size()!=target.parameters.size())throw std::runtime_error("function arity mismatch");
+  if(node.actual_labels.empty())return {};
+  const auto count=node.children.size();
+  if(count>kInternalArgs||node.actual_labels.size()!=count)throw std::runtime_error("invalid named actual metadata");
+  std::vector<std::size_t> plan(count,count);
+  bool named=false;
+  for(std::size_t i=0;i<count;++i) {
+    const auto& name=node.actual_labels[i];
+    std::size_t formal=i;
+    if(name.empty()) {
+      if(named)throw std::runtime_error("positional argument cannot follow named argument");
+    } else {
+      named=true;
+      const auto found=std::find(target.parameters.begin(),target.parameters.end(),name);
+      if(name=="_"||found==target.parameters.end())throw std::runtime_error("unknown named argument");
+      formal=static_cast<std::size_t>(found-target.parameters.begin());
+    }
+    if(plan[formal]!=count)throw std::runtime_error("duplicate argument binding");
+    plan[formal]=i;
+  }
+  if(!named||std::find(plan.begin(),plan.end(),count)!=plan.end())throw std::runtime_error("incomplete named argument plan");
+  return plan;
+}
+std::size_t source_for_formal(const Node& node,std::size_t formal) {
+  return node.formal_sources.empty()?formal:node.formal_sources.at(formal);
+}
 class Parser {
  public:
   explicit Parser(std::string_view text) : text_(text) { next(); }
@@ -69,8 +97,9 @@ class Parser {
         const auto found=names_.find(node.name);
         if (found==names_.end()) fail("unknown function");
         node.callee=found->second;
-        if (node.children.size()!=module_.functions.at(static_cast<std::size_t>(node.callee)).parameters.size())
-          fail("function arity mismatch");
+        node.formal_sources=bind_call_slots(node,module_.functions.at(static_cast<std::size_t>(node.callee)));
+        if(!node.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),node.name)!=fn.parameters.end())
+          fail("named callable target shadowed by parameter");
       }
     }
     for (auto& fn:module_.functions) for (auto& node:fn.nodes) {
@@ -162,6 +191,15 @@ class Parser {
     // misreporting them as malformed scalar function definitions.
     if (token_.text=="import")
       fail("source imports require verified module graph lowering");
+  }
+  std::string_view peek_next() {
+    const auto save_at=at_;
+    const auto save_token=token_;
+    next();
+    const auto result=token_.text;
+    at_=save_at;
+    token_=save_token;
+    return result;
   }
   bool take(std::string_view s) {
     if (token_.text!=s) return false;
@@ -622,9 +660,24 @@ class Parser {
       if(local_source_>=0 && name==local_name_)
         fail("scalar Result local is not callable");
       std::vector<int> args;
+      std::vector<std::string> labels;
+      bool named=false;
       if (token_.text!=")") {
         do {
+          std::string label;
+          if(!token_.text.empty() && letter(token_.text.front())) {
+            const auto separator=peek_next();
+            if(separator==":" || separator=="=") {
+              label=identifier();
+              if(take(":")) {
+                if(token_.text=="=")fail("Pair expressions are unsupported in scalar call arguments");
+              } else expect("=");
+              named=true;
+            }
+          }
+          if(named&&label.empty())fail("positional argument cannot follow named argument");
           const int arg=expr(d+1); args.push_back(arg);
+          labels.push_back(std::move(label));
           if(args.size()>kInternalArgs)fail("call argument budget exceeded");
           if(!take(","))break;
         }while(true);
@@ -635,6 +688,7 @@ class Parser {
       // rejects intrinsic binding if a source function/formal shadows Xor.
       if(name=="Xor" && std::any_of(args.begin(),args.end(),
                                     [&](int arg){return is_boolean(arg);})) {
+        if(named)fail("named Boolean intrinsic actuals are unsupported");
         if(args.size()!=2) fail("Boolean Xor requires two bool operands");
         if(!is_boolean(args[0])||!is_boolean(args[1]))
           fail("Boolean Xor requires two bool operands");
@@ -644,7 +698,9 @@ class Parser {
       const auto found=names_.find(name);
       const bool bool_target=found!=names_.end() &&
           module_.functions.at(static_cast<std::size_t>(found->second)).returns_bool;
-      return add(bool_target?Kind::BoolCall:Kind::Call,0,name,std::move(args));
+      const int id=add(bool_target?Kind::BoolCall:Kind::Call,0,name,std::move(args));
+      if(named)current_->nodes.at(static_cast<std::size_t>(id)).actual_labels=std::move(labels);
+      return id;
     }
     fail("expected callable expression");
   }
@@ -722,8 +778,10 @@ struct Evaluator {
       return option_visit(fn,n.children[pred?1u:2u],args,depth,local);
     }
     if(n.kind==Kind::OptionCall) {
+      std::vector<std::int64_t> source_vals;
+      for(int child:n.children) source_vals.push_back(visit(fn,child,args,depth,local));
       std::vector<std::int64_t> vals;
-      for(int child:n.children) vals.push_back(visit(fn,child,args,depth,local));
+      for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       return evaluate_option(static_cast<std::size_t>(n.callee),vals,depth+1);
     }
     throw std::runtime_error("invalid scalar Option opcode");
@@ -780,8 +838,10 @@ struct Evaluator {
       return visit(fn,n.children[pred ? 1u:2u],args,depth,local);
     }
     if(n.kind==Kind::Call || n.kind==Kind::ResultCall || n.kind==Kind::BoolCall) {
+      std::vector<std::int64_t> source_vals;
+      for (int arg:n.children)source_vals.push_back(visit(fn,arg,args,depth,local));
       std::vector<std::int64_t> vals;
-      for (int arg:n.children) vals.push_back(visit(fn,arg,args,depth,local));
+      for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       if(n.kind==Kind::ResultCall) {
         const auto result=evaluate_result(static_cast<std::size_t>(n.callee),vals,depth+1);
         if(result.status!=ArithmeticStatus::Ok) throw ResultFailure{result.status};
@@ -890,9 +950,9 @@ struct Native {
       const auto stack_bytes=((extra*8u+15u)/16u)*16u;
       if(stack_bytes)out<<"  subq $"<<stack_bytes<<", %rsp\n";
       for(std::size_t i=kEntryArgs;i<n.children.size();++i)
-        out<<"  movq "<<value_slot(n.children[i])<<", %rax\n  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
+        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", %rax\n  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
       for (std::size_t i=0;i<std::min(n.children.size(),kEntryArgs);++i)
-        out<<"  movq "<<value_slot(n.children[i])<<", "<<argument_reg(i)<<"\n";
+        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", "<<argument_reg(i)<<"\n";
       out<<"  movq -72(%rbp), %r8\n"
          <<"  addq $1, %r8\n"
          <<"  call .Lores_fn_"<<n.callee<<"\n";
@@ -1168,9 +1228,12 @@ void verify(const Module& m) {
           throw std::runtime_error("calls to scalar Option entry are unsupported");
         if(n.children.size()!=m.functions[static_cast<std::size_t>(n.callee)].parameters.size())
           throw std::runtime_error("function arity mismatch");
-        if(n.name!=m.functions[static_cast<std::size_t>(n.callee)].name)
-          throw std::runtime_error("callable target/name mismatch");
-      } else if(n.callee!=-1)throw std::runtime_error("unexpected callable target");
+        if(n.name!=target.name)throw std::runtime_error("callable target/name mismatch");
+        if(n.formal_sources!=bind_call_slots(n,target))throw std::runtime_error("invalid callable slot permutation");
+        if(!n.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),n.name)!=fn.parameters.end())
+          throw std::runtime_error("named callable target shadowed by parameter");
+      } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty())
+        throw std::runtime_error("unexpected callable target or slot metadata");
     }
     for(std::size_t i=0;i<fn.nodes.size();++i) {
       const unsigned expected=(i==static_cast<std::size_t>(fn.result))?0u:1u;
