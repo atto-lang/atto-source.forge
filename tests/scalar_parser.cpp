@@ -118,6 +118,27 @@ int main() {
   auto record = parse_source(
       R"(pub fnc main():int { let mut Record r = {foo:1}; r["foo"] = 3; return 0; })");
   assert(record.error == ParseError::unsupported_record);
+  // These are explicit, unlowered Record forms. Fail with the Record
+  // diagnostic and no AST, rather than generic scalar syntax.
+  for (const auto* source : {
+      "pub fnc main():int { const r=(:,a:42); return r.a; }",
+      "pub fnc main():int { const r=(:); return 42; }",
+      "pub fnc main():int { const r=(:,a); return r.a; }",
+      "pub fnc main():int { const r=(:a); return r.a; }",
+      "pub fnc main():int { const r={:a}; return r.a; }",
+      "pub fnc main():int { const r=.{a:42}; return r.a; }",
+      "pub fnc main():int { const r=(/* marker */:,a:42); return r.a; }"
+  }) {
+    const auto blocked = parse_source(source);
+    assert(!blocked.ok() && blocked.nodes.empty());
+    assert(blocked.error == ParseError::unsupported_record);
+  }
+  assert(parse_source("pub fnc main():int { return (42); }").ok());
+  assert(parse_source("/* (:,a:42) .{:a} */ pub fnc main():int {return 42;}").ok());
+  assert(parse_source(R"(pub fnc main():int {return "(:,a:42) .{:a}";})").error ==
+         ParseError::syntax);
+  assert(parse_source("pub fnc main():int {return . {a:42};}").error ==
+         ParseError::syntax);
   auto nominal = parse_source(
       R"(define struct Point as int foo; end pub fnc main():int { p["foo"] = 3; return 0; })");
   assert(nominal.error == ParseError::unsupported_index);
