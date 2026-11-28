@@ -530,6 +530,8 @@ class Parser {
     if (tok_.text=="model")
       error("MODEL_LOWERING_UNSUPPORTED: Forge requires typed nominal ModelGraph lowering");
     expect("fnc");
+    const bool angle_return=take("<");
+    if (angle_return) { expect("int"); expect(">"); }
     const std::string name=identifier();
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
@@ -553,10 +555,15 @@ class Parser {
       } while (true);
     }
     expect(")");
-    if (!take(":")) expect("->");
-    if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
-      error("tuple-v2 return requires typed ABI lowering");
-    expect("int");
+    if (angle_return) {
+      if (tok_.text==":" || tok_.text=="->")
+        error("E_RETURN_ANNOTATION: duplicate return type");
+    } else {
+      if (!take(":")) expect("->");
+      if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
+        error("tuple-v2 return requires typed ABI lowering");
+      expect("int");
+    }
     // Forge stage-0 still emits a single expression return. A double-colon
     // body cannot be interpreted as a braced function or a punctuation typo:
     // it needs ordered lexical locals, explicit return types and region-safe
