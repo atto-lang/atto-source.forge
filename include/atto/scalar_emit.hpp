@@ -102,6 +102,106 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
 }
 [[nodiscard]] inline std::optional<std::string> emit_cpp(const Parsed& p) {
   if (!validate_ast(p)) return std::nullopt;
+
+  if(p.flat_placement){
+    const auto& plan=*p.flat_placement;const auto shape=flat_shape(plan);if(!shape)return std::nullopt;
+    using K=FlatPlacement::Kind;
+    std::string code="#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <memory>\n#include <limits>\n";
+    auto ty=[](std::uint64_t width){return "std::int"+std::to_string(width*8)+"_t";};
+    auto literal=[](std::int64_t v)->std::string{
+      if(v==std::numeric_limits<std::int64_t>::min())return "std::numeric_limits<std::int64_t>::min()";
+      return std::to_string(v)+"LL";
+    };
+    const auto root=plan.owners.size()-1;
+    auto type_name=[&](std::size_t i){return i==root?std::string("AttoFlat"):"AttoNested"+std::to_string(i);};
+    for(std::size_t i=0;i<plan.owners.size();++i){
+      const auto name=type_name(i);code+="struct "+name+" {\n";
+      const auto& fields=plan.owners[i].fields;
+      for(std::size_t j=0;j<fields.size();++j){
+        const auto& field=fields[j].second;
+        code+="  "+(field.kind==layout::Kind::nominal?type_name(field.owner):ty(field.scalar.size))+" f"+std::to_string(j)+";\n";
+      }
+      const auto& lay=shape->layouts[i];
+      code+="};\nstatic_assert(sizeof("+name+")=="+std::to_string(lay.storage.size)+" && alignof("+name+")=="+std::to_string(lay.storage.align)+");\n";
+      for(std::size_t j=0;j<fields.size();++j)code+="static_assert(offsetof("+name+",f"+std::to_string(j)+")=="+std::to_string(lay.fields[j].offset)+");\n";
+    }
+    auto projection=[&](std::size_t i){
+      std::string s;for(auto cell:shape->leaves[i].path){if(!s.empty())s+=".";s+="f"+std::to_string(cell);}return s;
+    };
+    code+="int main(){\n  alignas(AttoFlat) std::byte storage[sizeof(AttoFlat)];\n  AttoFlat* live=nullptr;\n  [[maybe_unused]] const AttoFlat* slot=nullptr;\n";
+    std::size_t next=0;
+    for(const auto& s:plan.steps){
+      switch(s.kind){
+        case K::construct:
+          code+="  live=std::construct_at(reinterpret_cast<AttoFlat*>(storage)";
+          {
+            std::size_t cursor=0;
+            const auto aggregate=[&](auto&& self,std::size_t index)->std::string{
+              std::string out=type_name(index)+"{";
+              const auto& fields=plan.owners[index].fields;
+              for(std::size_t i=0;i<fields.size();++i){
+                if(i)out+=",";
+                const auto& field=fields[i].second;
+                if(field.kind==layout::Kind::nominal)out+=self(self,field.owner);
+                else out+="static_cast<"+ty(field.scalar.size)+">("+literal(s.values[cursor++])+")";
+              }
+              return out+"}";
+            };
+            code+=","+aggregate(aggregate,root);
+          }
+          code+=");\n";break;
+        case K::bind:code+="  slot=live;\n";break;
+        case K::copy_field:code+="  [[maybe_unused]] const std::int64_t v"+std::to_string(next++)+"=slot->"+projection(s.field)+";\n";break;
+        case K::detach:code+="  slot=nullptr;\n";break;
+        case K::destroy:code+="  std::destroy_at(live); live=nullptr;\n";break;
+        case K::free:code+="  // verified storage released at frame exit\n";break;
+      }
+    }
+    code+="  std::printf(\"%lld\\n\", static_cast<long long>(v"+std::to_string(plan.result[0]);
+    for(std::size_t i=1;i<plan.result.size();++i)code+="+v"+std::to_string(plan.result[i]);
+    code+="));\n  return 0;\n}\n";
+    if(code.size()>max_emitted_bytes)return std::nullopt;
+    return code;
+  }
+  if(p.point_placement){
+    using K=PointPlacement::Kind;
+    std::string code=R"(#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <memory>
+#include <limits>
+struct Point {
+  std::int64_t x,y;
+  Point(std::int64_t a,std::int64_t b) noexcept:x(a),y(b){}
+};
+static_assert(sizeof(Point)==16 && alignof(Point)==8);
+int main(){
+  alignas(Point) std::byte storage[sizeof(Point)];
+  Point* live=nullptr;
+  [[maybe_unused]] const Point* slot=nullptr;
+)";
+    auto literal=[](std::int64_t value)->std::string{
+      if(value==std::numeric_limits<std::int64_t>::min())return "std::numeric_limits<std::int64_t>::min()";
+      return std::to_string(value)+"LL";
+    };
+    std::size_t next=0;
+    for(const auto& s:p.point_placement->steps){
+      switch(s.kind){
+      case K::construct:
+        code+="  live=std::construct_at(reinterpret_cast<Point*>(storage),"+literal(s.x)+","+literal(s.y)+");\n";break;
+      case K::bind:code+="  slot=live;\n";break;
+      case K::copy_field:code+="  [[maybe_unused]] const std::int64_t v"+std::to_string(next++)+"=slot->"+(s.field?"y":"x")+";\n";break;
+      case K::detach:code+="  slot=nullptr;\n";break;
+      case K::destroy:code+="  std::destroy_at(live); live=nullptr;\n";break;
+      case K::free:code+="  // verified storage released at frame exit\n";break;
+      }
+    }
+    code+="  std::printf(\"%lld\\n\", static_cast<long long>(v"+std::to_string(p.point_placement->result[0]);
+    if(p.point_placement->result.size()==2)code+="+v"+std::to_string(p.point_placement->result[1]);
+    code+="));\n  return 0;\n}\n";
+    if(code.size()>max_emitted_bytes)return std::nullopt;
+    return code;
+  }
   for(const auto& n:p.nodes)if(n.op==Op::choose||n.op==Op::loop_value||n.op==Op::loop_group)return emit_lazy_cpp(p);
   std::string code = R"(#include <atto/checked_i64.hpp>
 #include <cstdio>
@@ -125,7 +225,9 @@ struct SpanScope {
   // user source never enter generated C++; the borrow is compiler-authenticated
   // and nonowning, and unref only invalidates this lexical handle.
   if (p.local) {
-    const auto initial = std::to_string(p.local->initial);
+    const auto initial = p.local->initial == std::numeric_limits<i64>::min()
+        ? "std::numeric_limits<atto::forge::i64>::min()"
+        : std::to_string(p.local->initial);
     code += "  const atto::forge::i64 __atto_place{" + initial + "};\n";
     code += "  const atto::forge::i64* __atto_borrow = &__atto_place;\n";
     code += "  const atto::forge::i64 __atto_copy = *__atto_borrow;\n";

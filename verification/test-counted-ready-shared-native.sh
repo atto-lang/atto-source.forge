@@ -81,9 +81,19 @@ prefix='suspends fnc main(): int { const Channel<int> a = Channel.new<int>(1); w
 body='const Future f = select { default: -> { return 20; } }; const Future batch = select(1) { when readch a: int n -> { return n; } }; const Array[int] values = await batch; const int extra = await select<int> { default: -> { return 2; } }; return (await f) + values[0] + extra; }'
 printf '%s%s\n' "$prefix" "$body" > "$work/raw-future.atto"
 "$compiler" --counted-ready-v1 "$work/raw-future.atto" > "$work/guest.cpp"
-clang++ -std=c++17 -O1 -pthread -I shared -S -emit-llvm "$work/guest.cpp" -o "$work/guest.ll"
-clang++ -O1 -pthread "$work/guest.ll" -o "$work/guest"
-test "$("$work/guest")" = 42
+c++ -std=c++17 -O2 -pthread -I shared -S "$work/guest.cpp" -o "$work/guest.s"
+c++ -pthread "$work/guest.s" -o "$work/guest"
+"$work/guest" > "$work/raw-gcc.out" 2> "$work/raw-gcc.err"
+printf '42\n' > "$work/raw-expected.out"
+cmp "$work/raw-expected.out" "$work/raw-gcc.out"
+test ! -s "$work/raw-gcc.err"
+# Preserve the alternate LLVM IR route from the competing PR.
+clang++ -std=c++17 -O1 -pthread -I shared -S -emit-llvm "$work/guest.cpp" -o "$work/raw-future.ll"
+test -s "$work/raw-future.ll"
+clang++ -O1 -pthread "$work/raw-future.ll" -o "$work/raw-future-clang"
+"$work/raw-future-clang" > "$work/raw-clang.out" 2> "$work/raw-clang.err"
+cmp "$work/raw-expected.out" "$work/raw-clang.out"
+test ! -s "$work/raw-clang.err"
 echo FORGE_SHARED_GUEST_PASS raw-future
 for body in \
   'const Future f = 42; return 42; }' \

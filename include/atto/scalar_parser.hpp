@@ -1,6 +1,10 @@
 #pragma once
+#include "measure_prelude.hpp"
 // Restricted native Atto scalar parser: one main() with a scalar return.
 #include "atto/scalar_lexer.hpp"
+#include "atto/reusable_slot.hpp"
+#include "atto/point_placement.hpp"
+#include "atto/flat_placement.hpp"
 #include "atto/decimal_i64.hpp"
 #include "atto/exact_quantity_scale.hpp"
 #include <algorithm>
@@ -27,14 +31,23 @@ struct Node {
   std::vector<LoopExit> exits{};
 };
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
   switch (error) {
     case ParseError::none: return "NONE";
     case ParseError::lexical: return "E_PARSE_LEXICAL";
+    case ParseError::source_bidi: return "E_SOURCE_BIDI";
+    case ParseError::bool_operand: return "E_BOOL_OPERAND";
+    case ParseError::duplicate_local: return "E_DUPLICATE_LOCAL";
+    case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
+    case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
+    case ParseError::spawn_options_unsupported: return "E_SPAWN_OPTIONS_UNSUPPORTED";
+    case ParseError::stdout_profile_unsupported: return "E_STDOUT_PROFILE_UNSUPPORTED";
+    case ParseError::io_direction_unsupported: return "E_IO_DIRECTION_UNSUPPORTED";
+    case ParseError::unsupported_continuous_pipe: return "E_UNSUPPORTED_CONTINUOUS_PIPE";
     case ParseError::pointer_profile: return "E_POINTER_PROFILE";
     case ParseError::syntax: return "E_PARSE_SYNTAX";
     case ParseError::literal_out_of_range: return "E_PARSE_RANGE";
@@ -100,11 +113,16 @@ struct Parsed {
   // Named entries open a scope. Empty entries close the innermost scope.
   // Remaining scopes close with the terminal scalar result or checked error.
   std::vector<std::optional<std::string>> trace_steps;
+  std::optional<ReusableSlot> reusable_slot;
+  std::optional<PointPlacement> point_placement;
+  std::optional<FlatPlacement> flat_placement;
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
   }
 };
-inline constexpr std::size_t max_nodes = 128;
+inline constexpr std::size_t max_nodes = 256;
+inline constexpr std::size_t max_strict_nodes = 128;
+inline constexpr std::size_t max_ordinary_bindings = 64;
 inline constexpr int max_parse_depth = 24;
 inline constexpr std::size_t max_trace_depth = 16;
 
@@ -122,6 +140,30 @@ inline constexpr std::size_t max_trace_depth = 16;
 [[nodiscard]] inline bool validate_ast(const Parsed& p) {
   if (!p.ok() || p.nodes.size() > max_nodes ||
       p.root != p.nodes.size() - 1) return false;
+  if(p.flat_placement){
+    const auto value=verify_flat_placement(*p.flat_placement);
+    if(!value||p.local||p.reusable_slot||p.point_placement||!p.trace_steps.empty()||p.nodes.size()!=1||
+       p.root!=0||p.nodes[0].op!=Op::literal||p.nodes[0].value!=*value||
+       p.nodes[0].left||p.nodes[0].right||p.nodes[0].upper||
+       !p.nodes[0].states.empty()||!p.nodes[0].effects.empty()||
+       !p.nodes[0].updates.empty()||!p.nodes[0].exits.empty())return false;
+  }
+  if (p.point_placement) {
+    const auto value=verify_point_placement(*p.point_placement);
+    if(!value||p.local||p.reusable_slot||!p.trace_steps.empty()||p.nodes.size()!=1||
+       p.root!=0||p.nodes[0].op!=Op::literal||p.nodes[0].value!=*value||
+       p.nodes[0].left||p.nodes[0].right||p.nodes[0].upper||
+       !p.nodes[0].states.empty()||!p.nodes[0].effects.empty()||
+       !p.nodes[0].updates.empty()||!p.nodes[0].exits.empty())return false;
+  }
+  if (p.reusable_slot) {
+    const auto value = verify_reusable_slot(*p.reusable_slot);
+    if (!value || p.local || !p.trace_steps.empty() || p.nodes.size() != 1 ||
+        p.root != 0 || p.nodes[0].op != Op::literal || p.nodes[0].value != *value ||
+        p.nodes[0].left || p.nodes[0].right || p.nodes[0].upper ||
+        !p.nodes[0].states.empty() || !p.nodes[0].effects.empty() ||
+        !p.nodes[0].updates.empty() || !p.nodes[0].exits.empty()) return false;
+  }
   if (p.local) {
     // A forged or mutated typed plan must not be allowed to change its
     // value, launder a raw address, or become an owning pointer. There is
@@ -419,7 +461,28 @@ class Parser {
   };
   std::vector<Range> ranges_;
   std::vector<std::pair<std::string_view,std::size_t>> bindings_;
+  using RecordFields = std::vector<std::pair<std::string_view,std::size_t>>;
+  // Only root-local const literal i64 records, never a runtime record handle.
+  std::vector<std::pair<std::string_view,RecordFields>> record_locals_;
+  // Distinct positional metadata; no runtime aggregate handle or name projection.
+  std::vector<std::pair<std::string_view,std::vector<std::size_t>>> tuple_locals_;
+  struct LocalPair { std::string_view name, key; std::size_t payload; };
+  // Distinct nominal source metadata; only the explicit value projection
+  // enters the checked scalar DAG. No key allocation or product ABI.
+  std::vector<LocalPair> pair_locals_;
+  // Boolean slots are admitted only by the ordinary typed predicate path.
+  // They never flow into the scalar numeric expression parser.
+  std::vector<std::size_t> boolean_slots_;
+  bool boolean_slot(std::size_t slot) const {
+    return std::find(boolean_slots_.begin(),boolean_slots_.end(),slot)!=boolean_slots_.end();
+  }
+  std::optional<std::size_t> boolean_binding(std::string_view spelling) const {
+    for(const auto& b:bindings_)if(b.first==spelling&&boolean_slot(b.second))return b.second;
+    return std::nullopt;
+  }
   std::vector<std::string_view> dimensions_;
+  std::vector<Dim> dimension_vectors_;
+  std::size_t base_dimensions_=0;
   struct Unit { std::string_view name; std::size_t dim; Scale scale; };
   std::vector<Unit> units_;
   struct Refinement { std::string_view name; Dim dim; Scale scale; i64 lo, hi; Width width=Width::i64; };
@@ -435,7 +498,7 @@ class Parser {
   };
   std::vector<Helper> helpers_;
   std::vector<std::pair<std::string_view,std::vector<std::size_t>>> strict_arrays_;
-  static constexpr int exponent_limit = 32;
+  static constexpr int exponent_limit = 64;
   [[nodiscard]] bool dimensionless(std::size_t n) const { return dims_[n] == Dim{} && scales_[n] == Scale{}; }
   [[nodiscard]] bool known_name(std::string_view n) const {
     for (auto d : dimensions_) if (d == n) return true;
@@ -455,16 +518,45 @@ class Parser {
   }
   [[nodiscard]] bool declarations() {
     while (name("define")) {
+      // Keep the shared file-local declaration bound; lexical and dimension
+      // limits are independent and remain in force.
+      if (dimensions_.size() + units_.size() >= 128) {fail(ParseError::unit_limit);return false;}
       const bool dimension = name("dimension");
       if ((!dimension && !name("unit")) || current().kind != Kind::name) return false;
       if (known_name(text())) {fail(ParseError::unit_duplicate);return false;}
       if(!declaration_name(text())) {fail(ParseError::unit_name);return false;}
       const auto n = text(); ++pos_;
       if (dimension) {
-        if (dimensions_.size() == Dim{}.size()) {fail(ParseError::unit_limit);return false;}
+        Dim vector{};
+        if(take(Kind::equals)){
+          if(strict_){fail(ParseError::verify_unsupported);return false;}
+          auto read_dim=[&]()->std::optional<Dim>{
+            if(current().kind!=Kind::name){fail(ParseError::unit_name);return std::nullopt;}
+            for(std::size_t i=0;i<dimensions_.size();++i)
+              if(dimensions_[i]==text()){++pos_;return dimension_vectors_[i];}
+            fail(ParseError::unit_name);return std::nullopt;
+          };
+          auto first=read_dim();if(!first)return false;vector=*first;
+          unsigned factors=1;
+          while(current().kind==Kind::star||current().kind==Kind::slash){
+            const bool divide=take(Kind::slash);if(!divide)(void)take(Kind::star);
+            if(++factors>128){fail(ParseError::unit_limit);return false;}
+            auto rhs=read_dim();if(!rhs)return false;
+            for(std::size_t i=0;i<vector.size();++i){
+              vector[i]+=divide?-(*rhs)[i]:(*rhs)[i];
+              if(vector[i]>exponent_limit||vector[i]<-exponent_limit){fail(ParseError::unit_limit);return false;}
+            }
+          }
+          if(vector==Dim{}){fail(ParseError::unit_dimension);return false;}
+          for(const auto& prior:dimension_vectors_)if(prior==vector){fail(ParseError::unit_dimension);return false;}
+        }else{
+          if(base_dimensions_==Dim{}.size()){fail(ParseError::unit_limit);return false;}
+          vector[base_dimensions_++]=1;
+        }
         dimensions_.push_back(n);
+        dimension_vectors_.push_back(vector);
       } else {
-        if (units_.size() == 32 || !take(Kind::colon) || current().kind != Kind::name) return false;
+        if (!take(Kind::colon) || current().kind != Kind::name) return false;
         std::size_t d = 0;
         while (d < dimensions_.size() && dimensions_[d] != text()) ++d;
         if (d == dimensions_.size()) {fail(ParseError::unit_name);return false;}
@@ -550,7 +642,7 @@ class Parser {
         const Unit* unit=nullptr;
         for (const auto& u:units_) if (u.name==text()) unit=&u;
         if (!unit) return false;
-        dim[unit->dim]=1;scale=unit->scale;++pos_;
+        dim=dimension_vectors_[unit->dim];scale=unit->scale;++pos_;
       }
       if (!take(Kind::semicolon)) return false;
       refinements_.push_back(Refinement{n,dim,scale,lo,hi,width});
@@ -574,7 +666,7 @@ class Parser {
     if (!dimensionless(n)) {fail(ParseError::unit_attachment);return false;}
     if(current().kind!=Kind::name){fail(ParseError::unit_name);return false;}
     for (const auto& u : units_) if (u.name == text()) {
-      dims_[n][u.dim] = 1; scales_[n]=u.scale; ++pos_; return true;
+      dims_[n] = dimension_vectors_[u.dim]; scales_[n]=u.scale; ++pos_; return true;
     }
     fail(ParseError::unit_name); return false;
   }
@@ -583,6 +675,17 @@ class Parser {
     fail(ParseError::unit_erasure); return false;
   }
   [[nodiscard]] const Token& current() const { return tokens_[pos_]; }
+  // Keep angle tokens separate in the lexer: nested type closers and
+  // unit/cast delimiters retain their existing grammar. Only recognize
+  // contiguous directional operators at scalar expression boundaries.
+  [[nodiscard]] bool direction_pair() const {
+    if (pos_ + 1 >= tokens_.size()) return false;
+    const auto& a = current();
+    const auto& b = tokens_[pos_ + 1];
+    return (a.kind == Kind::lt || a.kind == Kind::gt) &&
+           a.kind == b.kind && a.length == 1 && b.length == 1 &&
+           a.offset + a.length == b.offset;
+  }
   [[nodiscard]] std::string_view text() const {
     const auto& t = current();
     return source_.substr(t.offset, t.length);
@@ -609,7 +712,7 @@ class Parser {
     return name("int") || name("infer");
   }
   [[nodiscard]] std::optional<std::size_t> append(Node n) {
-    if (out_.nodes.size() >= max_nodes) {
+    if (out_.nodes.size() >= (strict_ ? max_strict_nodes : max_nodes)) {
       fail(ParseError::node_limit);
       return std::nullopt;
     }
@@ -670,7 +773,7 @@ class Parser {
           s=*scale;r=ranges_[n.left].binary(ranges_[n.right],n.op);
           for (std::size_t i = 0; i < d.size(); ++i) {
             d[i] = lhs[i] + (n.op == Op::mul ? rhs[i] : -rhs[i]);
-            if (d[i] > exponent_limit || d[i] < -exponent_limit) { fail(ParseError::syntax); return std::nullopt; }
+            if (d[i] > exponent_limit || d[i] < -exponent_limit) { fail(ParseError::unit_limit); return std::nullopt; }
           }
         } else if (!dimensionless(n.left) || !dimensionless(n.right)) {
           fail(ParseError::syntax); return std::nullopt;
@@ -723,7 +826,7 @@ class Parser {
   [[nodiscard]] std::optional<std::size_t> postfix(std::optional<std::size_t> result, bool compact = false, bool conversion = false) {
     if (!result) return std::nullopt;
     while (current().kind == Kind::double_colon || current().kind == Kind::dot ||
-           (compact && current().kind == Kind::lt && pos_ > 0 &&
+           (compact && current().kind == Kind::lt && !direction_pair() && pos_ > 0 &&
             tokens_[pos_-1].offset + tokens_[pos_-1].length == current().offset)) {
       const bool cast = take(Kind::double_colon);
       if (!cast && take(Kind::dot) && name("to_unit")) {
@@ -733,7 +836,7 @@ class Parser {
         const Unit* target=nullptr;
         for (const auto& u:units_) if (u.name==text()) target=&u;
         if (!target) { fail(ParseError::unit_name); return std::nullopt; }
-        Dim d{}; d[target->dim]=1;
+        Dim d=dimension_vectors_[target->dim];
         if (dims_[*result]!=d) { fail(ParseError::unit_dimension); return std::nullopt; }
         ++pos_;
         if (!take(Kind::gt)||!take(Kind::lparen)||!take(Kind::rparen)) { fail(ParseError::syntax); return std::nullopt; }
@@ -800,6 +903,10 @@ class Parser {
       if (!rhs) return std::nullopt;
       lhs = append(Node{op, *lhs, *rhs, 0});
       if (!lhs) return std::nullopt;
+    }
+    if (direction_pair()) {
+      fail(ParseError::io_direction_unsupported);
+      return std::nullopt;
     }
     return lhs;
   }
@@ -941,6 +1048,10 @@ class Parser {
 
   [[nodiscard]] std::optional<std::size_t> unary(int depth) {
     if (depth > max_parse_depth) { fail(ParseError::depth_limit); return std::nullopt; }
+    if (direction_pair()) {
+      fail(ParseError::io_direction_unsupported);
+      return std::nullopt;
+    }
     if(current().kind==Kind::name && text()=="Pair" && pos_+1<tokens_.size() && tokens_[pos_+1].kind==Kind::dot) return pair_projection(depth);
     if(current().kind==Kind::name && text()=="Entry" && pos_+1<tokens_.size() && tokens_[pos_+1].kind==Kind::dot) return entry_projection(depth);
     if (take(Kind::lt)) {
@@ -1083,8 +1194,33 @@ class Parser {
       return postfix(append(Node{Op::literal, 0, 0, *n}), true, true);
     }
     if(current().kind==Kind::name){
+      for(const auto& pair:pair_locals_)if(pair.name==text()){
+        ++pos_;
+        if(!take(Kind::dot)){fail(ParseError::pair_escape);return std::nullopt;}
+        if(!name("value")){fail(ParseError::pair_projection);return std::nullopt;}
+        return postfix(append(Node{Op::copy,pair.payload,0,0}));
+      }
+      for(const auto& tuple:tuple_locals_)if(tuple.first==text()){
+        ++pos_;
+        if(!take(Kind::lbracket)||current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+        const auto slot=parse_source_decimal(text());++pos_;
+        if(!take(Kind::rbracket)||!slot||*slot<0||
+           static_cast<std::uint64_t>(*slot)>=tuple.second.size()){
+          fail(ParseError::unbound_local);return std::nullopt;
+        }
+        return postfix(append(Node{Op::copy,tuple.second[static_cast<std::size_t>(*slot)],0,0}));
+      }
+      for(const auto& record:record_locals_)if(record.first==text()){
+        ++pos_;
+        if(!take(Kind::dot)||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
+        const auto field=text();++pos_;
+        for(const auto& entry:record.second)if(entry.first==field)
+          return postfix(append(Node{Op::copy,entry.second,0,0}));
+        fail(ParseError::unbound_local);return std::nullopt;
+      }
       for(const auto& h:helpers_)if(h.name==text()){++pos_;return call(h,depth+1);}
       for(const auto& b:bindings_)if(b.first==text()){
+        if(boolean_slot(b.second)){fail(ParseError::bool_operand);return std::nullopt;}
         const auto key=b.first;
         ++pos_;
         auto a=std::find_if(strict_arrays_.begin(),strict_arrays_.end(),[&](const auto& x){return x.first==key;});
@@ -1111,11 +1247,184 @@ class Parser {
       }
     }
     if(current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::lparen&&!refinements_.empty()){fail(ParseError::refinement_call);return std::nullopt;}
+    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){fail(ParseError::unbound_local);return std::nullopt;}
     fail(ParseError::syntax);
     return std::nullopt;
   }
+  // Deliberately bounded closed literal subset. All field payloads are
+  // typed integer literals; no implicit runtime allocation or owned alias.
+  [[nodiscard]] bool record_label(std::string_view n) const {
+    if(n.empty()||n.size()>64||(!(n[0]>='a'&&n[0]<='z')&&!portable_nonascii_name_start(unicode_at(n,0).value))||known_name(n))return false;
+    for(auto s:{"val","let","int","i64","i32","bool","float","string","void","return","self","main","fnc","pub","define","type","where","as","and","units","in","true","false","if","else","end","begin","while","loop","sync","task","await","suspends","infer","new","match","const","mut","using","unit","dimension","with","spawn","actor","class","record","struct","_"})if(n==s)return false;
+    return true;
+  }
+  [[nodiscard]] std::optional<std::string_view> local_pair_key() {
+    auto k=text();
+    if(current().kind==Kind::name&&record_label(k)){++pos_;return k;}
+    if(current().kind!=Kind::quoted||k.size()<2||k.front()!='"'||k.back()!='"'){
+      fail(ParseError::pair_key_type);return std::nullopt;
+    }
+    k=k.substr(1,k.size()-2);
+    for(unsigned char ch:k)if(ch<32||ch>126||ch==92||ch==36||ch==34){
+      fail(ParseError::pair_key_unsupported);return std::nullopt;
+    }
+    ++pos_;return k;
+  }
+  [[nodiscard]] bool local_pair_ahead() {
+    if(current().kind!=Kind::name||text()!="const"||pos_+2>=tokens_.size())return false;
+    if(tokens_[pos_+1].kind!=Kind::name)return false;
+    auto word_at=[&](std::size_t n){const auto& t=tokens_[n];return source_.substr(t.offset,t.length);};
+    if(word_at(pos_+1)=="Pair"&&tokens_[pos_+2].kind==Kind::lt)return true;
+    if(tokens_[pos_+2].kind==Kind::colon_assign)return true;
+    return pos_+4<tokens_.size()&&tokens_[pos_+2].kind==Kind::equals&&
+      (tokens_[pos_+4].kind==Kind::colon_assign||
+       (tokens_[pos_+3].kind==Kind::name&&word_at(pos_+3)=="Pair"&&tokens_[pos_+4].kind==Kind::dot));
+  }
+  [[nodiscard]] bool local_pair_binding() {
+    if(pair_locals_.size()+record_locals_.size()+tuple_locals_.size()+bindings_.size()>=16){fail(ParseError::node_limit);return false;}
+    if(!name("const"))return false;
+    const bool typed=name("Pair");
+    if(typed&&(!take(Kind::lt)||!name("int")||!take(Kind::gt))){fail(ParseError::syntax);return false;}
+    if(current().kind!=Kind::name||!record_label(text())){fail(ParseError::syntax);return false;}
+    const auto local=text();++pos_;
+    for(const auto& p:pair_locals_)if(p.name==local){fail(ParseError::duplicate_local);return false;}
+    for(const auto& r:record_locals_)if(r.first==local){fail(ParseError::duplicate_local);return false;}
+    for(const auto& t:tuple_locals_)if(t.first==local){fail(ParseError::duplicate_local);return false;}
+    for(const auto& b:bindings_)if(b.first==local){fail(ParseError::duplicate_local);return false;}
+    std::string_view key=local;
+    std::optional<std::size_t> payload;
+    bool factory=false;
+    if(typed){
+      if(!take(Kind::equals)||current().kind!=Kind::name){fail(ParseError::syntax);return false;}
+      const auto origin=text();++pos_;
+      for(const auto& p:pair_locals_)if(p.name==origin){key=p.key;payload=p.payload;break;}
+      if(!payload){fail(ParseError::pair_projection);return false;}
+    }else{
+      if(!take(Kind::colon_assign)){
+        if(!take(Kind::equals)){fail(ParseError::syntax);return false;}
+        factory=name("Pair");
+        if(factory){
+          if(!take(Kind::dot)||!name("of")||!take(Kind::lparen)||current().kind!=Kind::quoted){
+            fail(ParseError::pair_key_type);return false;
+          }
+        }
+        auto literal=local_pair_key();if(!literal)return false;key=*literal;
+        if(!(factory?take(Kind::comma):take(Kind::colon_assign))){fail(ParseError::syntax);return false;}
+      }
+      const bool negative=take(Kind::minus);
+      if(current().kind!=Kind::integer){fail(ParseError::syntax);return false;}
+      const auto digits=text();++pos_;
+      auto value=negative?parse_source_decimal(std::string("-")+std::string(digits)):parse_source_decimal(digits);
+      if(!value){fail(ParseError::literal_out_of_range);return false;}
+      payload=append(Node{Op::literal,0,0,*value});
+      if(!payload)return false;
+      if(factory&&!take(Kind::rparen)){fail(ParseError::syntax);return false;}
+    }
+    if(!take(Kind::semicolon)){fail(ParseError::syntax);return false;}
+    pair_locals_.push_back({local,key,*payload});
+    return true;
+  }
+  // Select aggregate grammar only on explicit aggregate syntax, not on
+  // every ordinary const declaration. No parser retry after a denial.
+  [[nodiscard]] bool local_product_ahead() {
+    if(local_pair_ahead())return true;
+    if(pos_+3>=tokens_.size()||tokens_[pos_+1].kind!=Kind::name)return false;
+    const auto& next=tokens_[pos_+1];
+    const auto type=source_.substr(next.offset,next.length);
+    if(type=="Record"||type=="Tuple")return true;
+    if(tokens_[pos_+2].kind!=Kind::equals)return false;
+    if(tokens_[pos_+3].kind==Kind::lbrace)return true;
+    if(tokens_[pos_+3].kind!=Kind::lparen)return false;
+    if(pos_+4<tokens_.size()&&tokens_[pos_+4].kind==Kind::rparen)return true;
+    unsigned depth=0;
+    for(std::size_t i=pos_+4;i<tokens_.size();++i){
+      const auto kind=tokens_[i].kind;
+      if(kind==Kind::lparen){++depth;continue;}
+      if(kind==Kind::rparen){if(depth==0)break;--depth;continue;}
+      if(depth==0&&(kind==Kind::comma||kind==Kind::colon_assign||kind==Kind::colon||kind==Kind::equals))return true;
+      if(kind==Kind::semicolon||kind==Kind::end)break;
+    }
+    return false;
+  }
+  [[nodiscard]] std::optional<std::size_t> record_body() {
+    while(current().kind==Kind::name&&text()=="const"){
+      if(local_pair_ahead()){
+        if(!local_pair_binding())return std::nullopt;
+        continue;
+      }
+      ++pos_;
+      if(record_locals_.size()+pair_locals_.size()+tuple_locals_.size()+bindings_.size()>=16){fail(ParseError::node_limit);return std::nullopt;}
+      const bool typed_record=name("Record");
+      const bool typed_tuple=!typed_record&&name("Tuple");
+      if(current().kind!=Kind::name||!record_label(text())){fail(ParseError::syntax);return std::nullopt;}
+      const auto local=text();++pos_;
+      for(const auto& old:record_locals_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
+      for(const auto& old:pair_locals_)if(old.name==local){fail(ParseError::duplicate_local);return std::nullopt;}
+      for(const auto& old:tuple_locals_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
+      for(const auto& old:bindings_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
+      if(!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
+      const bool brace=take(Kind::lbrace);
+      if(!brace&&!take(Kind::lparen)){fail(ParseError::syntax);return std::nullopt;}
+      const auto close=brace?Kind::rbrace:Kind::rparen;
+      if(typed_tuple&&brace){fail(ParseError::syntax);return std::nullopt;}
+      // Empty parentheses default to Tuple; explicit Record owns its own
+      // empty shape. Inferred positional i64 literals are bounded to the
+      // same scalar leaf grammar as named fields. A comma-free single leaf
+      // is scalar unless the explicit Tuple context selects one slot.
+      if(!brace&&!typed_record&&(typed_tuple||current().kind==close||
+          current().kind==Kind::integer||current().kind==Kind::minus)){
+        std::vector<std::size_t> slots;
+        bool saw_comma=false;
+        while(current().kind!=close){
+          if(slots.size()>=16){fail(ParseError::node_limit);return std::nullopt;}
+          const bool negative=take(Kind::minus);
+          if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+          const auto digits=text();++pos_;
+          auto value=negative?parse_source_decimal(std::string("-")+std::string(digits)):parse_source_decimal(digits);
+          if(!value){fail(ParseError::literal_out_of_range);return std::nullopt;}
+          auto node=append(Node{Op::literal,0,0,*value});
+          if(!node)return std::nullopt;
+          slots.push_back(*node);
+          if(!take(Kind::comma))break;
+          saw_comma=true;
+        }
+        if(!take(close)||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+        if(!typed_tuple&&slots.size()==1&&!saw_comma)
+          bindings_.emplace_back(local,slots.front());
+        else tuple_locals_.emplace_back(local,std::move(slots));
+        continue;
+      }
+      if(current().kind==close&&!typed_record){fail(ParseError::syntax);return std::nullopt;}
+      bool ordinary=false;
+      RecordFields fields;
+      if(current().kind!=close) do{
+        if(fields.size()>=16||current().kind!=Kind::name||!record_label(text())){fail(ParseError::syntax);return std::nullopt;}
+        const auto field=text();++pos_;
+        for(const auto& old:fields)if(old.first==field){fail(ParseError::duplicate_local);return std::nullopt;}
+        if(!take(Kind::colon_assign)){
+          if(!take(Kind::colon)&&!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
+          ordinary=true;
+        }
+        const bool negative=take(Kind::minus);
+        if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+        const auto digits=text();++pos_;
+        auto value=negative?parse_source_decimal(std::string("-")+std::string(digits)):parse_source_decimal(digits);
+        if(!value){fail(ParseError::literal_out_of_range);return std::nullopt;}
+        auto node=append(Node{Op::literal,0,0,*value});
+        if(!node)return std::nullopt;
+        fields.emplace_back(field,*node);
+        if(!take(Kind::comma)||current().kind==close)break;
+      }while(true);
+      if((!brace&&!ordinary&&!fields.empty())||!take(close)||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+      record_locals_.emplace_back(local,std::move(fields));
+    }
+    if(!name("return")){fail(ParseError::syntax);return std::nullopt;}
+    auto root=expr(0);
+    if(!root||!take(Kind::semicolon)||!take(Kind::rbrace)){fail(ParseError::syntax);return std::nullopt;}
+    return root;
+  }
   [[nodiscard]] bool binding_name(std::string_view n) const {
-    if(n.empty()||n[0]<'a'||n[0]>'z'||known_name(n))return false;
+    if(n.empty()||(!(n[0]>='a'&&n[0]<='z')&&!portable_nonascii_name_start(unicode_at(n,0).value))||known_name(n))return false;
     for(auto s:{"val","let","int","i64","i32","bool","float","string","void","return","self","main","fnc","pub","define","type","where","as","and","units","in","true","false","if","else","end","begin","while","loop","sync","task","await","suspends","infer","new","match","const","mut","using","unit","dimension","_"})if(n==s)return false;
     for(const auto& b:bindings_)if(b.first==n)return false;
     for(const auto& a:strict_arrays_)if(a.first==n)return false;
@@ -1150,7 +1459,7 @@ class Parser {
     // Template graph has already been type-checked over the declared
     // parameter intervals. Instantiate once, with only backward edges.
     for(std::size_t i=h.params.size();i<h.nodes.size();++i){
-      if(out_.nodes.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+      if(out_.nodes.size()>=(strict_?max_strict_nodes:max_nodes)){fail(ParseError::node_limit);return std::nullopt;}
       Node n=h.nodes[i];
       if(n.op!=Op::literal){
         if(n.left>=map.size()){fail(ParseError::syntax);return std::nullopt;}
@@ -1192,6 +1501,29 @@ class Parser {
   std::optional<Predicate> predicate(const Facts& incoming,int depth){
     if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
     set_facts(incoming);
+    // The strict scalar lane admits only typed predicate negation, never
+    // integer truthiness. Parenthesize comparisons to retain unary precedence.
+    if(take(Kind::bang)||take(Kind::unicode_not)){
+      if(current().kind!=Kind::lparen && current().kind!=Kind::bang &&
+          current().kind!=Kind::unicode_not &&
+          !(current().kind==Kind::name&&(text()=="true"||text()=="false"||boolean_binding(text()).has_value()))){
+        fail(current().kind==Kind::integer?ParseError::bool_operand:ParseError::verify_unsupported);return std::nullopt;
+      }
+      auto p=predicate(incoming,depth+1);if(!p)return std::nullopt;
+      auto zero=append(Node{Op::literal,0,0,0});if(!zero)return std::nullopt;
+      auto neg=append(Node{Op::eq,p->node,*zero,0});if(!neg)return std::nullopt;
+      return Predicate{*neg,std::move(p->no),std::move(p->yes)};
+    }
+    if(current().kind==Kind::name&&(text()=="true"||text()=="false")){
+      const bool truth=name("true");if(!truth)(void)name("false");
+      auto node=append(Node{Op::literal,0,0,truth?1:0});if(!node)return std::nullopt;
+      return Predicate{*node,incoming,incoming};
+    }
+    if(current().kind==Kind::name){
+      if(auto b=boolean_binding(text())){++pos_;auto node=append(Node{Op::copy,*b,0,0});
+        if(!node)return std::nullopt;
+        return Predicate{*node,incoming,incoming};}
+    }
     if(take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
     auto a=expr(0);if(!a)return std::nullopt;
     Op op,inverse;
@@ -1234,8 +1566,42 @@ class Parser {
       p=Predicate{*c,join_facts(p->yes,q->yes),std::move(q->no)};
     }return p;
   }
+  // Ordinary terminal conditional returns reuse the checked Boolean guard
+  // grammar and lazy choose node; no integer truthiness or new mutable lane.
+  std::optional<std::size_t> scalar_return_expression(){
+    if(!strict_){
+      unsigned nesting=0;bool conditional=false;
+      for(auto i=pos_;i<tokens_.size();++i){
+        const auto k=tokens_[i].kind;
+        if(k==Kind::lparen||k==Kind::lbracket)++nesting;
+        else if(k==Kind::rparen||k==Kind::rbracket){if(!nesting)break;--nesting;}
+        else if(!nesting&&(k==Kind::semicolon||k==Kind::rbrace||k==Kind::end))break;
+        else if(!nesting&&k==Kind::question){
+          if(i>pos_&&tokens_[i-1].kind==Kind::name&&source_.substr(tokens_[i-1].offset,tokens_[i-1].length)=="as")break;
+          conditional=true;break;
+        }
+      }
+      if(conditional){
+        const auto incoming=facts();auto p=guard_or(incoming,0);
+        if(!p||!take(Kind::question)){fail(ParseError::syntax);return std::nullopt;}
+        auto y=expr(0);if(!y||!take(Kind::colon)){fail(ParseError::syntax);return std::nullopt;}
+        auto n=expr(0);if(!n)return std::nullopt;
+        set_facts(incoming);
+        return append(Node{Op::choose,p->node,*y,static_cast<i64>(*n)});
+      }
+    }
+    return expr(0);
+  }
   std::optional<std::size_t> returning(int depth){
     if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
+    if(!strict_&&name("if")){
+      const auto incoming=facts();auto p=guard_or(incoming,0);
+      if(!p||!name("then")){fail(ParseError::syntax);return std::nullopt;}
+      auto y=returning(depth+1);if(!y||!name("else")){fail(ParseError::syntax);return std::nullopt;}
+      auto n=returning(depth+1);if(!n||!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      set_facts(incoming);
+      return append(Node{Op::choose,p->node,*y,static_cast<i64>(*n)});
+    }
     if(strict_&&name("if")){
       auto incoming=facts();bool old=guarded_;guarded_=true;
       auto p=guard_or(incoming,0);if(!p||!take(Kind::lbrace))return std::nullopt;
@@ -1251,7 +1617,7 @@ class Parser {
       return result;
     }
     if(!name("return")&&!take(Kind::caret)){fail(ParseError::syntax);return std::nullopt;}
-    auto root=expr(0);if(!root||!take(Kind::semicolon))return std::nullopt;return root;
+    auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;return root;
   }
   using MutableTypes=std::vector<std::pair<std::string_view,Refinement>>;
   using ContinueBranch=std::function<std::optional<std::size_t>(int)>;
@@ -1381,7 +1747,12 @@ class Parser {
         if(!strict_loop(mutable_types,effects,depth+1))return std::nullopt;
         continue;
       }
-      const bool immutable=name("val");
+      // Ordinary fixed locals share the checked val lowering. Do not
+      // expand the strict refinement or mutable SSA admission boundary.
+      const bool ordinary_type_first=!strict_&&current().kind==Kind::name&&text()=="int";
+      const bool ordinary_const=!strict_&&!ordinary_type_first&&name("const");
+      if(ordinary_const) (void)name("mut");
+      const bool immutable=ordinary_type_first||ordinary_const||name("val");
       const bool mut=!immutable&&strict_&&name("let");
       if(!immutable&&!mut){
         if(!strict_||current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals)break;
@@ -1396,10 +1767,20 @@ class Parser {
         binding->second=*version;effects.push_back(*version);
         continue;
       }
-      if(bindings_.size()>=32||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
+      if(bindings_.size()>=(strict_?32:max_ordinary_bindings)||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
       auto n=text();++pos_;
+      if(!strict_&&immutable&&n=="bool"){
+        if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
+        n=text();++pos_;
+        if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;})){fail(ParseError::duplicate_local);return std::nullopt;}
+        if(!binding_name(n)||!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
+        const auto incoming=facts();auto p=guard_or(incoming,0);
+        if(!p||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+        set_facts(incoming);boolean_slots_.push_back(p->node);
+        bindings_.emplace_back(n,p->node);effects.push_back(p->node);continue;
+      }
       std::optional<Refinement> want;
-      if(take(Kind::colon)){
+      if(take(Kind::colon)||(!strict_&&name("as"))){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         want=annotation(text());++pos_;if(!want){fail(ParseError::syntax);return std::nullopt;}
       }else if(current().kind!=Kind::equals){
@@ -1409,6 +1790,7 @@ class Parser {
       }
       if(mut&&!want){fail(ParseError::verify_unsupported);return std::nullopt;}
       if(strict_&&current().kind==Kind::semicolon){fail(ParseError::missing_initializer);return std::nullopt;}
+      if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;})){fail(ParseError::duplicate_local);return std::nullopt;}
       if(!binding_name(n)||!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
       if(strict_&&name("Array")){
         if(mut||want){fail(ParseError::verify_unsupported);return std::nullopt;}
@@ -1532,7 +1914,7 @@ class Parser {
       if(!take(Kind::lt)||current().kind!=Kind::name)return std::nullopt;
       const Unit* u=nullptr;for(const auto& candidate:units_)if(candidate.name==text())u=&candidate;
       if(!u){fail(ParseError::unit_name);return std::nullopt;}
-      d[u->dim]=1;scale=u->scale;++pos_;if(!take(Kind::gt))return std::nullopt;
+      d=dimension_vectors_[u->dim];scale=u->scale;++pos_;if(!take(Kind::gt))return std::nullopt;
     }
     if(d!=want.dim){fail(ParseError::unit_dimension);return std::nullopt;}
     if(scale!=want.scale){fail(ParseError::unit_scale);return std::nullopt;}
@@ -1611,7 +1993,7 @@ class Parser {
       if(spelling=="main")break;
       // Keep existing type-first entrypoint spellings on the legacy path.
       if((spelling=="int"||spelling=="infer")&&pos_+2<tokens_.size()&&tokens_[pos_+2].kind==Kind::left_arrow)break;
-      if(refinements_.empty()||helpers_.size()>=16)return false;
+      if((strict_&&refinements_.empty())||helpers_.size()>=16)return false;
       ++pos_;
       if(current().kind!=Kind::name||!binding_name(text()))return false;
       const auto fname=text();++pos_;
@@ -1657,7 +2039,7 @@ class Parser {
       out_.root=*root;
       if(!validate_ast(out_))return false;
       helpers_.push_back(Helper{fname,std::move(params),*result,std::move(out_.nodes),std::move(dims_),std::move(scales_),std::move(ranges_)});
-      out_.nodes.clear();out_.root=0;dims_.clear();scales_.clear();ranges_.clear();bindings_.clear();strict_arrays_.clear();
+      out_.nodes.clear();out_.root=0;dims_.clear();scales_.clear();ranges_.clear();bindings_.clear();strict_arrays_.clear();boolean_slots_.clear();
     }
     return true;
   }
@@ -1720,7 +2102,7 @@ class Parser {
     }
     if (name("return") || take(Kind::caret)) {
       const auto previous_size = out_.nodes.size();
-      auto value = expr(0);
+      auto value = scalar_return_expression();
       if (!value || !scalar_cast(*value) || !take(Kind::semicolon)) {
         fail(ParseError::syntax);
         return std::nullopt;
@@ -1780,16 +2162,333 @@ class Parser {
     ++pos_;
     return true;
   }
+
+
+  [[nodiscard]] bool placement_flat() {
+    using K=FlatPlacement::Kind;FlatPlacement plan;
+    std::vector<std::string> fields,names;
+    auto bad=[&](){fail(ParseError::pointer_profile);return false;};
+    auto w=[&](std::string_view v){return expected(v);};
+    auto k=[&](Kind v){return expected(v);};
+    auto op=[&](std::string_view v){return current().kind==Kind::name&&text()==v&&local_op(v);};
+    auto number=[&]()->std::optional<i64>{
+      const bool negative=take(Kind::minus);if(current().kind!=Kind::integer)return std::nullopt;
+      const auto raw=text();auto v=negative?parse_decimal_i64(std::string("-")+std::string(raw)):parse_decimal_i64(raw);
+      if(v)++pos_;
+      return v;
+    };
+    auto ident=[&]()->std::optional<std::string>{
+      auto n=local_id();if(!n||n->empty()||n->size()>64||(*n)[0]<'a'||(*n)[0]>'z')return std::nullopt;
+      for(char ch:*n)if(!((ch>='a'&&ch<='z')||(ch>='0'&&ch<='9')||ch=='_'))return std::nullopt;
+      const std::string_view reserved[]={"s","p","i8","i16","i32","i64","mut","new","at","alloc","destroy","free","define","struct","with","constructor","self","null","true","false","await","suspends","susp","if","else","end","while","for","class","actor","spawn","task","select","defer","recover","copy","borrow","take","share","drop","move","pin","import","export","use","namespace","module","const","unsafe","to","empty","void","panic","trap","throw","raise","set"};
+      for(auto v:reserved)if(*n==v)return std::nullopt;
+      return n;
+    };
+    const std::string_view reserved_types[]={"Array","FixedArray","Vector","List","FixedList","Slice","Map","Set","Pair","Entry","Record","Tuple","Option","Result","Future","Channel","ActorRef","ActorId","Storage","RawPointer","Pointer","String","Bool","Integer","Any","Unknown","Object","Error","Symbol","Mutex","MutexGuard","SharedMutex","Generator","Iterator","Function","Fnc","ActorMail","ReadLoan","WriteLoan","Atomic","AtomicRef","AtomicBool","AtomicInt","AtomicLong","AtomicI8","AtomicI16","AtomicI32","AtomicI64","AtomicU8","AtomicU16","AtomicU32","AtomicU64","Arc","Weak","Box","Rc","RwLock","RwLockReadGuard","RwLockWriteGuard","UnsafeCell"};
+    while(current().kind==Kind::name&&text()=="define"){
+      if(plan.owners.size()>=8||!w("define")||!w("struct")||current().kind!=Kind::name)return bad();
+      std::string owner(text());++pos_;
+      if(owner.empty()||owner.size()>64||owner[0]<'A'||owner[0]>'Z')return bad();
+      for(char ch:owner)if(!((ch>='a'&&ch<='z')||(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='_'))return bad();
+      for(auto v:reserved_types)if(owner==v)return bad();
+      for(const auto& d:plan.owners)if(d.identity==owner)return bad();
+      if(!k(Kind::lbrace))return bad();
+      layout::Decl decl{owner,{}};std::vector<std::string> spellings;
+      while(current().kind!=Kind::rbrace){
+        if(decl.fields.size()>=8||current().kind!=Kind::name)return bad();
+        const std::string ty(text());++pos_;
+        const std::uint64_t width=ty=="i8"?1:ty=="i16"?2:ty=="i32"?4:ty=="int"||ty=="i64"?8:0;
+        layout::Type type{layout::Kind::scalar,{width,width},0,1};
+        if(!width){
+          const auto it=std::find_if(plan.owners.begin(),plan.owners.end(),[&](const auto& d){return d.identity==ty;});
+          if(it==plan.owners.end())return bad();
+          type={layout::Kind::nominal,{0,0},static_cast<std::size_t>(it-plan.owners.begin()),1};
+        }
+        auto f=ident();if(!f||!k(Kind::semicolon))return bad();
+        for(const auto& field:decl.fields)if(field.first==*f)return bad();
+        decl.fields.push_back({*f,type});spellings.push_back(ty);
+      }
+      if(decl.fields.empty()||!k(Kind::rbrace)||!w("with")||!k(Kind::lbrace)||!w("constructor")||!k(Kind::lparen))return bad();
+      for(std::size_t i=0;i<decl.fields.size();++i){
+        if((i&&!k(Kind::comma))||!w(spellings[i])||!w(decl.fields[i].first))return bad();
+      }
+      if(!k(Kind::rparen)||!k(Kind::lbrace))return bad();
+      for(const auto& f:decl.fields)if(!w("self")||!k(Kind::dot)||!w(f.first)||!k(Kind::equals)||!w(f.first)||!k(Kind::semicolon))return bad();
+      if(!k(Kind::rbrace)||!k(Kind::rbrace))return bad();
+      plan.owners.push_back(std::move(decl));
+    }
+    if(plan.owners.empty())return bad();
+    const auto root_owner=plan.owners.size()-1;
+    const auto& owner=plan.owners.back().identity;
+    const auto flatten=[&](auto&& self,std::size_t index,std::string prefix,unsigned depth)->bool{
+      if(depth>=8)return false;
+      for(const auto& [name,ty]:plan.owners[index].fields){
+        auto path=prefix.empty()?name:prefix+"."+name;
+        if(ty.kind==layout::Kind::scalar){
+          if(fields.size()>=8)return false;
+          fields.push_back(path);plan.widths.push_back(ty.scalar.size);
+        }else if(!self(self,ty.owner,path,depth+1))return false;
+      }
+      return true;
+    };
+    if(!flatten(flatten,root_owner,"",0)||!flat_shape(plan))return bad();
+    if(!w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
+       !w("let")||!w("Storage")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!w("s")||!k(Kind::equals)||!op("alloc")||!w(owner)||!k(Kind::semicolon)||
+       !w("let")||!w("mut")||!w("RawPointer")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!w("p")||!k(Kind::equals)||
+       !w("RawPointer")||!k(Kind::dot)||!w("empty")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::semicolon))return bad();
+    while(!(current().kind==Kind::name&&text()=="return")){
+      if(plan.steps.size()>=32)return bad();
+      FlatPlacement::Step step{K::free};
+      if(name("new")){
+        step.kind=K::construct;
+        const auto args=[&](auto&& self,std::size_t index,unsigned depth)->bool{
+          if(depth>=8||!w(plan.owners[index].identity))return false;
+          // Alias syntax is confined to typed nested constructor expressions.
+          if(depth>0&&take(Kind::dot)){if(!name("make")&&!w("new"))return false;}
+          if(!k(Kind::lparen))return false;
+          const auto& fs=plan.owners[index].fields;
+          for(std::size_t i=0;i<fs.size();++i){
+            if(i&&!k(Kind::comma))return false;
+            const auto& ty=fs[i].second;
+            if(ty.kind==layout::Kind::nominal){if(!self(self,ty.owner,depth+1))return false;}
+            else {auto v=number();if(!v||!fits_flat(ty.scalar.size,*v)||step.values.size()>=8)return false;step.values.push_back(*v);}
+          }
+          return k(Kind::rparen);
+        };
+        if(!args(args,root_owner,0)||!w("at")||!w("s"))return bad();
+      }else if(current().kind==Kind::name&&text()=="ref"){
+        if(!op("ref")||!w("p")||!w("to")||!w("s"))return bad();
+        step.kind=K::bind;
+      }else if(name("val")){
+        auto n=ident();if(!n||std::find(names.begin(),names.end(),*n)!=names.end()||std::any_of(plan.owners.back().fields.begin(),plan.owners.back().fields.end(),[&](const auto& f){return f.first==*n;})||
+          !k(Kind::equals)||!k(Kind::lparen)||!op("deref")||!w("p")||!k(Kind::rparen)||!k(Kind::dot)||current().kind!=Kind::name)return bad();
+        std::string projection(text());++pos_;
+        for(unsigned depth=1;depth<8&&take(Kind::dot);++depth){
+          if(current().kind!=Kind::name)return bad();
+          projection+="."+std::string(text());++pos_;
+        }
+        const auto f=std::find(fields.begin(),fields.end(),projection);if(f==fields.end())return bad();
+        step.kind=K::copy_field;step.field=static_cast<std::size_t>(f-fields.begin());names.push_back(*n);
+      }else if(current().kind==Kind::name&&text()=="unref"){
+        if(!op("unref")||!w("p"))return bad();
+        step.kind=K::detach;
+      }else if(current().kind==Kind::name&&text()=="destroy"){
+        if(!op("destroy")||!w("s"))return bad();
+        step.kind=K::destroy;
+      }else if(current().kind==Kind::name&&text()=="free"){
+        if(!op("free")||!w("s"))return bad();
+        step.kind=K::free;
+      }else return bad();
+      if(!k(Kind::semicolon))return bad();
+      plan.steps.push_back(std::move(step));
+    }
+    if(!w("return"))return bad();
+    do{
+      auto n=ident();if(!n||plan.result.size()>=8)return bad();
+      auto i=std::find(names.begin(),names.end(),*n);if(i==names.end())return bad();
+      plan.result.push_back(static_cast<std::size_t>(i-names.begin()));
+    }while(take(Kind::plus));
+    if(!k(Kind::semicolon)||!k(Kind::rbrace)||current().kind!=Kind::end)return bad();
+    auto result=verify_flat_placement(plan);if(!result)return bad();
+    auto root=append(Node{Op::literal,0,0,*result});if(!root)return bad();
+    out_.root=*root;out_.flat_placement=std::move(plan);return true;
+  }
+  [[nodiscard]] bool placement_point() {
+    using K=PointPlacement::Kind;
+    PointPlacement plan;
+    std::vector<std::string> names;
+    auto bad=[&](){fail(ParseError::pointer_profile);return false;};
+    auto w=[&](std::string_view v){return expected(v);};
+    auto k=[&](Kind v){return expected(v);};
+    auto op=[&](std::string_view v){return current().kind==Kind::name&&text()==v&&local_op(v);};
+    auto number=[&]()->std::optional<i64>{
+      const bool negative=take(Kind::minus);
+      if(current().kind!=Kind::integer)return std::nullopt;
+      const auto raw=text();
+      auto v=negative?parse_decimal_i64(std::string("-")+std::string(raw)):parse_decimal_i64(raw);
+      if(v)++pos_;
+      return v;
+    };
+    auto identifier=[&]()->std::optional<std::string>{
+      auto n=local_id();if(!n)return std::nullopt;
+      const std::string_view reserved[]={"s","p","x","y","mut","new","at","alloc","destroy","free","define","struct","with","constructor","self","null","true","false","await","suspends","susp","if","else","end","while","for","class","actor","spawn","task","select","defer","recover","copy","borrow","take","share","drop","move","pin","import","export","use","namespace","module","const","unsafe","to","empty","void","panic","trap","throw","raise"};
+      if(n->empty()||(*n)[0]<'a'||(*n)[0]>'z'||n->size()>64)return std::nullopt;
+      for(char c:*n)if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='_'))return std::nullopt;
+      for(auto v:reserved)if(*n==v)return std::nullopt;
+      return n;
+    };
+    if(!w("define")||!w("struct")||!w("Point")||!k(Kind::lbrace)||
+       !w("int")||!w("x")||!k(Kind::semicolon)||!w("int")||!w("y")||!k(Kind::semicolon)||
+       !k(Kind::rbrace)||!w("with")||!k(Kind::lbrace)||!w("constructor")||
+       !k(Kind::lparen)||!w("int")||!w("x")||!k(Kind::comma)||!w("int")||!w("y")||
+       !k(Kind::rparen)||!k(Kind::lbrace)||!w("self")||!k(Kind::dot)||!w("x")||!k(Kind::equals)||!w("x")||!k(Kind::semicolon)||
+       !w("self")||!k(Kind::dot)||!w("y")||!k(Kind::equals)||!w("y")||!k(Kind::semicolon)||!k(Kind::rbrace)||!k(Kind::rbrace)||
+       !w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
+       !w("let")||!w("Storage")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||!w("s")||!k(Kind::equals)||
+       !op("alloc")||!w("Point")||!k(Kind::semicolon)||
+       !w("let")||!w("mut")||!w("RawPointer")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||!w("p")||
+       !k(Kind::equals)||!w("RawPointer")||!k(Kind::dot)||!w("empty")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||
+       !k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::semicolon))return bad();
+    while(!(current().kind==Kind::name&&text()=="return")){
+      if(plan.steps.size()>=32)return bad();
+      PointPlacement::Step s{K::free};
+      if(name("new")){
+        s.kind=K::construct;
+        if(!w("Point")||!k(Kind::lparen))return bad();
+        auto x=number();if(!x||!k(Kind::comma))return bad();
+        auto y=number();if(!y||!k(Kind::rparen)||!w("at")||!w("s"))return bad();
+        s.x=*x;s.y=*y;
+      }else if(current().kind==Kind::name&&text()=="ref"){
+        if(!op("ref")||!w("p")||!w("to")||!w("s"))return bad();
+        s.kind=K::bind;
+      }else if(name("val")){
+        auto n=identifier();
+        if(!n||std::find(names.begin(),names.end(),*n)!=names.end()||
+           !k(Kind::equals)||!k(Kind::lparen)||!op("deref")||!w("p")||!k(Kind::rparen)||!k(Kind::dot))return bad();
+        s.kind=K::copy_field;
+        if(name("x"))s.field=0;else{if(!w("y"))return bad();s.field=1;}
+        names.push_back(*n);
+      }else if(current().kind==Kind::name&&text()=="unref"){
+        if(!op("unref")||!w("p"))return bad();
+        s.kind=K::detach;
+      }else if(current().kind==Kind::name&&text()=="destroy"){
+        if(!op("destroy")||!w("s"))return bad();
+        s.kind=K::destroy;
+      }else if(current().kind==Kind::name&&text()=="free"){
+        if(!op("free")||!w("s"))return bad();
+        s.kind=K::free;
+      }else return bad();
+      if(!k(Kind::semicolon))return bad();
+      plan.steps.push_back(s);
+    }
+    if(!w("return"))return bad();
+    do{
+      auto n=identifier();if(!n||plan.result.size()>=2)return bad();
+      auto i=std::find(names.begin(),names.end(),*n);
+      if(i==names.end())return bad();
+      plan.result.push_back(static_cast<std::size_t>(i-names.begin()));
+    }while(take(Kind::plus));
+    if(!k(Kind::semicolon)||!k(Kind::rbrace)||current().kind!=Kind::end)return bad();
+    auto result=verify_point_placement(plan);if(!result)return bad();
+    auto root=append(Node{Op::literal,0,0,*result});if(!root)return bad();
+    out_.root=*root;out_.point_placement=std::move(plan);return true;
+  }
+  [[nodiscard]] bool reusable_pointer() {
+    ReusableSlot plan;
+    std::vector<std::string> names;
+    auto reject_slot = [&]() { fail(ParseError::pointer_profile); return false; };
+    auto slot_id = [&]() -> std::optional<std::string> {
+      auto id = local_id();
+      if (!id) return std::nullopt;
+      const std::string_view reserved[] = {"RawPointer", "mut", "null", "true", "false",
+        "to", "empty", "await", "suspends", "actor", "class", "struct", "define",
+        "new", "copy", "borrow", "drop", "take", "share", "freeze", "weak", "pin",
+        "if", "else", "end", "while", "for", "task", "select", "defer", "recover"};
+      if (!((*id)[0] >= 'a' && (*id)[0] <= 'z') && (*id)[0] != '_') {
+        fail(ParseError::pointer_profile); return std::nullopt;
+      }
+      for (auto word : reserved) if (*id == word) {
+        fail(ParseError::pointer_profile); return std::nullopt;
+      }
+      return id;
+    };
+    auto index_of = [&](const std::string& id) {
+      return static_cast<std::size_t>(std::find(names.begin(), names.end(), id) - names.begin());
+    };
+    auto integer = [&]() -> std::optional<i64> {
+      const bool negative = take(Kind::minus);
+      if (current().kind != Kind::integer) return std::nullopt;
+      const auto raw = text();
+      auto value = negative ? parse_decimal_i64(std::string("-")+std::string(raw)) : parse_decimal_i64(raw);
+      if (value) ++pos_;
+      return value;
+    };
+    if (!expected("let")) return false;
+    while (!name("mut")) {
+      if (plan.owners.size() >= 16) return reject_slot();
+      auto owner = slot_id();
+      if (!owner || index_of(*owner) != names.size() ||
+          !expected(Kind::colon) || !expected("int") || !expected(Kind::equals))
+        return reject_slot();
+      const auto value = integer();
+      if (!value || !expected(Kind::semicolon)) return reject_slot();
+      names.push_back(*owner); plan.owners.push_back(*value);
+      if (!expected("let")) return false;
+    }
+    if (!expected("RawPointer") || !expected(Kind::lt) ||
+        !expected("int") || !expected(Kind::gt)) return false;
+    auto handle = slot_id();
+    if (!handle || index_of(*handle) != names.size() ||
+        !expected(Kind::equals) || !expected("RawPointer") || !expected(Kind::dot) ||
+        !expected("empty") || !expected(Kind::lt) || !expected("int") ||
+        !expected(Kind::gt) || !expected(Kind::lparen) || !expected(Kind::rparen) ||
+        !expected(Kind::semicolon)) return reject_slot();
+    std::optional<std::size_t> bound;
+    while (!(current().kind == Kind::name && text() == "return")) {
+      if (plan.steps.size() >= 32) return reject_slot();
+      if (current().kind == Kind::name && text() == "ref") {
+        if (bound || !local_op("ref") || !expected(*handle) || !expected("to"))
+          return reject_slot();
+        auto owner = slot_id();
+        if (!owner || index_of(*owner) >= plan.owners.size()) return reject_slot();
+        bound = index_of(*owner);
+        plan.steps.push_back({ReusableSlot::Kind::bind, *bound});
+      } else if (name("val")) {
+        auto result = slot_id();
+        if (!result || *result == *handle || index_of(*result) != names.size() ||
+            !bound || !expected(Kind::equals) || current().kind != Kind::name ||
+            text() != "deref" || !local_op("deref") || !expected(*handle))
+          return reject_slot();
+        plan.steps.push_back({ReusableSlot::Kind::read, *bound});
+        names.push_back(*result);
+      } else if (current().kind == Kind::name && text() == "unref") {
+        if (!bound || !local_op("unref") || !expected(*handle)) return reject_slot();
+        plan.steps.push_back({ReusableSlot::Kind::detach, 0});
+        bound.reset();
+      } else return reject_slot();
+      if (!expected(Kind::semicolon)) return false;
+    }
+    if (bound || !expected("return")) return reject_slot();
+    bool subtract = false;
+    do {
+      if (plan.result.size() >= 32) return reject_slot();
+      if (current().kind == Kind::integer || current().kind == Kind::minus) {
+        auto v = integer();
+        if (!v) return reject_slot();
+        plan.result.push_back({true, *v, subtract});
+      } else {
+        auto id = slot_id();
+        if (!id || index_of(*id) == names.size()) return reject_slot();
+        plan.result.push_back({false, static_cast<i64>(index_of(*id)), subtract});
+      }
+      if (take(Kind::plus)) subtract = false;
+      else if (take(Kind::minus)) subtract = true;
+      else break;
+    } while (true);
+    if (!expected(Kind::semicolon) || !expected(Kind::rbrace) ||
+        current().kind != Kind::end) return reject_slot();
+    const auto value = verify_reusable_slot(plan);
+    if (!value) return reject_slot();
+    // This closed profile permits full compile-time scalar promotion.
+    // The retained typed proof is checked again by validate_ast before emission.
+    auto root = append(Node{Op::literal, 0, 0, *value});
+    if (!root) return false;
+    out_.root = *root;
+    out_.reusable_slot = std::move(plan);
+    return true;
+  }
   [[nodiscard]] bool local_pointer() {
     auto owner = local_id();
     if (!owner || !expected(Kind::colon) ||
         !expected("int") || !expected(Kind::equals))
       return false;
+    const bool negative = take(Kind::minus);
     if (current().kind != Kind::integer) {
       fail(ParseError::pointer_profile);
       return false;
     }
-    auto initial = parse_decimal_i64(text());
+    const auto raw = text();
+    auto initial = negative ? parse_decimal_i64(std::string("-")+std::string(raw)) : parse_decimal_i64(raw);
     if (!initial) {
       fail(ParseError::literal_out_of_range);
       return false;
@@ -1838,13 +2537,62 @@ public:
       : source_(source), tokens_(std::move(lexed.tokens)), strict_(strict) {
     if (!lexed.ok()) {
       out_.error = lexed.error == LexError::ownership_bang_unsupported
-          ? ParseError::ownership_bang_unsupported : ParseError::lexical;
+          ? ParseError::ownership_bang_unsupported
+          : lexed.error == LexError::suspension_unsupported
+              ? ParseError::suspension_unsupported : lexed.error == LexError::source_bidi
+                  ? ParseError::source_bidi : ParseError::lexical;
       out_.error_offset = lexed.error_offset;
+      return;
+    }
+    // The scalar lane has no host output authority or bounded stdout runtime.
+    // Identify complete endpoint calls in tokens, not in comments or literals.
+    const auto is = [&](std::size_t i, Kind kind, std::string_view word = {}) {
+      return i < tokens_.size() && tokens_[i].kind == kind &&
+        (word.empty() || source_.substr(tokens_[i].offset, tokens_[i].length) == word);
+    };
+    for (std::size_t i = 0; i + 5 < tokens_.size(); ++i) {
+      if (i > 0 && (is(i - 1, Kind::dot) || is(i - 1, Kind::double_colon))) continue;
+      const bool endpoint = (is(i, Kind::name, "stdio") && is(i + 2, Kind::name, "out")) ||
+                            (is(i, Kind::name, "process") && is(i + 2, Kind::name, "stdout"));
+      if (endpoint && is(i + 1, Kind::dot) && is(i + 3, Kind::dot) &&
+          is(i + 4, Kind::name, "write") && is(i + 5, Kind::lparen)) {
+        out_.error = ParseError::stdout_profile_unsupported;
+        out_.error_offset = tokens_[i].offset;
+        return;
+      }
+    }
+    // Neither this restricted scalar profile nor its verified variant can
+    // construct an actor. Reject executable spawn heads before scalar IR,
+    // without treating inert comments, quotes or property names as keywords.
+    for (std::size_t i = 0; i + 1 < tokens_.size(); ++i) {
+      const auto& token = tokens_[i];
+      if (token.kind == Kind::name && tokens_[i + 1].kind == Kind::name &&
+          (i == 0 || tokens_[i - 1].kind != Kind::dot) &&
+          source_.substr(token.offset, token.length) == "spawn") {
+        out_.error = ParseError::spawn_options_unsupported;
+        out_.error_offset = token.offset;
+        return;
+      }
     }
   }
   [[nodiscard]] Parsed parse() {
     if (out_.error != ParseError::none) return std::move(out_);
+    if(!strict_&&current().kind==Kind::name&&text()=="define"&&tokens_.size()>2&&
+       tokens_[1].kind==Kind::name&&source_.substr(tokens_[1].offset,tokens_[1].length)=="struct"&&
+       tokens_[2].kind==Kind::name){
+      if(source_.substr(tokens_[2].offset,tokens_[2].length)=="Point"){
+        (void)placement_point();return std::move(out_);
+      }
+      // Only claim the closed physical storage lane, not ordinary structs.
+      const bool placement=std::any_of(tokens_.begin(),tokens_.end(),[&](const Token& tok){return tok.kind==Kind::name&&source_.substr(tok.offset,tok.length)=="Storage";});
+      if(placement){(void)placement_flat();return std::move(out_);}
+    }
     if (!declarations() || !refinement_declarations()) { fail(ParseError::syntax); return std::move(out_); }
+    // No expanded executable-body budget: only successfully parsed declarations
+    // are exempt from the original ordinary token ceiling (EOF included).
+    if (!strict_ && tokens_.size()-pos_ > max_tokens+1) {
+      fail(ParseError::lexical); return std::move(out_);
+    }
     if(strict_&&refinements_.empty()){fail(ParseError::verify_unsupported);return std::move(out_);}
     if(!helper_declarations()){fail(ParseError::syntax);return std::move(out_);}
     const bool public_entry=name("pub");
@@ -1869,6 +2617,17 @@ public:
       fail(ParseError::syntax);
       return std::move(out_);
     }
+    if (!strict_ && helpers_.empty() && refinements_.empty() && public_entry && fnc &&
+        pos_ == 8 && current().kind == Kind::name && text() == "let") {
+      bool slot_token = false;
+      for (std::size_t i = pos_; i < tokens_.size(); ++i)
+        if (tokens_[i].kind == Kind::name &&
+            source_.substr(tokens_[i].offset, tokens_[i].length) == "RawPointer") slot_token = true;
+      if (slot_token) {
+        (void)reusable_pointer();
+        return std::move(out_);
+      }
+    }
     // Only the isolated no-declaration local pointer program is eligible.
     // Never divert normal bindings, refinements, helpers or strict verification.
     if (!strict_ && helpers_.empty() && refinements_.empty() &&
@@ -1882,8 +2641,13 @@ public:
         return std::move(out_);
       }
     }
+    if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&current().kind==Kind::name&&text()=="const"&&local_product_ahead()){
+      auto result=record_body();
+      if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
+      out_.root=*result;return std::move(out_);
+    }
     std::vector<std::string_view> aliases;
-    auto root = strict_||!helpers_.empty()||(current().kind==Kind::name&&(text()=="val"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
+    auto root = strict_||!helpers_.empty()||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
     if (!root || current().kind != Kind::end) {
       fail(ParseError::syntax);
       return std::move(out_);
@@ -1893,9 +2657,57 @@ public:
   }
 };
 
+[[nodiscard]] inline bool requests_measure_prelude(std::string_view src,const Lexed& lexed) {
+  const auto& ts=lexed.tokens;
+  auto word=[&](std::size_t i){return src.substr(ts[i].offset,ts[i].length);};
+  if(ts.size()<5 || ts[0].kind!=Kind::name || word(0)!="pub" ||
+     ts[1].kind!=Kind::name || word(1)!="fnc" || ts[2].kind!=Kind::name ||
+     word(2)!="main" || ts[3].kind!=Kind::lparen) return false;
+  for(std::size_t i=4;i+3<ts.size();++i) {
+    if(ts[i].kind==Kind::integer && ts[i+1].kind==Kind::lt && ts[i+2].kind==Kind::name &&
+       ts[i+3].kind==Kind::gt && ts[i].offset+ts[i].length==ts[i+1].offset)
+      for(auto n:measure_units) if(word(i+2)==n)return true;
+    if(ts[i].kind==Kind::name && word(i)=="val" && ts[i+1].kind==Kind::name)
+      for(auto n:measure_aliases)
+        if((word(i+1)==n && ts[i+2].kind==Kind::name && ts[i+3].kind==Kind::equals) ||
+           (ts[i+2].kind==Kind::colon && ts[i+3].kind==Kind::name && word(i+3)==n))return true;
+  }
+  return false;
+}
 [[nodiscard]] inline Parsed parse_source(std::string_view src) {
   auto lexed = tokenize(src);
+  if (lexed.error == LexError::token_limit && lexed.tokens.size() >= 2) {
+    const auto word = [&](std::size_t i, std::string_view expected) {
+      const auto& t=lexed.tokens[i];
+      return t.kind==Kind::name && src.substr(t.offset,t.length)==expected;
+    };
+    // Retry only a lexer-authenticated file-leading quantity declaration.
+    // The parser below must validate the full catalog before granting its allowance.
+    if(word(0,"define") && (word(1,"dimension") || word(1,"unit")))
+      lexed=tokenize(src,max_quantity_tokens);
+  }
   if (!lexed.ok()) return Parser(src, std::move(lexed)).parse();
+  // Reserve continuous DATA graph operators in this scalar profile.
+  // Do not supersede lexical, Unicode, ownership or suspension errors.
+  for (const auto& token : lexed.tokens) {
+    if (token.kind != Kind::name) continue;
+    const auto word = src.substr(token.offset, token.length);
+    if (word == "pipe" || word == "rpipe") {
+      Parsed denied;
+      denied.error = ParseError::unsupported_continuous_pipe;
+      denied.error_offset = token.offset;
+      return denied;
+    }
+  }
+  if(requests_measure_prelude(src,lexed)) {
+    const auto prefix=std::string(measure_source)+"\n";
+    const auto expanded=prefix+std::string(src);
+    // Reuse complete existing quantity admission; leading declarations
+    // prevent recursion. No runtime catalog or alternate guest emitter.
+    auto result=parse_source(expanded);
+    if(!result.ok())result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    return result;
+  }
   // Preserve the existing constructor diagnostic from #51 without
   // replacing current-main lexer/shift, cast, telemetry or AST semantics.
   const auto is = [&](std::size_t i, Kind kind, std::string_view value = {}) {
@@ -1926,6 +2738,6 @@ public:
   return Parser(src, std::move(lexed)).parse();
 }
 [[nodiscard]] inline Parsed parse_verified_strict_i64(std::string_view src) {
-  return Parser(src, tokenize(src), true).parse();
+  return Parser(src, tokenize(src, max_strict_tokens), true).parse();
 }
 }  // namespace atto::forge::scalar
