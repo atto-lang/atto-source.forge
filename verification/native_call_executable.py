@@ -17,6 +17,8 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    ("named-fault-order", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b:42/x,a=9223372036854775807+y);}",
+     ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
     ("private-eight-effect", "int", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):int{return sum(1,2,3,4,5,6,7,42/x);}",
      ((2,49,0,0),(0,0,0,65538))),
     ("private-eight-result", "result", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):Result<int,Error>{return trap! sum(1,2,3,4,5,6,7,x);}",
@@ -130,6 +132,10 @@ RESULT_INVALID = (
     ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
 )
 POSITIVE = (
+    ("named-reversed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}", ((42,),)),
+    ("named-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(2,b=4);}", ((24,),)),
+    ("named-eight", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main():int{return f(h:8,g=7,f:6,e=5,d:4,c=3,b:2,a=1);}", ((204,),)),
+    ("named-nested", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:f(b:2,a=1),a:f(b=3,a:4));}", ((442,),)),
     ("integer-and-runtime", "fnc main(a:int,b:int):int{return a & b;}", ((15,42,10),(-1,42,42),(0,-1,0),(-9223372036854775808,-1,-9223372036854775808))),
     ("integer-and-precedence", "fnc main(a:int):int{return (a+1 & 7) ^^ 4;}", ((42,7),(2,7),(7,4))),
     ("integer-and-alignment", "fnc aligned(a:int):bool{if a <= 0 then return false; fi return (a & (a-1)) eq 0;} fnc main(a:int):int{return aligned(a) ? 42 : 7;}", ((8,42),(3,7),(0,7),(-1,7),(4611686018427387904,42))),
@@ -290,6 +296,11 @@ TRAPS = (
      (1,), "call depth exceeded"),
 )
 INVALID = (
+    ("named-duplicate", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,a=2);}", "duplicate argument binding"),
+    ("named-unknown", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(z:2,a=4);}", "unknown named argument"),
+    ("named-positional-after", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,2);}", "positional argument cannot follow"),
+    ("named-pair", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:=4,b=2);}", "Pair expressions are unsupported"),
+    ("named-shadow", "fnc f(a:int,b:int):int{return a*10+b;} fnc main(f:int):int{return f(a:4,b=2);}", "named callable target shadowed"),
     ("integer-and-bool", "fnc main():int{return 1 & false;}", "Boolean is not an int"),
     ("integer-and-equality-precedence", "fnc main():int{return 12 & 10 eq 8;}", "Boolean is not an int"),
     ("integer-and-double-separated", "fnc main():int{return 12 & & 10;}", "expected callable expression"),
