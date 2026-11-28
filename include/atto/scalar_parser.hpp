@@ -318,6 +318,17 @@ public:
     ParseError unsupported = ParseError::none;
     if (token.kind == Kind::fat_arrow) {
       unsupported = ParseError::unsupported_map_entry;
+    } else if (i + 1 < lexed.tokens.size() &&
+               ((token.kind == Kind::lparen &&
+                 lexed.tokens[i + 1].kind == Kind::colon) ||
+                (token.kind == Kind::lbrace &&
+                 lexed.tokens[i + 1].kind == Kind::colon) ||
+                (token.kind == Kind::dot &&
+                 lexed.tokens[i + 1].kind == Kind::lbrace &&
+                 token.offset + token.length == lexed.tokens[i + 1].offset))) {
+      // Explicit Record markers/captures cannot lower to a scalar i64.
+      // Recognize real tokens, not source substrings or spaced dot syntax.
+      unsupported = ParseError::unsupported_record;
     } else if (token.kind == Kind::lbracket || token.kind == Kind::rbracket) {
       unsupported = ParseError::unsupported_index;
     } else if (token.kind == Kind::question) {
