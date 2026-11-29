@@ -216,6 +216,18 @@ if(BUILD_TESTING)
   add_test(NAME oresforge_legacy_operator_grammar
     COMMAND oresforge_legacy_operator_grammar)
   set_tests_properties(oresforge_legacy_operator_grammar PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_logical_word_admission verification/logical_word_admission.cpp)
+  target_link_libraries(oresforge_logical_word_admission PRIVATE oresforge_core)
+  add_test(NAME oresforge_logical_word_admission COMMAND oresforge_logical_word_admission)
+  set_tests_properties(oresforge_logical_word_admission PROPERTIES TIMEOUT 20)
+  add_test(NAME oresforge_logical_word_cli_no_publication
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/logical_word_cli_no_publication.py"
+      "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_logical_word_cli_no_publication PROPERTIES TIMEOUT 60)
+  add_test(NAME oresforge_logical_word_cli_no_publication_optimized
+    COMMAND "${Python3_EXECUTABLE}" -O
+      "${CMAKE_CURRENT_SOURCE_DIR}/verification/logical_word_cli_no_publication.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_logical_word_cli_no_publication_optimized PROPERTIES TIMEOUT 60)
   # Unicode source-preflight regression, including visible parser admission.
   add_executable(oresforge_source_unicode_control verification/source_unicode_control_test.cpp)
   target_link_libraries(oresforge_source_unicode_control PRIVATE oresforge_core)

@@ -185,6 +185,8 @@ class Parser {
           source_.substr(at_,3)!="\xE2\x80\xA2")
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
+      if (tok_.text=="and" || tok_.text=="or" || tok_.text=="xor")
+        error("reserved logical word; use typed symbolic operators");
       if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");
       if (tok_.text=="critical")
         error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering");

@@ -208,6 +208,8 @@ class Parser {
       fail("invalid character");
     }
     token_={text_.substr(begin,at_-begin),begin};
+    if (token_.text=="and" || token_.text=="or" || token_.text=="xor")
+      fail("reserved logical word; use typed symbolic operators");
     // The native-call profile has no trusted module graph, typed symbol table,
     // or verified compiler-owned std module bindings. Reject imports at the
     // token boundary, including inside unreachable declarations, instead of
@@ -1108,6 +1110,11 @@ void verify(const Module& m) {
   std::size_t total=0;
   for (std::size_t fi=0;fi<m.functions.size();++fi) {
     const auto& fn=m.functions[fi];
+    if(fn.name=="and" || fn.name=="or" || fn.name=="xor")
+      throw std::runtime_error("reserved logical word as callable function name");
+    for(const auto& parameter:fn.parameters)
+      if(parameter=="and" || parameter=="or" || parameter=="xor")
+        throw std::runtime_error("reserved logical word as callable parameter name");
     if(fn.name=="operator" || reserved_predicate_word(fn.name))
       throw std::runtime_error("reserved callable function name");
     for (const auto& p:fn.parameters)
