@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -302,6 +303,31 @@ int main() {
     yielded.send(ref,one); assert(yielded.run_one());
     yielded.stop_actor(401); assert(yielded.run_one());
     assert(phases==1 && drops==1 && yielded.live_actors()==0);
+  }
+  // Constant-size retired identity history, transactional failed admission.
+  {
+    ActorCooperativeScheduler bounded(1);
+    const auto before=process_budget.reserved();
+    const auto stale=bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});
+    bounded.stop_actor(100);
+    rejected([&]{bounded.spawn(99,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(102,128*1024,2048,[](auto&,auto,auto&){},0,1);});
+    for(std::uint64_t id=101;id<101+10000;++id) {
+      const auto fresh=bounded.spawn(id,128*1024,2048,[](auto&,auto,auto&){});
+      rejected([&]{bounded.send(stale,one);});
+      rejected([&]{bounded.stop_actor(100);});
+      bounded.send(fresh,one);
+      bounded.stop_actor(id);
+      assert(bounded.live_actors()==0 && bounded.queued_turns()==0);
+      assert(process_budget.reserved()==before);
+    }
+    const auto max=std::numeric_limits<std::uint64_t>::max();
+    bounded.spawn(max,128*1024,2048,[](auto&,auto,auto&){});
+    bounded.stop_actor(max);
+    rejected([&]{bounded.spawn(max,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(1,128*1024,2048,[](auto&,auto,auto&){});});
+    assert(process_budget.reserved()==before);
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);

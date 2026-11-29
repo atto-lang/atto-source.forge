@@ -99,4 +99,4 @@ The integration branch starts from Forge `main` `336d5b9f63e01681375c5e02a9dc0d6
 
 The native local fixture uses a test copy of the public aggregate-ledger interface. **Full current-main CMake/CTest and exact GitHub CI are not certified.** Job steps have been reported absent on Forge source-org runs. A workflow with zero steps is NOT_EXECUTED, never PASS. No private source is mirrored without approved carrier authorization.
 
-Current integration: explicit yields inside a handler retain runnable status even with an empty mailbox. Physical stack domains share the private aggregate ledger and use a saturating incarnation issuer. Numeric actor IDs in this first integration still have an unbounded retirement history; a separate hardening patch replaces it.
+Current integration: explicit yields inside a handler retain runnable status even with an empty mailbox. Physical stack domains share the private aggregate ledger and use a saturating incarnation issuer. Numeric host actor IDs must now increase strictly; one high-water mark replaces the retired-ID history. This is a restricted host API, not general logical identity reuse.
