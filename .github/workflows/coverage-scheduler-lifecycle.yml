@@ -56,4 +56,4 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y z3
           z3 verification/coverage_scheduler_transaction_v1.smt2 >/tmp/scheduler-proof
-          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - /tmp/scheduler-proof
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat unsat unsat unsat unsat unsat unsat sat sat | diff - /tmp/scheduler-proof
