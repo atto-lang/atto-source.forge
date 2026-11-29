@@ -125,6 +125,9 @@ class ActorPipelineSelector final {
     }
     if (visited!=stages.size())
       throw std::invalid_argument("pipeline graph contains cycle");
+    // Preallocate every cursor before publication; no first-message insert.
+    cursors_.reserve(outgoing_.size());
+    for(const auto& [id,choices]:outgoing_) if(!choices.empty()) cursors_.emplace(id,0);
   }
   // Retirement is linearizable with ALL host-only selection operations.
   // A selector whose retirement returns can never issue another route.
@@ -155,7 +158,7 @@ class ActorPipelineSelector final {
   PipelineEdge forward_round_robin(const std::string& source) {
     std::lock_guard<std::mutex> guard(mutex_);
     const auto& edges=connected_locked(source);
-    auto& cursor=cursors_[source];
+    auto& cursor=cursors_.at(source);
     PipelineEdge selected=edges.at(cursor);
     cursor=(cursor+1)%edges.size();
     return selected;
@@ -179,7 +182,7 @@ class ActorPipelineSelector final {
     if (successor<=generation_ || (!quiescent && !aborted))
       throw std::invalid_argument("pipeline generation barrier required");
     generation_=successor;
-    cursors_.clear();
+    for(auto& [id,cursor]:cursors_) cursor=0;
   }
   std::uint64_t generation() const {
     std::lock_guard<std::mutex> guard(mutex_);

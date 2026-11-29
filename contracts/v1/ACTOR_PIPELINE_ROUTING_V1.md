@@ -123,3 +123,5 @@ execution. Avoid accepting syntax as a placeholder noop.
 A CI pass proves only tests **actually executed on an exact, approved tree**.
 A zero-step GitHub Actions failure is no test evidence. Never copy private
 trees into an unapproved organization, even if it has available minutes.
+
+Current Forge implementation is trusted-host selection metadata only. Round-robin cursor entries are allocated at graph admission, not on first route. Owned edge copies may still allocate; no zero-allocation delivery or actor authority is claimed.
