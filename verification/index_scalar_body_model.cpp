@@ -1,5 +1,5 @@
 // Standalone bounded projection test: actual header, constructed ASTs.
-// Compile with -std=c++20 -I. and pipe stdout to index_scalar_body_oracle.py.
+// Compile with -std=c++20 -I. and pass the executable to index_scalar_body_oracle.py.
 #include "compiler/index_declarations_v1.hpp"
 #include <iostream>
 using namespace oresforge::calls;
