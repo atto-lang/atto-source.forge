@@ -1,6 +1,7 @@
 #pragma once
 // Host-only fixed-capacity actor-owned byte arena, not guest allocation lowering.
 // Every actor, including a SHARED actor, owns its own persistent and scratch space.
+#include "runtime/MonotonicDomainV1.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -9,19 +10,20 @@
 #include <exception>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
 namespace oresforge::runtime {
 namespace detail {
-// Pure address arithmetic, so overflow regressions never need an invalid
-// std::span or undefined pointer arithmetic merely to exercise this oracle.
+// Only integer address arithmetic. Caller still owns validity and lifetime
+// of the external span; this gate denies aliasing this entire arena object.
 inline bool external_copy_span_disjoint(std::uintptr_t source, std::size_t length,
                                         std::uintptr_t owner, std::size_t owner_bytes) noexcept {
   if (length == 0) return true;
   constexpr auto max = std::numeric_limits<std::uintptr_t>::max();
-  if (source == 0 || owner == 0 || length > max - source ||
-      owner_bytes > max - owner) return false;
+  if (source == 0 || owner == 0 || owner_bytes == 0 ||
+      length > max - source || owner_bytes > max - owner) return false;
   return source >= owner + owner_bytes || owner >= source + length;
 }
 } // namespace detail
@@ -36,7 +38,7 @@ class ActorArena final {
   static constexpr std::size_t ScratchBytes = 16 * 1024;
   explicit ActorArena(std::uint64_t actor, std::uint64_t incarnation)
       : actor_(actor), incarnation_(incarnation),
-        domain_(next_domain_.fetch_add(1, std::memory_order_relaxed)) {
+        domain_(next_domain_.try_issue()) {
     if (!actor || !incarnation || !domain_ ||
         domain_ == std::numeric_limits<std::uint64_t>::max())
       throw std::invalid_argument("invalid actor arena identity");
@@ -101,6 +103,18 @@ class ActorArena final {
     require_external_buffer(out.data(), out.size());
     std::memcpy(out.data(), s.data.data(), out.size());
   }
+  // Owned byte Copy/None host primitive; never exposes a live arena view.
+  // An absent index does not bypass actor turn or generation authentication.
+  // This is not yet AttoLang source-level Option/ReadLoan lowering.
+  std::optional<std::byte> try_read_byte(Turn turn, Handle handle,
+                                         std::int64_t index) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) throw std::logic_error("actor arena busy");
+    auto& s = slot(turn, handle);
+    if (index < 0 || static_cast<std::uint64_t>(index) >= s.length)
+      return std::nullopt;
+    return s.data[static_cast<std::size_t>(index)];
+  }
   void drop(Turn turn, Handle handle) {
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) throw std::logic_error("actor arena busy");
@@ -144,24 +158,13 @@ class ActorArena final {
     scrub();
   }
  private:
-  // A trusted host copy buffer must not alias the actor's private allocator
-  // state, persistent slots or scratch. memcpy has undefined behavior for
-  // overlapping spans; external aliases could also corrupt slot authority.
-  // Integer-range checks deny wrapping fake pointers without dereferencing.
-  void require_external_buffer(const void* buffer, std::size_t bytes) const {
-    if (bytes == 0) return;
-    if (!detail::external_copy_span_disjoint(
-            reinterpret_cast<std::uintptr_t>(buffer), bytes,
-            reinterpret_cast<std::uintptr_t>(this), sizeof(*this)))
-      throw std::invalid_argument("actor arena copy aliases private memory or wraps");
-  }
   struct Slot {
     std::array<std::byte, SlotBytes> data{};
     std::uint64_t generation = 1;
     std::size_t length = 0;
     bool live = false;
   };
-  inline static std::atomic<std::uint64_t> next_domain_{1};
+  inline static MonotonicDomainV1 next_domain_{};
   std::uint64_t actor_, incarnation_, domain_, epoch_ = 0;
   std::array<Slot, Slots> slots_{};
   std::array<std::byte, ScratchBytes> scratch_{};
@@ -169,6 +172,11 @@ class ActorArena final {
   std::mutex mutex_;
   std::thread::id owner_{};
   bool active_ = false, retired_ = false;
+  void require_external_buffer(const std::byte* p, std::size_t length) const {
+    if (!detail::external_copy_span_disjoint(reinterpret_cast<std::uintptr_t>(p),
+          length, reinterpret_cast<std::uintptr_t>(this), sizeof(*this)))
+      throw std::logic_error("external copy aliases private actor arena");
+  }
   void require_turn(Turn t) const {
     if (!active_ || retired_ || owner_ != std::this_thread::get_id() ||
         t.domain != domain_ || t.epoch != epoch_)
