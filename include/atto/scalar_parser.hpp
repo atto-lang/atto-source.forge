@@ -2034,7 +2034,7 @@ class Parser {
     while(current().kind==Kind::name&&text()=="fnc"&&pos_+1<tokens_.size()){
       const auto& next=tokens_[pos_+1];
       const auto spelling=source_.substr(next.offset,next.length);
-      if(spelling=="main")break;
+      if(spelling=="main"||next.kind==Kind::lt)break; // angle entry is checked by the entry parser
       // Keep existing type-first entrypoint spellings on the legacy path.
       if((spelling=="int"||spelling=="infer")&&pos_+2<tokens_.size()&&tokens_[pos_+2].kind==Kind::left_arrow)break;
       if((strict_&&refinements_.empty())||helpers_.size()>=16)return false;
@@ -2644,7 +2644,12 @@ public:
     const bool fnc = name("fnc");
     if(public_entry&&fnc&&!refinements_.empty()&&current().kind==Kind::name&&text()!="main"&&text()!="int"&&text()!="infer"){fail(ParseError::refinement_export);return std::move(out_);}
     bool signature_ok = false;
-    if (scalar_return_type()) {
+    const bool angle_return = fnc && take(Kind::lt);
+    if (angle_return) {
+      // This entry ABI is i64 only; unsupported types fail before lowering.
+      signature_ok = name("int") && take(Kind::gt) && name("main") &&
+          take(Kind::lparen) && take(Kind::rparen);
+    } else if (scalar_return_type()) {
       // Prefix int/infer return type, with or without fnc.
       signature_ok = take(Kind::left_arrow) && name("main") &&
           take(Kind::lparen) && take(Kind::rparen);
@@ -2662,7 +2667,7 @@ public:
       fail(ParseError::syntax);
       return std::move(out_);
     }
-    if (!strict_ && helpers_.empty() && refinements_.empty() && public_entry && fnc &&
+    if (!angle_return && !strict_ && helpers_.empty() && refinements_.empty() && public_entry && fnc &&
         pos_ == 8 && current().kind == Kind::name && text() == "let") {
       bool slot_token = false;
       for (std::size_t i = pos_; i < tokens_.size(); ++i)
@@ -2675,7 +2680,7 @@ public:
     }
     // Only the isolated no-declaration local pointer program is eligible.
     // Never divert normal bindings, refinements, helpers or strict verification.
-    if (!strict_ && helpers_.empty() && refinements_.empty() &&
+    if (!angle_return && !strict_ && helpers_.empty() && refinements_.empty() &&
         (pos_ == 7 || pos_ == 8) && current().kind == Kind::name && text() == "let") {
       bool pointer_token = false;
       for (std::size_t i = pos_; i < tokens_.size(); ++i)
