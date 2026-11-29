@@ -32,7 +32,19 @@ def load_cases():
             raise AssertionError("malformed annotation parity bytes: " + key) from error
         assert base64.b64encode(payload).decode("ascii") == fields[6], key
         result.append((key, source, fields[5]))
-    assert len(result) == 17, "incomplete annotation corpus"
+    assert len(result) == 17, "incomplete historical annotation corpus"
+    canonical = CORPUS.with_suffix(".tsv")
+    canonical_seen = set()
+    for line in canonical.read_text(encoding="utf-8").splitlines():
+        if not line or line.startswith("#"):
+            continue
+        kind, key, source = line.split("\t")
+        assert kind in ("shared-deny", "bootstrap-deny", "shared-allow"), kind
+        assert re.fullmatch(r"[a-z][a-z_0-9]*", key) and key not in canonical_seen, key
+        canonical_seen.add(key)
+        result.append(("canonical_" + key, source.replace("\\n", "\n"),
+                       "pass" if kind == "shared-allow" else "reject"))
+    assert len(canonical_seen) == 15, "incomplete canonical corpus"
     return result
 
 
@@ -58,14 +70,14 @@ def main():
                 assert not artifacts, (mode, key, "sidecar artifacts", artifacts)
                 if expectation == "reject":
                     assert proc.returncode != 0, (mode, key, "accepted annotation")
-                    assert "source annotations require compiler-validated lowering" in proc.stderr, (
+                    assert "annotations require typed target validation and AOT lowering" in proc.stderr, (
                         mode, key, proc.stderr)
-                    assert not proc.stdout.strip(), (mode, key, proc.stdout)
+                    assert proc.stdout == "", (mode, key, proc.stdout)
                 else:
                     assert proc.returncode == 0, (mode, key, proc.stderr)
                     assert proc.stdout.strip() == "42", (mode, key, proc.stdout)
                     assert not proc.stderr.strip(), (mode, key, proc.stderr)
-    print("PASS Forge shared annotation corpus: 17 cases x 2 executable compiler modes")
+    print("PASS Forge shared annotation corpus: 32 historical and canonical cases x 2 executable compiler modes")
 
 
 if __name__ == "__main__":
