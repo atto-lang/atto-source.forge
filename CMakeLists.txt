@@ -10,6 +10,16 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+# Serialized native coverage cohort substrate; not compiler-emitted probes.
+if(BUILD_TESTING)
+  add_executable(oresforge_coverage_cohort_v1 verification/coverage_cohort_v1_test.cpp)
+  target_include_directories(oresforge_coverage_cohort_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  target_compile_features(oresforge_coverage_cohort_v1 PRIVATE cxx_std_17)
+  target_compile_options(oresforge_coverage_cohort_v1 PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wconversion -Wpedantic -Werror>)
+  add_test(NAME forge_coverage_cohort_v1_host_only COMMAND oresforge_coverage_cohort_v1)
+  set_tests_properties(forge_coverage_cohort_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;coverage")
+endif()
 # Graph-local host verification only; not a guest or compiler-lowering test.
 if(BUILD_TESTING)
   add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
