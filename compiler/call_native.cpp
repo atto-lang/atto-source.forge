@@ -136,6 +136,23 @@ class Parser {
         while (at_<text_.size() && text_[at_]!='\n' && text_[at_]!='\r') ++at_;
         continue;
       }
+      if (c=='/' && at_+1<text_.size() && text_[at_+1]=='*') {
+        const auto start=at_;
+        at_+=2;
+        std::size_t depth=1;
+        while (depth) {
+          if (at_==text_.size())
+            throw std::runtime_error("unterminated block comment at byte "+std::to_string(start));
+          if (at_+1<text_.size() && text_[at_]=='/' && text_[at_+1]=='*') {
+            if (++depth>128)
+              throw std::runtime_error("block comment nesting too deep at byte "+std::to_string(start));
+            at_+=2;
+          } else if (at_+1<text_.size() && text_[at_]=='*' && text_[at_+1]=='/') {
+            --depth; at_+=2;
+          } else ++at_;
+        }
+        continue;
+      }
       break;
     }
     const std::size_t begin=at_;
@@ -147,6 +164,10 @@ class Parser {
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
       const auto word=text_.substr(begin,at_-begin);
+      if (word=="critical")
+        throw std::runtime_error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering at byte "+std::to_string(begin));
+      if (word=="suspends" || word=="susp" || word=="suspend")
+        throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(begin));
       if (word=="unsafe")
         throw std::runtime_error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering at byte "+std::to_string(begin));
       const bool bang_keyword=word=="trap" || word=="throw" || word=="raise" ||

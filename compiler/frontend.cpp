@@ -186,6 +186,10 @@ class Parser {
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
       if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");
+      if (tok_.text=="critical")
+        error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering");
+      if (tok_.text=="suspends" || tok_.text=="susp" || tok_.text=="suspend")
+        error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering");
       // Require whitespace after the complete contextual bang keyword.
       if ((tok_.text=="trap" || tok_.text=="throw" || tok_.text=="raise" ||
            tok_.text=="panic" || tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
