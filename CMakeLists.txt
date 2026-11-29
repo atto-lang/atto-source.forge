@@ -95,6 +95,9 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-ensemble-v1/canonical-unlowered-try-publish.atto")
   set_tests_properties(forge_topic_publish_alias_no_artifact PROPERTIES TIMEOUT 15)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_index_declarations_v1
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_declarations_v1.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   set(ORE_NUMERIC_I64_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated_numeric_i64_cases.hpp")
   add_custom_command(
     OUTPUT "${ORE_NUMERIC_I64_HEADER}"
