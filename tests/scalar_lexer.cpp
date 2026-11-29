@@ -41,6 +41,19 @@ int main() {
   const std::string nul("1\0" "2", 3);
   auto bad = tokenize(std::string_view(nul));
   assert(bad.error == LexError::unsupported_byte && bad.error_offset == 1);
+  const std::string unicode_names = "Φ φ 数量 價格 𠮷 x𠮷2 〇";
+  const auto names = tokenize(unicode_names);
+  assert(names.ok() && names.tokens.size() == 8);
+  assert(names.tokens[4].length == 4 && names.tokens[5].length == 6);
+  for (std::size_t j = 0; j < 7; ++j) assert(names.tokens[j].kind == Kind::name);
+  assert(tokenize("/* \xe2\x80\xae */").error == LexError::source_bidi);
+  assert(!tokenize("// \xf0\x80\x80\x80").ok());
+  assert(!tokenize("\xed\xa0\x80").ok());
+  const auto negation = tokenize("¬¬Φ !φ != !eq");
+  assert(negation.ok());
+  assert(negation.tokens[0].kind == Kind::unicode_not && negation.tokens[0].length == 2);
+  assert(negation.tokens[1].kind == Kind::unicode_not);
+  assert(negation.tokens[3].kind == Kind::bang);
   const auto bits = tokenize("~1 & 2 | 3 ^^ 4");
   assert(bits.ok());
   assert(bits.tokens[0].kind == Kind::tilde);
@@ -78,6 +91,18 @@ int main() {
   assert(distinct_shifts.ok());
   assert(distinct_shifts.tokens[1].kind == Kind::shl);
   assert(distinct_shifts.tokens[3].kind == Kind::lshr);
+  // Preserve adjacent angle tokens for nested type grammar. Directional
+  // admission is contextual in the parser, not a global lexer rewrite.
+  const auto nested_angles = tokenize("Box<Box<int>>");
+  assert(nested_angles.ok());
+  assert(nested_angles.tokens[5].kind == Kind::gt &&
+         nested_angles.tokens[6].kind == Kind::gt);
+  assert(nested_angles.tokens[5].offset + 1 == nested_angles.tokens[6].offset);
+  const auto separated_angles = tokenize("1 < < 2");
+  assert(separated_angles.ok());
+  assert(separated_angles.tokens[1].kind == Kind::lt &&
+         separated_angles.tokens[2].kind == Kind::lt);
+  assert(separated_angles.tokens[1].offset + 1 != separated_angles.tokens[2].offset);
   const auto distinct_arrow = tokenize("int <- main()");
   assert(distinct_arrow.tokens[1].kind == Kind::left_arrow);
   // Unlowered ownership operations fail closed, but the typed pointer
