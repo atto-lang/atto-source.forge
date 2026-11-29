@@ -1541,6 +1541,13 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(forge_c_heap_authority_exhaustion PROPERTIES TIMEOUT 20 LABELS "host-only;actor-isolation")
 endif()
 
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_optional_formal_order_source_gate
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/optional_formal_order_source_gate.py" --compiler "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_optional_formal_order_source_gate PROPERTIES TIMEOUT 90)
+endif()
+
 # Fixed-size provenance only, not callback scheduler authority or guest async lowering.
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)

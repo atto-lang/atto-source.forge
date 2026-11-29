@@ -585,11 +585,17 @@ class Parser {
         // Both canonical type-first and legacy name-colon-type scalar
         // parameters use the same checked ABI and duplicate-name rules.
         const bool type_first=take("int");
+        if (type_first && tok_.text=="?")
+          error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         const std::string parameter=identifier();
+        if (tok_.text=="?")
+          error("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
         if (parameter=="int" || parameter=="fnc" || parameter=="return" ||
             std::find(fn.parameters.begin(),fn.parameters.end(),parameter)!=fn.parameters.end())
           error("invalid or duplicate parameter");
         if (!type_first) { expect(":"); expect("int"); }
+        if (tok_.text=="?") error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
+        if (tok_.text=="=") error("E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION: defaults require omittable name-level '?'");
         fn.parameters.push_back(parameter);
         if (fn.parameters.size()>64) error("too many parameters");
         if (!take(",")) break;
