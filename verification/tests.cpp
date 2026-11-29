@@ -47,6 +47,76 @@ oresforge::Program source(const std::string& expr) {
 int main() {
   try {
     using namespace oresforge;
+    // Actual Forge stage-0 parser -> checked scalar IR -> interpreter:
+    // immediate projections only, never an allocated/escaping Tuple value.
+    ensure(interpret(source("Tuple.of(19,23)[1]"))==23,
+           "Tuple.of scalar projection");
+    ensure(interpret(source("Tuple.of(-9223372036854775808,7)[0]"))==
+           std::numeric_limits<std::int64_t>::min(),
+           "tuple projection preserves signed i64 minimum");
+    ensure(interpret(source("Tuple.of(19,-23)[1]"))==-23,
+           "canonical tuple projection preserves signed negative literal");
+    ensure(interpret(parse_runtime_source(
+           "fnc main():int{return Tuple.of(19,23)[1];}"))==23,
+           "runtime-entry frontend uses the same checked tuple lowering");
+    // Ordinary user-declared Tuple functions cannot be stolen by the
+    // compiler-owned Tuple.of recognition.
+    ensure(interpret(parse_source(
+      "fnc Tuple(x:int):int{return x;} fnc main():int{return Tuple(42);}"))==42,
+      "unqualified user Tuple function remains callable");
+    for (const auto& invalid : {
+      "Tuple.of(11,23)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_TUPLE_ESCAPE_UNSUPPORTED");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[2]", "Tuple.of()[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_BOUNDS");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(x,23)[0]", "Tuple.of(true,2)[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_LITERAL_ONLY");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[i]", "Tuple.of(11,23)[-1]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_INDEX");
+    }
+    reject_diagnostic([&] {
+      (void)source("Tuple.of(9223372036854775808,3)[0]");
+    }, "E_TUPLE_RANGE");
+    for (const auto& invalid : {
+      "Map.of()", "Entry.of(1,2)", "Pair.of(1,2)", "Array.of(1)",
+      "List.of(1)", "Vector.of(1)", "Record.of()", "Set.of(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_AGGREGATE_FACTORY_UNSUPPORTED");
+    }
+    // The removed constructor aliases all fail at the parser boundary,
+    // not with a generic aggregate unsupported diagnostic.
+    for (const auto& removed : {
+      "~tuple(19,23)[1]", "~tuple()", "~tuple(1,2)[0]+41",
+      "~map()", "~entry(1,2)", "~pair(1,2)", "~array(1)",
+      "~list(1)", "~vector(1)", "~record()", "~set(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(removed); },
+                        "E_COLLECTION_FACTORY_REMOVED");
+    }
+    ensure(interpret(parse_source(
+        "fnc main():int{/* ~map() Map.of() */return 42;}"))==42,
+        "collection words in comments remain inert");
+    // Compile the same literal projection through both native scalar emitters.
+    for (auto arch:{Arch::X86_64,Arch::ARM64}) {
+      ensure(emit_asm(source("Tuple.of(19,23)[1]"),arch)==emit_asm(source("23"),arch),
+             "tuple projection matches constant native AOT emission");
+    }
+    std::string tuple_boundary="Tuple.of(";
+    for (int i=0;i<32;++i) { if(i) tuple_boundary+=","; tuple_boundary+="7"; }
+    ensure(interpret(source(tuple_boundary+")[31]"))==7,"32-element tuple projection");
+    reject_diagnostic([&]{(void)source(tuple_boundary+",8)[32]");},"E_TUPLE_ARITY");
     // Scalar admission only; the specialized native actor lane is independent.
     for (std::string_view candidate : {
         "define actor A as end", "define pub actor A as end",
