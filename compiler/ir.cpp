@@ -1,8 +1,7 @@
 #include "compiler/ir.hpp"
+#include "runtime/BatchedCooperation.hpp"
 #include <limits>
 #include <sstream>
-#include <unordered_set>
-#include <string_view>
 #include <stdexcept>
 namespace oresforge {
 namespace {
@@ -43,31 +42,6 @@ std::int64_t checked(Op op, std::int64_t a, std::int64_t b) {
 }
 }
 void verify(const Program& p) {
-  // The source parser validates file exports, but Program is a public IR type
-  // also consumed by JIT/codegen. Never trust callers to have used the parser.
-  if (p.file_exports.size() > 1024) throw std::runtime_error("EXPORT_SOURCE_LIMIT");
-  std::unordered_set<std::string> seen_exports;
-  for (const auto& item : p.file_exports) {
-    // The atto.exports.v1 wire name limit is 256 bytes. Enforce it for
-    // direct IR callers as well as compiler-produced source metadata.
-    if (item.name.size() > 256)
-      throw std::runtime_error("EXPORT_NAME_TOO_LONG");
-    // Keep the IR boundary's identifier grammar locale-independent.
-    bool valid = !item.name.empty();
-    for (std::size_t i=0; i<item.name.size() && valid; ++i) {
-      const unsigned char c=static_cast<unsigned char>(item.name[i]);
-      const bool letter=(c>='A' && c<='Z') || (c>='a' && c<='z');
-      const bool digit=(c>='0' && c<='9');
-      valid=letter || c=='_' || (i>0 && digit);
-    }
-    if (!valid) throw std::runtime_error("EXPORT_INVALID_NAME: "+item.name);
-    if (!seen_exports.insert(item.name).second)
-      throw std::runtime_error("EXPORT_DUPLICATE: "+item.name);
-    if (item.package_only && item.name=="main")
-      throw std::runtime_error("EXPORT_PACKAGE_ENTRY_UNSUPPORTED: native main is process entry");
-    // Symbol binding and visibility against declarations require the frontend
-    // scope graph; they are checked before Program is produced.
-  }
   if (p.parameter_count > 4) throw std::runtime_error("runtime entry parameter budget exceeded");
   if (p.instructions.empty()) throw std::runtime_error("empty IR");
   if (p.instructions.size() > 100000) throw std::runtime_error("IR instruction budget exceeded");
@@ -93,11 +67,14 @@ void verify(const Program& p) {
   }
   if (p.instructions.back().op != Op::Return) throw std::runtime_error("missing return");
 }
-std::int64_t interpret(const Program& p,std::span<const std::int64_t> args) {
+namespace {
+std::int64_t interpret_impl(const Program& p,std::span<const std::int64_t> args,
+    const std::function<void(std::uint64_t,bool)>* checkpoint) {
   verify(p);
   if (args.size()!=p.parameter_count) throw std::runtime_error("runtime argument count mismatch");
   std::vector<std::int64_t> values;
   values.reserve(p.instructions.size());
+  oresforge::runtime::BatchedCooperation meter;
   for (const auto& ins : p.instructions) {
     if (ins.op == Op::Return) return values.at(static_cast<std::size_t>(ins.a));
     if (ins.op == Op::Constant) values.push_back(ins.value);
@@ -105,8 +82,23 @@ std::int64_t interpret(const Program& p,std::span<const std::int64_t> args) {
       values.push_back(args[static_cast<std::size_t>(ins.value)]);
     else values.push_back(checked(ins.op, values.at(static_cast<std::size_t>(ins.a)),
                                            values.at(static_cast<std::size_t>(ins.b))));
+    // This stage-0 IR is straight-line and bounded; the hook is observational
+    // only. No preemption or captured native continuation is claimed.
+    if (checkpoint)
+      meter.commit_batch(1, [&](std::uint64_t n,bool overdue) {
+        (*checkpoint)(n,overdue);
+      });
   }
   throw std::runtime_error("missing return");
+}
+} // namespace
+std::int64_t interpret(const Program& p,std::span<const std::int64_t> args) {
+  return interpret_impl(p,args,nullptr);
+}
+std::int64_t interpret_metered(const Program& p,std::span<const std::int64_t> args,
+    const std::function<void(std::uint64_t,bool)>& checkpoint) {
+  if (!checkpoint) throw std::invalid_argument("checkpoint callback required");
+  return interpret_impl(p,args,&checkpoint);
 }
 std::int64_t interpret(const Program& p) {
   return interpret(p,std::span<const std::int64_t>{});
