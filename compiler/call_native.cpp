@@ -78,9 +78,10 @@ std::size_t source_for_formal(const Node& node,std::size_t formal) {
 class Parser {
  public:
   explicit Parser(std::string_view text) : text_(text) { next(); }
-  Module parse() {
+  Module parse(bool root_only = false) {
     bool has_namespace=false;
     if(take("use")) {
+      if(root_only) fail("index declaration profile requires root namespace");
       expect("namespace"); (void)identifier(); expect(";");
       has_namespace=true;
     }
@@ -1109,6 +1110,12 @@ Module parse(std::string_view source) {
   oresforge::source::validate_utf8(source);
   oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source).parse();
+}
+Module parse_root_declarations(std::string_view source) {
+  if (source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
+  oresforge::source::validate_utf8(source);
+  oresforge::source::reject_unlowered_topic_publish(source);
+  return Parser(source).parse(true);
 }
 void verify(const Module& m) {
   if(m.entry<0 || static_cast<std::size_t>(m.entry)>=m.functions.size())
