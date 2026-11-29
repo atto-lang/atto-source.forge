@@ -1,0 +1,33 @@
+name: Forge cross-target matrix (x86_64, aarch64, i686, armv7)
+# Forge emits portable C++20: the same .atto fixtures, cross-built with zig
+# and run under qemu-user (binfmt), must match the native build exactly.
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/forge-cross-target-matrix.yml'
+      - 'include/**'
+      - 'compiler/**'
+      - 'fixtures/**'
+      - 'tests/forge_cross_target_matrix.rs'
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cross-matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user-static binfmt-support >/dev/null
+      - name: Zig
+        run: |
+          set -euo pipefail
+          curl -fsSL https://ziglang.org/download/0.14.1/zig-x86_64-linux-0.14.1.tar.xz -o zig.tar.xz
+          mkdir -p "$RUNNER_TEMP/zig" && tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DATTO_FORGE_SANITIZERS=OFF && cmake --build build --target forge_scalar -j"$(nproc)"
+      - run: |
+          rustc --edition=2021 -D warnings tests/forge_cross_target_matrix.rs -o fxm
+          ./fxm --forge build/forge_scalar --cxx c++ --zig zig --root .
