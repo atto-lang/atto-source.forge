@@ -996,9 +996,24 @@ Program parse_runtime_source(std::string_view source) {
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
   if (!cold && prior_ && prior_->arch==arch && prior_->source==source)
     return {prior_->assembly,true};
-  auto assembly=emit_runtime_asm(parse_runtime_source(source),arch);
-  Entry next{std::string(source),arch,assembly};
-  prior_=std::move(next);
+  // Architecture changes require fresh code generation, not a fresh parse.
+  // Only a successful, identical source under this fixed profile can reuse IR.
+  const bool reuse_ir=!cold && prior_ && prior_->source==source;
+  Program program;
+  if (reuse_ir) program=prior_->program;
+  else {
+    ++frontend_runs_;
+    program=parse_runtime_source(source);
+  }
+  auto assembly=emit_runtime_asm(program,arch);
+  // Retained payload only (allocator/container overhead is not included).
+  constexpr std::size_t budget=4*1024*1024;
+  const auto ir_bytes=program.instructions.size()*sizeof(Instruction);
+  if (source.size()<=budget && ir_bytes<=budget-source.size() &&
+      assembly.size()<=budget-source.size()-ir_bytes) {
+    Entry next{std::string(source),std::move(program),arch,assembly};
+    prior_=std::move(next);
+  } else prior_.reset();
   return {std::move(assembly),false};
 }
 }
