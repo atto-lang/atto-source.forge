@@ -1,4 +1,5 @@
 #include "compiler/source_utf8.hpp"
+#include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
@@ -191,6 +192,8 @@ class Parser {
           source_.substr(at_,3)!="\xE2\x80\xA2")
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
+      if (tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
+        error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering");
       if (tok_.text=="and" || tok_.text=="or" || tok_.text=="xor")
         error("reserved logical word; use typed symbolic operators");
       if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");

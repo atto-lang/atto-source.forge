@@ -1,4 +1,5 @@
 #include "compiler/source_utf8.hpp"
+#include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
 #include <algorithm>
@@ -164,6 +165,8 @@ class Parser {
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
       const auto word=text_.substr(begin,at_-begin);
+      if (word=="with" && source_syntax::with_update_brace_follows(text_,at_))
+        throw std::runtime_error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering at byte "+std::to_string(begin));
       if (word=="critical")
         throw std::runtime_error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering at byte "+std::to_string(begin));
       if (word=="suspends" || word=="susp" || word=="suspend")

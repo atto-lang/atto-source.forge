@@ -234,6 +234,9 @@ if(BUILD_TESTING)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/annotation_admission.py"
       --compiler "$<TARGET_FILE:oresforge>")
   set_tests_properties(oresforge_annotation_admission PROPERTIES TIMEOUT 90)
+  add_test(NAME oresforge_with_admission
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/with_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_with_admission PROPERTIES TIMEOUT 90)
   add_executable(oresforge_logical_word_admission verification/logical_word_admission.cpp)
   target_link_libraries(oresforge_logical_word_admission PRIVATE oresforge_core)
   add_test(NAME oresforge_logical_word_admission COMMAND oresforge_logical_word_admission)
