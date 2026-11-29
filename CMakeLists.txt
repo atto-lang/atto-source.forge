@@ -187,6 +187,21 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(oresforge_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_unit COMMAND oresforge_tests)
+  # Host-only reduction quantum; untrusted guest backedges remain fail-closed.
+  add_executable(oresforge_amortized_cooperation
+    verification/amortized_cooperation_gate_test.cpp)
+  target_include_directories(oresforge_amortized_cooperation PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_amortized_cooperation PRIVATE cxx_std_20)
+  add_test(NAME oresforge_amortized_cooperation_128
+    COMMAND oresforge_amortized_cooperation)
+  set_tests_properties(oresforge_amortized_cooperation_128 PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_uninstrumented_guest_rejection
+    verification/uninstrumented_untrusted_source_reject_test.cpp)
+  target_link_libraries(oresforge_uninstrumented_guest_rejection PRIVATE oresforge_core)
+  add_test(NAME oresforge_uninstrumented_guest_rejection
+    COMMAND oresforge_uninstrumented_guest_rejection)
+  set_tests_properties(oresforge_uninstrumented_guest_rejection PROPERTIES TIMEOUT 15)
   # Execute the real stage-0 parser/IR rejection and positive-control checks.
   add_executable(oresforge_match_tilde_failclosed
     verification/atto_match_tilde_failclosed.cpp)
