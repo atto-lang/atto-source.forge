@@ -1428,10 +1428,9 @@ std::string emit_asm(const Module& m,Arch arch) {
 // exact byte encodings, never numeric declaration slots or textual rewrites.
 ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
   if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
-  auto m=parse(source);
   // Namespace metadata is not retained by this parser: reject it rather
   // than advertise package-qualified identity. All scalar bodies checked.
-  (void)parse_index_root(source);
+  auto m=parse_index_root(source);
   std::vector<std::size_t> order;
   for(std::size_t i=0;i<m.functions.size();++i){
     if(m.functions[i].name.size()>128)throw std::runtime_error("E_FORGE_OBJECT: name budget");
