@@ -53,7 +53,7 @@ int main() {
     rejects_invalid([] { Mailbox invalid(1, 4097, 1); });
     rejects_invalid([] { Mailbox invalid(1, 1, 16 * 1024 * 1024 + 1); });
 
-    Mailbox box(42, 2, 16);
+    Mailbox box(42, 2, 6);
     const ActorRef first = box.ref();
     const std::array<std::uint8_t, 3> data{1, 2, 3};
     box.send(first, data);
@@ -90,6 +90,27 @@ int main() {
     rejects_stale([&] { box.send(first, data); });
     box.send(fresh, data);
     require(box.queued() == 1, "fresh authority rejected after restart");
+
+    // Closed-state restart is also transactional: a failed allocation
+    // cannot reopen a closed mailbox or grant new authority.
+    box.close();
+    fail_next_allocation.store(true, std::memory_order_release);
+    failed_restart=false;
+    try { (void)box.restart(); }
+    catch(const std::bad_alloc&) { failed_restart=true; }
+    fail_next_allocation.store(false, std::memory_order_release);
+    require(failed_restart && !box.authorizes(fresh) && box.queued()==0,
+            "failed restart reopened a closed mailbox");
+    rejects_stale([&]{box.send(fresh,data);});
+    const auto reopened=box.restart();
+    require(box.authorizes(reopened) && !box.authorizes(fresh),
+            "successful restart failed to rotate authority");
+    // Zero-byte payload still occupies one record credit.
+    require(box.try_send(reopened,{}), "zero-byte record not admitted");
+    require(box.try_send(reopened,data), "second record not admitted");
+    require(!box.try_send(reopened,{}), "record quota exceeded");
+    require(box.receive().has_value() && box.receive().has_value() && box.queued()==0,
+            "zero-byte record leaked queue quota");
 
     // Failed constructor allocation must not publish an ActorRef or leak
     // a partially constructed Mailbox.
