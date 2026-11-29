@@ -9,7 +9,7 @@ function(reject_case mode label source diagnostic)
   file(WRITE "${path}" "${source}")
   execute_process(COMMAND "${COMPILER}" "${mode}" "${path}"
     RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 15)
-  if(status EQUAL 0 OR NOT stdout STREQUAL "")
+  if(NOT status STREQUAL "1" OR NOT stdout STREQUAL "")
     message(FATAL_ERROR "${label} admitted or emitted output")
   endif()
   string(FIND "${stderr}" "${diagnostic}" at)
@@ -19,7 +19,7 @@ function(reject_case mode label source diagnostic)
 endfunction()
 reject_case(ir namespace-import
   "import namespace billing as payments from \"checkout\";\nfnc main():int{return 42;}\n"
-  "verified manifest package graph")
+  "source imports require verified module graph lowering")
 reject_case(ir lifecycle-init
   "fnc init():int{return 1;}\nfnc main():int{return 42;}\n"
   "once-only reachable initialization lowering")
