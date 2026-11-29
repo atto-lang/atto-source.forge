@@ -10,6 +10,14 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_index_declarations_v1
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/test_index_declarations_v1.py"
+      --compiler "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 90 LABELS "compiler;index;declarations")
+endif()
+
 # Graph-local host verification only; not a guest or compiler-lowering test.
 if(BUILD_TESTING)
   add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
