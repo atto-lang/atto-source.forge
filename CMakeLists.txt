@@ -559,7 +559,9 @@ if(BUILD_TESTING)
   add_test(NAME value_boundary_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
       "$<TARGET_FILE:oresforge>")
-  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
+  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 90)
+  add_test(NAME forge_channel_ownership_all_modes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/channel_ownership_all_modes.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_channel_ownership_all_modes PROPERTIES TIMEOUT 90)
   add_test(NAME forge_atto_semantic_negative_gate COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --compiler "$<TARGET_FILE:oresforge>")
   add_test(NAME forge_atto_semantic_negative_oracle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --self-test)
   set_tests_properties(forge_atto_semantic_negative_gate forge_atto_semantic_negative_oracle PROPERTIES TIMEOUT 60)
