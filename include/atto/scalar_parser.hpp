@@ -2086,6 +2086,139 @@ class Parser {
     }
     return true;
   }
+  // Closed, terminal contextual scalar calls. The nominal owner is compile-time
+  // metadata only. Reuse the checked scalar DAG, not a runtime factory object.
+  [[nodiscard]] std::optional<std::size_t> contextual_body() {
+    using Names=std::vector<std::string_view>;
+    using Slots=std::vector<std::size_t>;
+    constexpr std::size_t limit=8;
+    auto identifier=[&]()->std::optional<std::string_view>{
+      if(current().kind!=Kind::name||!binding_name(text())||
+         text()=="make"||text()=="super"||text()=="static"||text()=="class"||
+         text()=="set")return std::nullopt;
+      auto n=text();++pos_;return n;
+    };
+    if(!name("define")||!name("class")||current().kind!=Kind::name||
+       !declaration_name(text()))return std::nullopt;
+    const auto owner=text();++pos_;
+    if(!name("as")||!name("pub")||!name("static")||!name("fnc"))return std::nullopt;
+    const auto member=identifier();
+    if(!member||!take(Kind::double_colon))return std::nullopt;
+    Names context,ordinary,all;
+    auto formals=[&](Names& dest)->bool{
+      if(!take(Kind::lparen))return false;
+      if(take(Kind::rparen))return true;
+      do{
+        if(all.size()>=limit||!name("int"))return false;
+        auto n=identifier();
+        if(!n||std::find(all.begin(),all.end(),*n)!=all.end())return false;
+        dest.push_back(*n);all.push_back(*n);
+      }while(take(Kind::comma));
+      return take(Kind::rparen);
+    };
+    if(!formals(context)||context.empty()||!formals(ordinary)||
+       (!take(Kind::arrow)&&!take(Kind::colon))||!name("int")||
+       !take(Kind::lbrace)||!name("return"))return std::nullopt;
+    // Admit only pure integer arithmetic, declared names and parentheses.
+    // The real expression parser still validates grammar and checked operations.
+    const auto pure=[&](std::size_t first,std::size_t last,const Names& permitted){
+      for(auto i=first;i<last;++i){
+        const auto& t=tokens_[i];
+        switch(t.kind){
+          case Kind::integer:case Kind::lparen:case Kind::rparen:
+          case Kind::plus:case Kind::minus:case Kind::star:case Kind::slash:case Kind::percent:break;
+          case Kind::name:{
+            const auto n=source_.substr(t.offset,t.length);
+            if(std::find(permitted.begin(),permitted.end(),n)==permitted.end())return false;
+            break;
+          }
+          default:return false;
+        }
+      }
+      return first<last;
+    };
+    const auto body_start=pos_;
+    while(current().kind!=Kind::semicolon&&current().kind!=Kind::end)++pos_;
+    const auto body_end=pos_;
+    if(!pure(body_start,body_end,all)||!take(Kind::semicolon)||!take(Kind::rbrace)||!name("end"))return std::nullopt;
+    (void)name("pub");
+    if(!name("fnc")||!name("main")||!take(Kind::lparen)||!take(Kind::rparen)||
+       (!take(Kind::arrow)&&!take(Kind::colon))||!name("int")||!take(Kind::lbrace))return std::nullopt;
+    Slots effects;
+    auto actuals=[&](const Names& schema,bool allow_named)->std::optional<Slots>{
+      if(!take(Kind::lparen))return std::nullopt;
+      Slots slots(schema.size(),max_nodes);
+      std::size_t count=0;
+      std::optional<bool> style;
+      if(!take(Kind::rparen)){
+        do{
+          if(count>=schema.size())return std::nullopt;
+          const bool named=current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::equals;
+          if((named&&!allow_named)||(style&&*style!=named))return std::nullopt;
+          style=named;
+          auto slot=count;
+          if(named){
+            const auto key=text();pos_+=2;
+            const auto it=std::find(schema.begin(),schema.end(),key);
+            if(it==schema.end())return std::nullopt;
+            slot=static_cast<std::size_t>(it-schema.begin());
+          }
+          if(slots[slot]!=max_nodes)return std::nullopt;
+          const auto start=pos_;
+          auto end=start;unsigned depth=0;
+          for(;end<tokens_.size();++end){
+            const auto k=tokens_[end].kind;
+            if(k==Kind::lparen)++depth;
+            else if(k==Kind::rparen){if(depth==0)break;--depth;}
+            else if((k==Kind::comma&&depth==0)||k==Kind::end)break;
+          }
+          if(!pure(start,end,Names{}))return std::nullopt;
+          auto value=expr(0);
+          if(!value||pos_!=end||!scalar_cast(*value))return std::nullopt;
+          auto snapshot=append(Node{Op::copy,*value,0,0});
+          if(!snapshot)return std::nullopt;
+          effects.push_back(*snapshot);slots[slot]=*snapshot;++count;
+        }while(take(Kind::comma));
+        if(!take(Kind::rparen))return std::nullopt;
+      }
+      if(count!=schema.size())return std::nullopt;
+      return slots;
+    };
+    std::vector<std::pair<std::string_view,Slots>> aliases;
+    auto receiver=[&]()->std::optional<Slots>{
+      if(name(owner)){
+        if(!take(Kind::double_colon))return std::nullopt;
+        return actuals(context,true);
+      }
+      auto key=identifier();if(!key)return std::nullopt;
+      for(const auto& item:aliases)if(item.first==*key)return item.second;
+      return std::nullopt;
+    };
+    while(name("const")){
+      auto key=identifier();
+      if(!key||aliases.size()>=64||std::any_of(aliases.begin(),aliases.end(),[&](const auto& a){return a.first==*key;})||
+         !take(Kind::equals))return std::nullopt;
+      auto captured=receiver();
+      if(!captured||!take(Kind::semicolon))return std::nullopt;
+      aliases.emplace_back(*key,std::move(*captured));
+    }
+    if(!name("return"))return std::nullopt;
+    auto captured=receiver();
+    if(!captured||!take(Kind::dot)||!name(*member))return std::nullopt;
+    auto args=actuals(ordinary,false);
+    if(!args||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
+    const auto terminal=pos_;
+    captured->insert(captured->end(),args->begin(),args->end());
+    for(std::size_t i=0;i<all.size();++i)bindings_.emplace_back(all[i],(*captured)[i]);
+    pos_=body_start;auto root=expr(0);
+    if(!root||pos_!=body_end||!scalar_cast(*root))return std::nullopt;
+    pos_=terminal;bindings_.clear();
+    // All snapshots, even unused ones, precede the callee expression.
+    for(auto i=effects.rbegin();i!=effects.rend();++i){
+      root=append(Node{Op::sequence,*i,*root,0});if(!root)return std::nullopt;
+    }
+    return root;
+  }
   [[nodiscard]] std::optional<std::size_t> body(std::vector<std::string_view>& aliases) {
     std::optional<std::size_t> root;
     // Empty or bare-return void tasks have no observable effects.
@@ -2620,6 +2753,12 @@ public:
   }
   [[nodiscard]] Parsed parse() {
     if (out_.error != ParseError::none) return std::move(out_);
+    if(!strict_&&current().kind==Kind::name&&text()=="define"&&tokens_.size()>2&&
+       tokens_[1].kind==Kind::name&&source_.substr(tokens_[1].offset,tokens_[1].length)=="class"){
+      auto root=contextual_body();
+      if(!root){fail(ParseError::syntax);return std::move(out_);}
+      out_.root=*root;return std::move(out_);
+    }
     if(!strict_&&current().kind==Kind::name&&text()=="define"&&tokens_.size()>2&&
        tokens_[1].kind==Kind::name&&source_.substr(tokens_[1].offset,tokens_[1].length)=="struct"&&
        tokens_[2].kind==Kind::name){
