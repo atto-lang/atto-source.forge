@@ -36,6 +36,9 @@ bool boolean_kind(Kind k) {
          k==Kind::Less || k==Kind::LessEqual || k==Kind::Greater ||
          k==Kind::GreaterEqual || k==Kind::Equal || k==Kind::NotEqual;
 }
+bool execution_domain_word(std::string_view s) {
+  return s=="cpu" || s=="gpu" || s=="quantum" || s=="nb";
+}
 bool reserved_predicate_word(std::string_view s) {
   return s=="true" || s=="false" || s=="ifnot" || s=="unless" ||
          s=="eq" || s=="neq" || s=="fi" || s=="guard" || s=="end" ||
@@ -165,6 +168,8 @@ class Parser {
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
       const auto word=text_.substr(begin,at_-begin);
+      if (execution_domain_word(word))
+        throw std::runtime_error("execution region requires verified CPU/GPU Task lowering; unsupported execution domain: typed effect graph required; no implicit CPU fallback at byte "+std::to_string(begin));
       if (word=="with" && source_syntax::with_update_brace_follows(text_,at_))
         throw std::runtime_error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering at byte "+std::to_string(begin));
       if (word=="critical")
@@ -1118,10 +1123,10 @@ void verify(const Module& m) {
     for(const auto& parameter:fn.parameters)
       if(parameter=="and" || parameter=="or" || parameter=="xor")
         throw std::runtime_error("reserved logical word as callable parameter name");
-    if(fn.name=="operator" || fn.name=="unsafe" || reserved_predicate_word(fn.name))
+    if(fn.name=="operator" || fn.name=="unsafe" || execution_domain_word(fn.name) || reserved_predicate_word(fn.name))
       throw std::runtime_error("reserved callable function name");
     for (const auto& p:fn.parameters)
-      if (p=="operator" || p=="unsafe" || reserved_predicate_word(p))
+      if (p=="operator" || p=="unsafe" || execution_domain_word(p) || reserved_predicate_word(p))
         throw std::runtime_error("reserved callable parameter name");
     if(fn.name.empty() || !names.emplace(fn.name,fi).second)
       throw std::runtime_error("duplicate or invalid function");

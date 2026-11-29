@@ -160,6 +160,16 @@ int main() {
       denied=std::string_view(e.what()).find("reserved callable parameter name")!=std::string_view::npos;
     }
     if (!denied) throw std::runtime_error("forged unsafe IR accepted");
+    for (const auto* word: {"cpu","gpu","quantum","nb"}) {
+      auto forged=oresforge::calls::parse("fnc main(n:int):int{return n;}");
+      forged.functions[0].parameters[0]=word;
+      denied=false;
+      try { oresforge::calls::verify(forged); }
+      catch(const std::runtime_error& e) {
+        denied=std::string_view(e.what()).find("reserved callable parameter name")!=std::string_view::npos;
+      }
+      if(!denied) throw std::runtime_error("forged execution domain IR admitted");
+    }
     std::cout<<"FORGE_LEGACY_OPERATOR_GRAMMAR_PASS\n";
     return 0;
   }catch(const std::exception& e){
