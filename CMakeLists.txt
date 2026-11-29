@@ -1257,3 +1257,24 @@ add_test(NAME scalar_udp_raw_socket_failclosed
     "-DFORGE=$<TARGET_FILE:forge_scalar>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/udp-failclosed"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/udp_failclosed.cmake")
+
+if(BUILD_TESTING)
+  # Host-only batching reference: does not prove source-level guest preemption.
+  add_executable(oresforge_batched_checkpoint_host verification/batched_checkpoint_v1_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_host PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_host COMMAND oresforge_batched_checkpoint_host)
+  add_executable(oresforge_batched_checkpoint_model verification/batched_checkpoint_v1_model_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_model PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_model PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_model COMMAND oresforge_batched_checkpoint_model)
+  set_tests_properties(oresforge_batched_checkpoint_model PROPERTIES TIMEOUT 15)
+  set_tests_properties(oresforge_batched_checkpoint_host PROPERTIES TIMEOUT 15)
+
+endif()
