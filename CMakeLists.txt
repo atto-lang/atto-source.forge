@@ -1526,6 +1526,21 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESS
   set_tests_properties(forge_static_generic_identity_native PROPERTIES TIMEOUT 120 LABELS "compiled-guest;restricted-generics")
 endif()
 
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(C)
+  add_executable(forge_c_heap_authority_exhaustion verification/actor_heap_authority_exhaustion_test.c)
+  target_compile_features(forge_c_heap_authority_exhaustion PRIVATE c_std_11)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_c_heap_authority_exhaustion PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(forge_c_heap_authority_exhaustion PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(forge_c_heap_authority_exhaustion PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_c_heap_authority_exhaustion COMMAND forge_c_heap_authority_exhaustion)
+  set_tests_properties(forge_c_heap_authority_exhaustion PROPERTIES TIMEOUT 20 LABELS "host-only;actor-isolation")
+endif()
+
 # Fixed-size provenance only, not callback scheduler authority or guest async lowering.
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
