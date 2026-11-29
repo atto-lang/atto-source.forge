@@ -959,7 +959,9 @@ int main() {
           std::string_view(candidate).find("do match")!=std::string_view::npos
               ? "unexpected token" // rejected at do, before lexing match
               : std::string_view(candidate).find("match 1 over")!=std::string_view::npos
-                  ? "MATCH_DEFAULT_BACKEND_UNSUPPORTED" : "expected");
+                  ? "MATCH_DEFAULT_BACKEND_UNSUPPORTED"
+                  : std::string_view(candidate).starts_with("routine main(structural ")
+                      ? "tuple-v2 parameter requires typed ownership/ABI lowering" : "expected");
     }
     reject_diagnostic([] {
       (void)parse_source("@structural\nfnc main():int{return 1;}");
