@@ -33,7 +33,7 @@ struct Token { Kind kind; std::string_view text; std::size_t offset; };
 // semantically equivalent to invoking such a function, but NOT native ABI
 // calls, stack frames, mutable locals, recursion, or dynamic dispatch.
 struct Expr {
-  enum class Tag { Constant, Parameter, Negative, Add, Sub, Mul, Call };
+  enum class Tag { Constant, Parameter, Negative, Add, Sub, Mul, Call, StaticBranch };
   Tag tag;
   std::int64_t value = 0;
   std::string name;
@@ -45,6 +45,7 @@ using ExprPtr = std::unique_ptr<Expr>;
 struct Function {
   std::vector<std::string> parameters;
   ExprPtr body;
+  std::string generic_parameter; // nonempty only for the checked identity slice
 };
 
 class Parser {
@@ -552,8 +553,31 @@ class Parser {
     const std::string name=identifier();
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
-    expect("(");
     Function fn;
+    if (take("<")) {
+      if (prefix || !marked || public_ || name=="main" || name=="init" || functions_.size()>=64)
+        error("E_GENERIC_UNSUPPORTED: private root identity profile required");
+      fn.generic_parameter=identifier();
+      if (fn.generic_parameter==name || fn.generic_parameter=="_" ||
+          fn.generic_parameter.size()>128 || reserved_aggregate_name(fn.generic_parameter))
+        error("E_GENERIC_BINDER: invalid type binder");
+      expect(">"); expect("(");
+      const std::string first=identifier();
+      std::string parameter;
+      if (take(":")) { parameter=first; expect(fn.generic_parameter); }
+      else { if(first!=fn.generic_parameter) error("E_GENERIC_BINDER: expected type parameter"); parameter=identifier(); }
+      if(parameter==name || parameter==fn.generic_parameter || parameter=="_" ||
+         parameter.size()>128 || reserved_aggregate_name(parameter))
+        error("E_GENERIC_BINDER: invalid value binder");
+      fn.parameters.push_back(parameter);
+      expect(")"); if(!take(":")) expect("->"); expect(fn.generic_parameter);
+      expect("{"); expect("return"); expect(parameter); expect(";"); expect("}");
+      fn.body=node(Expr::Tag::Parameter,{},0,parameter);
+      if(functions_.contains(name)) error("duplicate function");
+      functions_.emplace(name,std::move(fn));
+      return;
+    }
+    expect("(");
     if (tok_.text!=")") {
       do {
         if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
@@ -592,10 +616,53 @@ class Parser {
     while (tok_.text=="const") aggregate_binding(fn);
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required");
-    if (!take("^")) expect("return");
-    fn.body=expression(0);
-    if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
-    expect(";"); expect("}");
+    if (take("if")) {
+      // Only the closed stage-0 entry has static predicate admission.
+      // Runtime parameter-dependent conditions belong to the typed CFG lane.
+      if(runtime_entry_ || name!="main" || !fn.parameters.empty())
+        error("FORGE_STATIC_CONDITION_ONLY: closed stage-0 main required");
+      bool condition=false;
+      if(take("true")) condition=true;
+      else if(take("false")) condition=false;
+      else {
+        auto lhs=factor(1);
+        if(lhs->tag!=Expr::Tag::Constant)
+          error("FORGE_STATIC_CONDITION_ONLY: integer literal required");
+        const bool less=take("<");
+        if(!less) expect(">");
+        auto rhs=factor(1);
+        if(rhs->tag!=Expr::Tag::Constant)
+          error("FORGE_STATIC_CONDITION_ONLY: integer literal required");
+        condition=less?lhs->value<rhs->value:lhs->value>rhs->value;
+      }
+      expect("do");
+      expect("return");
+      auto yes=expression(0);
+      expect(";");
+      ExprPtr no;
+      if(take("else")){
+        expect("return");
+        no=expression(0);
+        expect(";");
+        expect("fi");
+      }else{
+        expect("fi");
+        expect("return");
+        no=expression(0);
+        expect(";");
+      }
+      std::vector<ExprPtr> arms;
+      arms.push_back(std::move(yes));
+      arms.push_back(std::move(no));
+      // Both children are visited by validate_calls before lowering.
+      fn.body=node(Expr::Tag::StaticBranch,std::move(arms),condition?1:0);
+    }else{
+      if (!take("^")) expect("return");
+      fn.body=expression(0);
+      if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
+      expect(";");
+    }
+    expect("}");
     aggregate_types_.clear();
     aggregate_locals_.clear();
     if (functions_.contains(name)) error("duplicate function");
@@ -685,8 +752,29 @@ class Parser {
       // instead of accepting it as an unbound scalar variable.
       if ((name=="ets" || name=="pg") && tok_.text==".")
         error("Forge ETS/pg guest APIs require authenticated isolate, table and mailbox lowering");
+      const auto found=functions_.find(name);
+      const bool generic=found!=functions_.end()&&!found->second.generic_parameter.empty();
+      if(take("<")){
+        if(!generic) error("E_GENERIC_BINDER: expected earlier generic identity");
+        if(tok_.text!="int"){
+          const auto label=identifier();
+          expect("=");
+          if(label!=found->second.generic_parameter) error("E_GENERIC_BINDER: unknown generic name");
+        }
+        expect("int"); expect(">");
+        if(tok_.text!="(") error("E_GENERIC_BINDER: expected call");
+      }
       if (!take("(")) return node(Expr::Tag::Parameter,{},0,name,offset);
       std::vector<ExprPtr> args;
+      // Named labels on the single-slot generic profile. Look ahead using
+      // the real lexer, restoring its cursor if this is an ordinary operand.
+      if(generic && tok_.kind==Kind::Word){
+        const auto saved=tok_; const auto saved_at=at_;
+        const auto label=identifier();
+        if(take(":") || take("=")){
+          if(label!=found->second.parameters[0]) error("E_GENERIC_BINDER: unknown value label");
+        }else{tok_=saved; at_=saved_at;}
+      }
       if (tok_.text!=")") {
         do {
           args.push_back(expression(depth+1));
@@ -716,6 +804,9 @@ class Parser {
       auto found=functions_.find(e.name);
       if (found==functions_.end())
         throw std::runtime_error("unknown function: "+e.name);
+      if (!found->second.generic_parameter.empty() &&
+          std::find(owner.parameters.begin(),owner.parameters.end(),e.name)!=owner.parameters.end())
+        throw std::runtime_error("E_GENERIC_BINDER: local shadows generic callable");
       if (found->second.parameters.size()!=e.children.size())
         throw std::runtime_error("function arity mismatch: "+e.name);
       validate_calls(e.name,active,complete);
@@ -742,6 +833,9 @@ class Parser {
     if (call_depth>kMaxCallDepth)
       throw std::runtime_error("function call depth exceeded");
     switch (e.tag) {
+      case Expr::Tag::StaticBranch:
+        // Both branches validated; only the selected branch is emitted.
+        return lower(*e.children.at(e.value?0:1),env,active,call_depth);
       case Expr::Tag::Constant: return add(Op::Constant,e.value);
       case Expr::Tag::Parameter: {
         auto found=env.find(e.name);
