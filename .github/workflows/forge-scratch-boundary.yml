@@ -5,6 +5,7 @@ on:
       - 'runtime/actor_arena.hpp'
       - 'runtime/MonotonicDomainV1.hpp'
       - 'verification/actor_arena_scratch_boundary_test.cpp'
+      - 'verification/actor_arena_slot_reuse_test.cpp'
       - 'verification/formal/forge-scratch-bounds-v1.smt2'
       - '.github/workflows/forge-scratch-boundary.yml'
 permissions:
@@ -35,6 +36,10 @@ jobs:
           "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_scratch_boundary_test.cpp -o /tmp/forge-scratch-test
           /tmp/forge-scratch-test | tee /tmp/forge-scratch-log
           grep -Fx 'FORGE_SCRATCH_BOUNDARY cases=390' /tmp/forge-scratch-log
+          git hash-object verification/actor_arena_slot_reuse_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_slot_reuse_test.cpp -o /tmp/forge-slot-reuse
+          /tmp/forge-slot-reuse | tee /tmp/forge-slot-log
+          grep -Fx 'FORGE_SLOT_REUSE replacements=4096 stale=8192 observations=266240' /tmp/forge-slot-log
   smt:
     runs-on: ubuntu-24.04
     steps:
