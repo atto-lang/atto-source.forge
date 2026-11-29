@@ -8,11 +8,29 @@ static std::string program(const std::string& expr) {
   return "pub fnc main(): int { return " + expr + "; }";
 }
 int main() {
+  // Ordinary fixed locals execute through the checked scalar graph.
+  for (const auto* declaration : {"int x=42;", "const x=42;",
+      "const int x=42;", "const x:int=42;", "const x as int=42;",
+      "val int x=42;", "val x as int=42;", "const mut int x=42;",
+      "const mut x as int=42;"}) {
+    const auto input=std::string("fnc main():int{")+declaration+"return x;}";
+    const auto result=evaluate_source(input);
+    assert(result.ok()&&result.value==42);
+  }
+  assert(evaluate_source("fnc main():int{val int y=40;const x as int=y+2;return x;}").value==42);
+  for (const auto* invalid : {"const x as bool=42;", "const int x;",
+      "val mut int x=42;", "const int x=1;const x as int=42;",
+      "const mut int x=1;x=42;", "int x=1;x=42;"}) {
+    const auto input=std::string("fnc main():int{")+invalid+"return x;}";
+    assert(!parse_source(input).ok());
+  }
   struct Case { const char* expr; i64 expected; };
   for (const auto c : {
     Case{"42",42}, {"4 + 5 * 6",34}, {"(4 + 5) * 6",54},
     {"10 - 2 * 3",4}, {"-10 + +3",-7}, {"-7 / 3",-2},
     {"-7 % 3",-1}, {"7 % -3",1}, {"-7 % -3",-1},
+    // The signed remainder is representable even when the quotient is not.
+    {"-9223372036854775808 % -1",0},
     {"-9223372036854775808",std::numeric_limits<i64>::min()},
     {"-0009223372036854775808",std::numeric_limits<i64>::min()},
     {"9223372036854775807",std::numeric_limits<i64>::max()},
@@ -33,7 +51,6 @@ int main() {
     "-9223372036854775808 - 1",
     "-0009223372036854775808 - 1",
     "-9223372036854775808 / -1",
-    "-9223372036854775808 % -1",
     "-(-9223372036854775808)",
     "9223372036854775807 * 2"
   }) assert(evaluate_source(program(expr)).error == EvalError::overflow);
@@ -80,6 +97,39 @@ int main() {
   for(const char* body:{" begin return 84/x; end"," :: return 84/x; }"," :: return 84/x;"," :: begin return 84/x; end"})
     assert(!parse_verified_strict_i64(contract_header+body+contract_tail).ok());
   // Host-model controls only: native C++ guest execution is a separate gate.
+  // NOT lowers only in the verified predicate lane. The true/false
+  // fact swap must make the nonzero divisor proof available on the true edge.
+  // Ordinary scalar Boolean slots and short-circuit conditional returns.
+  for(const auto& source : {
+      "pub fnc main(): int { if ¬false && !false then return 42; else return 0; fi }",
+      "pub fnc main(): int { val bool b = ¬false; val bool c = b && !!true; if c then return 42; else return 0; fi }",
+      "pub fnc main(): int { return (false || true && ¬false) ? 42 : 0; }"}) {
+    const auto p=parse_source(source);assert(p.ok());assert(evaluate(p).value==42);
+  }
+  for(const auto& source : {
+      "pub fnc main(): int { val bool b = true; return b + 1; }",
+      "pub fnc main(): int { val bool b = true; return b; }",
+      "pub fnc main(): int { if false && ¬1 then return 42; else return 0; fi }",
+      "pub fnc main(): int { val bool b = true; if b¬ then return 42; else return 0; fi }"})assert(!parse_source(source).ok());
+  assert(evaluate_source("fnc 合計(int Φ, int φ, int 数量, int 𠮷): int { return Φ + φ + 数量 + 𠮷; } pub fnc main(): int { return 合計(10,20,30,40); }").value==100);
+  // An unused parameter still evaluates exactly once and traps before the result.
+  assert(evaluate_source("fnc f(int x): int { return 42; } pub fnc main(): int { return f(1/0); }").error==EvalError::divide_by_zero);
+  assert(!parse_source("fnc f(int x): int { return f(x); } pub fnc main(): int { return f(1); }").ok());
+  assert(!parse_source("fnc f(int x): int { return missing; } pub fnc main(): int { return 42; }").ok());
+  assert(evaluate_source("fnc f(): int { val bool b = true; return b ? 42 : 0; } pub fnc main(): int { val x = 1; return f()+x; }").value==43);
+  const std::string unicode_prefix = "type R = int where self >= 1 and self <= 42; ";
+  for (const auto* body : {
+      "fnc f(int x) -> int { if ¬(x == 0) { return 42/x; } return 42; } pub fnc main() -> int { return f(1); }",
+      "fnc f(int x) -> int { if ¬¬(x == 0) { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+      "fnc f(int x) -> int { if ¬false && ¬(x != 0) { return 42; } return 0; } pub fnc main() -> int { return f(0); }"}) {
+    const auto parsed = parse_verified_strict_i64(unicode_prefix + body);
+    assert(parsed.ok() && validate_ast(parsed) && evaluate(parsed).value == 42);
+  }
+  for (const auto* body : {
+      "fnc f(int x) -> int { if ¬x { return 42; } return 0; } pub fnc main() -> int { return f(1); }",
+      "fnc f(int x) -> int { if ¬x == 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+      "fnc f(int x) -> int { if ¬(x == 0) { return 42; } return 42/x; } pub fnc main() -> int { return f(1); }"})
+    assert(!parse_verified_strict_i64(unicode_prefix + body).ok());
   const std::string guard = "type R = int where self >= 1 and self <= 42; "
       "fnc f(int x) -> int { if x != 0 && 42 / x > 0 { return 1; } return 42; } "
       "pub fnc main() -> int { return f(0); }";

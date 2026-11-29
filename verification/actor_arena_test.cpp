@@ -1,6 +1,8 @@
 #include "runtime/actor_arena.hpp"
 #include <array>
 #include <cstddef>
+#include <cstdio>
+#include <span>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -21,6 +23,48 @@ int main() {
   auto h = a.allocate(ta, 2);
   std::array<std::byte, 2> value{std::byte{42}, std::byte{9}}, output{};
   a.write(ta, h, value);
+  auto private_view = std::as_writable_bytes(std::span<ActorArena>(&a, 1)).first(2);
+  auto alias_scratch = a.scratch_alloc(ta, 2);
+  a.scratch_write(ta, alias_scratch, value);
+  rejects([&] { a.read(ta, h, private_view); });
+  rejects([&] { a.write(ta, h, private_view); });
+  rejects([&] { a.scratch_read(ta, alias_scratch, private_view); });
+  rejects([&] { a.scratch_write(ta, alias_scratch, private_view); });
+  a.read(ta, h, output);
+  ensure(output == value);
+  a.scratch_read(ta, alias_scratch, output);
+  ensure(output == value);
+  // Exhaustive small integer domain using a byte-membership oracle.
+  using oresforge::runtime::detail::external_copy_span_disjoint;
+  std::uint64_t checked = 0;
+  for (std::uintptr_t src = 0; src < 16; ++src)
+    for (std::size_t len = 0; len < 16; ++len)
+      for (std::uintptr_t own = 0; own < 16; ++own)
+        for (std::size_t size = 0; size < 16; ++size) {
+          bool overlap = false;
+          for (std::size_t j = 0; j < len; ++j)
+            for (std::size_t k = 0; k < size; ++k)
+              if (src + j == own + k) overlap = true;
+          bool expected = len == 0 || (src != 0 && own != 0 && size != 0 && !overlap);
+          ensure(external_copy_span_disjoint(src, len, own, size) == expected);
+          ++checked;
+        }
+  ensure(checked == 65536);
+  // Actual object-address interval controls, without constructing an invalid span.
+  const auto arena_address = reinterpret_cast<std::uintptr_t>(&a);
+  const auto output_address = reinterpret_cast<std::uintptr_t>(output.data());
+  ensure(!external_copy_span_disjoint(arena_address, 2, arena_address, sizeof(a)));
+  ensure(!external_copy_span_disjoint(arena_address + sizeof(a) - 1, 2, arena_address, sizeof(a)));
+  ensure(external_copy_span_disjoint(output_address, output.size(), arena_address, sizeof(a)));
+  ensure(external_copy_span_disjoint(0, 0, arena_address, sizeof(a)));
+  const auto max = std::numeric_limits<std::uintptr_t>::max();
+  ensure(!external_copy_span_disjoint(max - 1, 2, 1, 2));
+  ensure(!external_copy_span_disjoint(1, 2, max - 1, 2));
+  ensure(external_copy_span_disjoint(max - 2, 2, 1, 2));
+  ensure(!external_copy_span_disjoint(1, 2, 2, 1));
+  ensure(external_copy_span_disjoint(1, 2, 3, 1));
+  ensure(external_copy_span_disjoint(3, 1, 1, 2));
+  std::puts("ACTOR_ARENA_RANGE_REFINEMENT cases=65536");
   rejects([&] { b.read(tb, h, output); });
   rejects([&] { a.read(tb, h, output); });
   std::thread foreign([&] { rejects([&] { a.read(ta, h, output); }); });
