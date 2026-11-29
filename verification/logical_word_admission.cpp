@@ -64,7 +64,7 @@ void reject_all(std::string_view program) {
     try {parse(program);}
     catch (const std::exception& e) {
       const std::string diagnostic(e.what());
-      if (diagnostic.find("logical word operator requires typed bool/CFG lowering")!=std::string::npos &&
+      if (diagnostic.find("reserved logical word; use typed symbolic operators")!=std::string::npos &&
           diagnostic.find("at byte ")!=std::string::npos)
         return;
       throw std::runtime_error(std::string(profile)+": unexpected diagnostic: "+diagnostic);

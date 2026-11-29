@@ -47,7 +47,7 @@ def main():
             if r.stdout != b"":
                 raise RuntimeError(f"partial IR/ASM/result publication: {profile}: "
                                    f"{source}: {r.stdout!r}")
-            if b"logical word operator requires typed bool/CFG lowering" not in r.stderr:
+            if b"reserved logical word; use typed symbolic operators" not in r.stderr:
                 raise RuntimeError(f"unexpected compiler rejection: {profile}: "
                                    f"{source}: exit={r.returncode} stderr={r.stderr!r}")
             executions += 1
