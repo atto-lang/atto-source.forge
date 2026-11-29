@@ -43,9 +43,10 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   explicit BasicActorCooperativeScheduler(
       std::size_t actor_limit = 1024,
       ActorSchedulingPolicyV1 policy = {},
-      coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {})
+      coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {},
+      ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process())
       : owner_(std::this_thread::get_id()), actor_limit_(actor_limit),
-        coverage_(coverage_map, coverage_session) {
+        aggregate_(aggregate), coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");
     // Only an exact one-carrier, pinned trusted host policy is implemented.
@@ -93,7 +94,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       throw std::logic_error("actor scheduler admission denied");
     auto entry = std::make_unique<Actor>(id, stack_bytes, heap_bytes,
                                          mailbox_messages, mailbox_bytes,
-                                         std::move(handler),lifetime_fuel);
+                                         std::move(handler),lifetime_fuel,aggregate_);
     const auto ref = entry->mailbox.ref();
     // No construction callback runs on the parent's native stack.
     const auto inserted=live_.emplace(id,std::move(entry));
@@ -272,8 +273,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   struct Actor {
     Actor(std::uint64_t id, std::size_t stack_bytes, std::size_t heap_bytes,
           std::size_t max_messages, std::size_t max_bytes, Handler callback,
-          std::optional<std::uint64_t> lifetime_fuel)
-      : id(id), stack(id,stack_bytes,heap_bytes,lifetime_fuel),
+          std::optional<std::uint64_t> lifetime_fuel, ActorMemoryAggregateBudgetV1& aggregate)
+      : id(id), stack(id,stack_bytes,heap_bytes,lifetime_fuel,aggregate),
         mailbox(id,max_messages,max_bytes), handler(std::move(callback)) {}
     std::uint64_t id;
     ActorStackDomain stack;
@@ -285,6 +286,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   };
   const std::thread::id owner_;
   const std::size_t actor_limit_;
+  // Must outlive the scheduler; default is the process ledger (charge once).
+  ActorMemoryAggregateBudgetV1& aggregate_;
   [[no_unique_address]] Coverage coverage_;
   std::map<std::uint64_t, std::unique_ptr<Actor>> live_;
   std::uint64_t last_admitted_id_=0;
