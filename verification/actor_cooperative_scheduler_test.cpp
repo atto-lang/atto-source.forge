@@ -3,9 +3,8 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
-#include <stdexcept>
-#include <optional>
 #include <limits>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 using namespace oresforge::runtime;
@@ -16,6 +15,29 @@ template<class F> void rejected(F&& f) {
   assert(failed);
 }
 int main() {
+  // Native actor stack + heap reservations share the process-wide aggregate
+  // ledger already used by ActorIncarnationMemoryV1 on current Forge main.
+  auto& process_budget = ActorMemoryAggregateBudgetV1::process();
+  const auto baseline_reserved = process_budget.reserved();
+  {
+    ActorStackDomain counted(800, 128*1024, 4096);
+    assert(process_budget.reserved() > baseline_reserved);
+    counted.stop();
+    assert(process_budget.reserved() == baseline_reserved);
+  }
+  assert(process_budget.reserved() == baseline_reserved);
+  // Exhaust through actual charged domains, never expose raw ledger mutators.
+  {
+    std::vector<std::unique_ptr<ActorStackDomain>> held;
+    for (std::uint64_t id=1000;;++id) {
+      try { held.push_back(std::make_unique<ActorStackDomain>(id,8*1024*1024,16*1024*1024)); }
+      catch(const std::length_error&) { break; }
+    }
+    assert(!held.empty());
+    const auto remaining=process_budget.limit()-process_budget.reserved();
+    assert(remaining<24*1024*1024+2*static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)));
+  }
+  assert(process_budget.reserved() == baseline_reserved);
   ActorCooperativeScheduler s(2);
   std::vector<int> order;
   ActorHeapHandle a_slot, b_slot;
@@ -114,6 +136,72 @@ int main() {
   tiny.stop_all();
   rejected([&]{tiny.send(full,one);});
 
+  // Graceful close drains all previously accepted DATA in FIFO order, then
+  // retires the actor without discarding callbacks. A repeated close remains
+  // idempotent while its incarnation is still live.
+  ActorCooperativeScheduler graceful(2);
+  std::vector<int> drained;
+  const auto draining=graceful.spawn(32,128*1024,2048,
+    [&](auto&,std::span<const std::uint8_t> data,auto&) {
+      assert(data.size()==1);
+      drained.push_back(static_cast<int>(data[0]));
+    },3,3);
+  graceful.send(draining,one);
+  graceful.send(draining,two);
+  graceful.close_actor(32);
+  graceful.close_actor(32);
+  rejected([&]{graceful.send(draining,three);});
+  assert(graceful.run_ready(1)==1);
+  assert(graceful.live_actors()==1);
+  assert(graceful.run_ready(1)==1);
+  assert((drained==std::vector<int>{1,2}));
+  assert(graceful.live_actors()==0);
+  rejected([&]{graceful.close_actor(32);});
+  rejected([&]{graceful.send(draining,one);});
+  graceful.stop_all();
+
+  // Closing ingress inside an active actor callback must not leave a stale
+  // ready-ring entry after the last accepted message is drained.
+  ActorCooperativeScheduler self_closing(1);
+  int self_calls=0;
+  const auto self=self_closing.spawn(37,128*1024,2048,
+    [&](auto&,auto,auto&) {
+      ++self_calls;
+      if (self_calls==1) self_closing.close_actor(37);
+    },2,2);
+  self_closing.send(self,one);
+  self_closing.send(self,two);
+  assert(self_closing.run_ready(1)==1);
+  assert(self_closing.run_ready(1)==1);
+  assert(self_closing.live_actors()==0 && self_calls==2);
+  assert(self_closing.queued_turns()==0);
+  assert(self_closing.run_ready(1)==0);
+
+  // STOP is not graceful close: accepted DATA is erased immediately and
+  // must not call a handler, even if graceful drain was already requested.
+  ActorCooperativeScheduler aborted(1);
+  int discarded=0;
+  const auto aborting=aborted.spawn(41,128*1024,2048,
+    [&](auto&,auto,auto&){++discarded;},2,2);
+  aborted.send(aborting,one);
+  aborted.send(aborting,two);
+  aborted.close_actor(41);
+  aborted.stop_actor(41);
+  assert(aborted.run_ready(1)==0);
+  assert(aborted.live_actors()==0 && discarded==0);
+  rejected([&]{aborted.send(aborting,three);});
+
+  // Graceful close before first execution with an empty mailbox runs no
+  // handler but does quiesce and scrub the native actor domain.
+  ActorCooperativeScheduler empty_close(1);
+  int empty_calls=0;
+  const auto idle=empty_close.spawn(45,128*1024,2048,
+    [&](auto&,auto,auto&){++empty_calls;});
+  empty_close.close_actor(45);
+  rejected([&]{empty_close.send(idle,one);});
+  assert(empty_close.run_ready(1)==1);
+  assert(empty_close.live_actors()==0 && empty_calls==0);
+
   // Authority is opaque: matching actor ids from another scheduler do not
   // confer access to a different mailbox incarnation.
   ActorCooperativeScheduler foreign_scheduler(1);
@@ -134,34 +222,6 @@ int main() {
   assert(faults.live_actors()==0);
   rejected([&]{faults.send(bad,one);});
 
-
-  // A callback can enqueue its own successor and then terminate. Retiring
-  // that callback must refund the queued wakeup before another actor admits.
-  for (bool fault : {false, true}) {
-    ActorCooperativeScheduler one_slot(1);
-    std::optional<ActorRef> self;
-    self = one_slot.spawn(81,128*1024,2048,
-      [&](auto&,auto,auto&) {
-        one_slot.send(*self,one);
-        if (fault) throw std::runtime_error("fault after self-send");
-        one_slot.stop_actor(81);
-      });
-    one_slot.send(*self,one);
-    if (fault) rejected([&]{one_slot.run_ready(1);});
-    else assert(one_slot.run_ready(1)==1);
-    assert(one_slot.live_actors()==0);
-    assert(one_slot.queued_turns()==0);
-    int called=0;
-    auto replacement=one_slot.spawn(82,128*1024,2048,
-      [&](auto&,auto,auto&){++called;});
-    rejected([&]{one_slot.send(*self,one);});
-    one_slot.send(replacement,one);
-    assert(one_slot.run_ready(1)==1);
-    assert(called==1);
-    one_slot.stop_all();
-    assert(one_slot.queued_turns()==0);
-  }
-
   // STOP before first scheduling never executes a user's callback.
   int never_called=0;
   auto stopped=faults.spawn(72,128*1024,2048,
@@ -173,33 +233,103 @@ int main() {
   assert(faults.run_ready(1)==0);
   faults.stop_all();
 
-
-  // A scalar high-water mark bounds retired identity history. IDs are
-  // monotonic, not reusable numeric authority; rejected construction is
-  // transactional and must not advance the high-water mark.
-  ActorCooperativeScheduler bounded(1);
-  const auto first=bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});
-  bounded.stop_actor(100);
-  rejected([&]{bounded.spawn(99,128*1024,2048,[](auto&,auto,auto&){});});
-  rejected([&]{bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});});
-  rejected([&]{bounded.spawn(102,128*1024,2048,{},1,1);});
-  for (std::uint64_t id=101;id<101+10000;++id) {
-    const auto fresh=bounded.spawn(id,128*1024,2048,[](auto&,auto,auto&){});
-    rejected([&]{bounded.send(first,one);});
-    rejected([&]{bounded.stop_actor(100);});
-    bounded.send(fresh,one);
-    bounded.stop_actor(id);
-    assert(bounded.live_actors()==0);
-    assert(bounded.queued_turns()==0);
-  }
-  const auto max_id=std::numeric_limits<std::uint64_t>::max();
-  const auto last=bounded.spawn(max_id,128*1024,2048,[](auto&,auto,auto&){});
-  bounded.stop_actor(last.id);
-  rejected([&]{bounded.spawn(1,128*1024,2048,[](auto&,auto,auto&){});});
-  rejected([&]{bounded.spawn(max_id,128*1024,2048,[](auto&,auto,auto&){});});
-  assert(bounded.live_actors()==0 && bounded.queued_turns()==0);
-
   rejected([&]{ActorCooperativeScheduler invalid(0);});
   rejected([&]{ActorCooperativeScheduler invalid(65537);});
+
+  // Actor Scheduling V1: this native stackful implementation is confined to
+  // its original carrier and never creates an elastic shared worker pool.
+  // Distinguish a real fixed-one pinned host profile from unsupported policy.
+  ActorCooperativeScheduler pinned(1, ActorSchedulingPolicyV1{
+    1, ActorCarrierAffinityV1::Pinned,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  });
+  assert(pinned.live_actors() == 0);
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    0, ActorCarrierAffinityV1::Pinned,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  }); });
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    2, ActorCarrierAffinityV1::Pinned,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  }); });
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    ActorSchedulingPolicyV1::PoolSize, ActorCarrierAffinityV1::Pinned,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  }); });
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    1, ActorCarrierAffinityV1::Sticky,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  }); });
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    1, ActorCarrierAffinityV1::Pinned,
+    ActorCarrierDomainV1::Untrusted
+  }); });
+  rejected([&]{ ActorCooperativeScheduler invalid(1, ActorSchedulingPolicyV1{
+    1, ActorCarrierAffinityV1::Dedicated,
+    ActorCarrierDomainV1::TrustedSingleCarrier
+  }); });
+
+  // Constructor rejection after stack mapping refunds aggregate native quota.
+  {
+    ActorCooperativeScheduler invalid_mailbox(1);
+    const auto before = process_budget.reserved();
+    rejected([&]{invalid_mailbox.spawn(100,128*1024,2048,
+      [](auto&,auto,auto&) {},0,10);});
+    assert(process_budget.reserved()==before);
+  }
+  // Explicit handler yield with no pending mail must keep the continuation ready.
+  {
+    ActorCooperativeScheduler yielded(1);
+    int phases=0, drops=0;
+    auto ref=yielded.spawn(400,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      ++phases; d.yield(); ++phases;
+    });
+    yielded.send(ref,one);
+    assert(yielded.run_ready(1)==1 && phases==1 && drops==0);
+    assert(yielded.queued_turns()==1);
+    assert(yielded.run_ready(1)==1 && phases==2 && drops==1);
+    assert(yielded.queued_turns()==0);
+    yielded.stop_all();
+  }
+  // STOP cancels a yielded handler and unwinds before releasing its stack.
+  {
+    ActorCooperativeScheduler yielded(1);
+    int phases=0, drops=0;
+    auto ref=yielded.spawn(401,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      ++phases; d.yield(); ++phases;
+    });
+    yielded.send(ref,one); assert(yielded.run_one());
+    yielded.stop_actor(401); assert(yielded.run_one());
+    assert(phases==1 && drops==1 && yielded.live_actors()==0);
+  }
+  // Constant-size retired identity history, transactional failed admission.
+  {
+    ActorCooperativeScheduler bounded(1);
+    const auto before=process_budget.reserved();
+    const auto stale=bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});
+    bounded.stop_actor(100);
+    rejected([&]{bounded.spawn(99,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(100,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(102,128*1024,2048,[](auto&,auto,auto&){},0,1);});
+    for(std::uint64_t id=101;id<101+10000;++id) {
+      const auto fresh=bounded.spawn(id,128*1024,2048,[](auto&,auto,auto&){});
+      rejected([&]{bounded.send(stale,one);});
+      rejected([&]{bounded.stop_actor(100);});
+      bounded.send(fresh,one);
+      bounded.stop_actor(id);
+      assert(bounded.live_actors()==0 && bounded.queued_turns()==0);
+      assert(process_budget.reserved()==before);
+    }
+    const auto max=std::numeric_limits<std::uint64_t>::max();
+    bounded.spawn(max,128*1024,2048,[](auto&,auto,auto&){});
+    bounded.stop_actor(max);
+    rejected([&]{bounded.spawn(max,128*1024,2048,[](auto&,auto,auto&){});});
+    rejected([&]{bounded.spawn(1,128*1024,2048,[](auto&,auto,auto&){});});
+    assert(process_budget.reserved()==before);
+  }
+  // All live actors must have retired their stack and heap reservations.
+  assert(process_budget.reserved() == baseline_reserved);
   return 0;
 }

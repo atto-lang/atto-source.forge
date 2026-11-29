@@ -6,6 +6,7 @@
 #error "ActorStackDomain v1 requires Linux x86-64; other targets must fail closed"
 #endif
 
+#include "runtime/ActorIncarnationMemoryV1.hpp"
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -75,33 +76,43 @@ class ActorStackDomain final {
     const auto page = ::sysconf(_SC_PAGESIZE);
     if (page <= 0) throw std::runtime_error("page size unavailable");
     page_size_ = static_cast<std::size_t>(page);
-    if (stack_bytes > kMaxStackBytes - (page_size_ - 1))
+    if (stack_bytes > std::numeric_limits<std::size_t>::max() - (page_size_ - 1))
       throw std::invalid_argument("actor stack rounding overflow");
     stack_size_ = ((stack_bytes + page_size_ - 1) / page_size_) * page_size_;
-    if (stack_size_ > std::numeric_limits<std::size_t>::max() - 2 * page_size_)
+    if (stack_size_ > kMaxStackBytes || page_size_ > std::numeric_limits<std::size_t>::max()/2 ||
+        stack_size_ > std::numeric_limits<std::size_t>::max() - 2 * page_size_)
       throw std::invalid_argument("actor stack address overflow");
     map_size_ = stack_size_ + 2 * page_size_;
+    if (heap_bytes > std::numeric_limits<std::size_t>::max() - map_size_)
+      throw std::invalid_argument("aggregate actor memory size overflow");
+    // Charge the existing process-wide bounded actor-memory ledger BEFORE
+    // any mapped stack or heap allocation. Logical frames and physical
+    // stack domains must share the same fail-closed process admission gate.
+    charged_bytes_ = map_size_ + heap_bytes;
+    ActorMemoryAggregateBudgetV1::process().reserve(charged_bytes_);
     void* region = ::mmap(nullptr, map_size_, PROT_NONE,
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (region == MAP_FAILED) throw std::runtime_error("actor stack mmap failed");
+    if (region == MAP_FAILED) {
+      refund_charge();
+      throw std::runtime_error("actor stack mmap failed");
+    }
     region_ = region;
     stack_base_ = static_cast<std::byte*>(region_) + page_size_;
     if (::mprotect(stack_base_, stack_size_, PROT_READ | PROT_WRITE) != 0) {
       ::munmap(region_, map_size_);
       region_ = nullptr;
+      refund_charge();
       throw std::runtime_error("actor stack mprotect failed");
     }
     try {
       heap_ = std::make_unique<std::byte[]>(heap_bytes);
       std::memset(heap_.get(), 0, heap_bytes);
       heap_size_ = heap_bytes;
-      const auto next = next_incarnation_.fetch_add(1, std::memory_order_relaxed);
-      if (next == 0 || next == std::numeric_limits<std::uint64_t>::max())
-        throw std::overflow_error("actor incarnation exhausted");
-      incarnation_ = next;
+      incarnation_ = issue_incarnation();
     } catch (...) {
       ::munmap(region_, map_size_);
       region_ = nullptr;
+      refund_charge();
       throw;
     }
   }
@@ -113,7 +124,7 @@ class ActorStackDomain final {
   ~ActorStackDomain() noexcept {
     // Destroying a live stack from its own execution context would unmap
     // return addresses. Concurrent destruction also requires owner fencing.
-    if (active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
+    if (std::this_thread::get_id()!=owner_thread_ || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
     scrub_and_unmap();
   }
 
@@ -123,7 +134,7 @@ class ActorStackDomain final {
   bool contains_stack_address(const void* addr) const noexcept {
     const auto p = reinterpret_cast<std::uintptr_t>(addr);
     const auto b = reinterpret_cast<std::uintptr_t>(stack_base_);
-    return p >= b && p - b < stack_size_;
+    return region_ && p >= b && p - b < stack_size_;
   }
 
   enum class TaskState { Idle, Running, Suspended, Finished };
@@ -233,10 +244,20 @@ class ActorStackDomain final {
  private:
   struct Slot {std::size_t offset = 0, size = 0; std::uint64_t version = 0; bool live = false;};
   static inline std::atomic<std::uint64_t> next_incarnation_{1};
+  static std::uint64_t issue_incarnation() {
+    auto next=next_incarnation_.load(std::memory_order_relaxed);
+    for (;;) {
+      if (!next || next==std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("actor incarnation exhausted");
+      if (next_incarnation_.compare_exchange_weak(next,next+1,std::memory_order_relaxed))
+        return next;
+    }
+  }
   static inline thread_local ActorStackDomain* active_ = nullptr;
   std::uint64_t actor_id_, incarnation_ = 0;
   const std::thread::id owner_thread_;
   std::size_t page_size_ = 0, stack_size_ = 0, map_size_ = 0;
+  std::size_t charged_bytes_ = 0;
   void* region_ = nullptr;
   std::byte* stack_base_ = nullptr;
   std::unique_ptr<std::byte[]> heap_;
@@ -259,6 +280,11 @@ class ActorStackDomain final {
     auto* p = static_cast<volatile unsigned char*>(ptr);
     while (len--) *p++ = 0;
   }
+  void refund_charge() noexcept {
+    if (!charged_bytes_) return;
+    ActorMemoryAggregateBudgetV1::process().refund(charged_bytes_);
+    charged_bytes_ = 0;
+  }
   void scrub_and_unmap() noexcept {
     if (heap_) secure_wipe(heap_.get(), heap_size_);
     heap_.reset();
@@ -269,6 +295,7 @@ class ActorStackDomain final {
       region_ = nullptr;
       stack_base_ = nullptr;
     }
+    refund_charge();
     alive_ = false;
   }
   void require_owner() const {

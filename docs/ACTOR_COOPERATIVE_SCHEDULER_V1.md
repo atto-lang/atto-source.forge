@@ -27,18 +27,21 @@ self-host a compiler, or implement a multi-worker preemptive scheduler.
   `Mailbox::send` before allocating a wakeup. Wakeup-ring storage is allocated
   once at scheduler creation. It does **not** eliminate allocation by
   mailbox send itself, and it is **not** a hard real-time allocator.
-- STOP immediately closes ingress and clears queued mailbox bytes, then
-  cooperatively unwinds the suspended callback before stack/heap retirement.
-  This differs from PR #101's drain-on-stop scalar actor; production parity
-  must select and verify one canonical STOP protocol **before** integrating
-  these two runtimes. This bounded trusted-host profile requires strictly
-  increasing positive numeric actor IDs within a scheduler lifetime. IDs
-  are never reused; a constant-size high-water mark replaces the previous
-  unbounded retired-ID set. Out-of-order IDs fail closed, including after
-  UINT64_MAX; failed admission does not consume the next ID. This is a
-  deliberate API restriction, not generation-based logical identity reuse.
-  The live registry remains an ordered map with O(log n) lookup. Supervisor
-  settlement and compiler-integrated slot reuse remain separate work.
+- The lifecycle now has two explicit transitions. `close_actor(id)` seals
+  ingress but drains all accepted DATA in FIFO order before retirement;
+  `stop_actor(id)` is immediate STOP and zeroizes/abandons pending DATA while
+  cancelling a suspended continuation. STOP wins over graceful close. These
+  separate entrypoints give PR #101's drain-on-stop behavior an explicit
+  graceful counterpart without silently changing urgent STOP behavior.
+  Cross-PR wiring and source-actor semantics remain a separate integration gate.
+  Actor ids are not reused in a scheduler lifetime.
+- `ActorStackDomain` charges its mapped stack (including guard pages) and
+  bounded heap against `ActorMemoryAggregateBudgetV1::process()` on current
+  `main`. Failed constructors, normal returns, STOP and destruction refund
+  exactly once; the separate `ActorIncarnationMemoryV1` logical frame model is
+  not confused with a physical stack. This is not a per-tenant isolation budget.
+- A retired callback purges stale queued wakeups, including self-close during
+  a handler, so a stale entry cannot occupy a bounded ready-ring slot.
 - The current domain heap is a bounded, non-recycling byte bump allocator.
   PR #101 (actor-owned scalar heap) and #117 (bounded arena / STOP fencing)
   remain separate draft integration candidates. This work must not silently
@@ -54,7 +57,10 @@ self-host a compiler, or implement a multi-worker preemptive scheduler.
    denial, wrong carrier, stale/non-recycled actor ids, cancellation unwind,
    mailbox bounds, stop-before-first-turn and guest callback fault cleanup.
 3. GCC/Clang C++20 O0/O2 native builds and GCC/Clang O1 ASan+UBSan local
-   binaries passed. These are **standalone local native tests**, not
+   binaries passed, including graceful drain, STOP-after-drain abort,
+   self-close wakeup cleanup, and aggregate quota exhaustion/refunds. A
+   scoped 2-test CMake/CTest harness passed. These are **standalone local
+   native tests** using the same public aggregate-ledger ABI, not
    exact-PR-head full-repository CI or source-compiled guest actor tests.
 
 For source tree compilation on a Linux x86-64 carrier:
@@ -86,3 +92,11 @@ native pointers, or fiber correctness is certified by a sanitizer pass.
   scheduler queue; prove quiescence, shutdown, generation fences and quotas.
 - Acquire full exact-head source-owned CI job steps and independent review;
   any private external carrier needs separately approved source export policy.
+
+## Current-main integration and certification
+
+The integration branch starts from Forge `main` `336d5b9f63e01681375c5e02a9dc0d66ae47d9b8` rather than reusing the stale #215 base. It preserves the existing `ActorIncarnationMemoryV1` files, generated-frame and actor arena tests, and all unrelated `CMakeLists.txt` registrations; only the cooperative scheduler test target is appended.
+
+The native local fixture uses a test copy of the public aggregate-ledger interface. **Full current-main CMake/CTest and exact GitHub CI are not certified.** Job steps have been reported absent on Forge source-org runs. A workflow with zero steps is NOT_EXECUTED, never PASS. No private source is mirrored without approved carrier authorization.
+
+Current integration: explicit yields inside a handler retain runnable status even with an empty mailbox. Physical stack domains share the private aggregate ledger and use a saturating incarnation issuer. Numeric host actor IDs must now increase strictly; one high-water mark replaces the retired-ID history. This is a restricted host API, not general logical identity reuse.
