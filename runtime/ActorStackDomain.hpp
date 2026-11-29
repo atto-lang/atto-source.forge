@@ -21,11 +21,11 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-// GCC does not define Clang's function-like __has_feature intrinsic.
-// Never parse an undefined function-like macro in a #if expression.
+// Keep compiler-specific feature operators inside their own preprocessor
+// branch: GCC must not parse Clang's function-like __has_feature operator.
 #if defined(__SANITIZE_ADDRESS__)
 #define ORESFORGE_ACTOR_ASAN 1
-#elif defined(__has_feature)
+#elif defined(__clang__)
 #if __has_feature(address_sanitizer)
 #define ORESFORGE_ACTOR_ASAN 1
 #else
