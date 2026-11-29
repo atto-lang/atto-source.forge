@@ -560,6 +560,10 @@ if(BUILD_TESTING)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
       "$<TARGET_FILE:oresforge>")
   set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
+  add_test(NAME forge_structural_v2_integrity COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-structural-v2.py" --check)
+  add_test(NAME forge_structural_v2_mutations COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-structural-v2.py" --self-test)
+  add_test(NAME forge_structural_v2_abi_admission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/structural_v2_abi_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_structural_v2_integrity forge_structural_v2_mutations forge_structural_v2_abi_admission PROPERTIES TIMEOUT 60)
   add_test(NAME forge_execution_domain_all_modes_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/execution_domain_all_modes.py" "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_execution_domain_all_modes_admission PROPERTIES TIMEOUT 90)
