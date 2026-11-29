@@ -31,6 +31,130 @@ function(verify_guest fixture want_rc want_out want_err)
   endif()
 endfunction()
 verify_guest(arithmetic "0" "34\n" "")
+verify_guest(pair-stored-short "0" "42\n" "")
+verify_guest(pair-stored-expanded "0" "42\n" "")
+verify_guest(pair-stored-factory "0" "42\n" "")
+verify_guest(pair-stored-quoted "0" "42\n" "")
+verify_guest(pair-stored-different "0" "42\n" "")
+verify_guest(pair-stored-mixed "0" "42\n" "")
+# Actual guest, not just parser acceptance: Greek case, Han and supplementary scalar names.
+verify_guest(unicode_identifiers "0" "42\n" "")
+
+# Root-only Copy-int transfer: execute the real generated native guests.
+# Keep the source value live after transfer and preserve lexical slot updates.
+set(arrow_cases
+  "let int b=21|let int a<-b|return a+b"
+  "let int a=0|let int b=21|set a<-b|return a+b"
+  "let int a<-42|return a"
+  "let int a=0|set a<-42|return a")
+set(arrow_id 0)
+foreach(body IN LISTS arrow_cases)
+  math(EXPR arrow_id "${arrow_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/arrow-${arrow_id}.atto")
+  set(cpp "${OUT_DIR}/arrow-${arrow_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}"
+    RESULT_VARIABLE rc ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0" OR NOT EXISTS "${cpp}")
+    message(FATAL_ERROR "arrow ${arrow_id}: compiler failed: ${rc}: ${err}")
+  endif()
+  foreach(opt O0 O2)
+    set(binary "${OUT_DIR}/arrow-${arrow_id}-${opt}")
+    file(REMOVE "${binary}")
+    execute_process(COMMAND "${CXX}" -std=c++20 -Wall -Wextra -Werror "-${opt}"
+      ${guest_flags} "-I${ROOT}/include" "${cpp}" -o "${binary}"
+      RESULT_VARIABLE rc ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0")
+      message(FATAL_ERROR "arrow ${arrow_id} ${opt}: C++ failed: ${err}")
+    endif()
+    execute_process(COMMAND "${binary}" RESULT_VARIABLE rc OUTPUT_VARIABLE out
+      ERROR_VARIABLE err TIMEOUT 10)
+    if(NOT "${rc}" STREQUAL "0" OR NOT "${out}" STREQUAL "42\n" OR NOT "${err}" STREQUAL "")
+      message(FATAL_ERROR "arrow ${arrow_id} ${opt}: wrong guest result ${rc} [${out}] [${err}]")
+    endif()
+  endforeach()
+endforeach()
+# Denials must not leave a newly emitted C++ artifact.
+set(arrow_bad_cases
+  "const int a<-42|return a"
+  "let int a=0|set! a<-42|return a"
+  "let int a=42|set a<-a|return a"
+  "let int a<-21+21|return a"
+  "let int a< -42|return a"
+  "let int a=0|set missing<-42|return a")
+foreach(body IN LISTS arrow_bad_cases)
+  math(EXPR arrow_id "${arrow_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/arrow-bad-${arrow_id}.atto")
+  set(cpp "${OUT_DIR}/arrow-bad-${arrow_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc)
+  if(NOT "${rc}" STREQUAL "2" OR EXISTS "${cpp}")
+    message(FATAL_ERROR "arrow denial ${arrow_id}: unexpected status/artifact ${rc}")
+  endif()
+endforeach()
+message(STATUS "FORGE_ARROW_NATIVE_GUEST_PASS positive=8 negative=6")
+
+# Contextual Product local slice: execute the real compiler and generated
+# native binary at both O0 and O2. No separate reference evaluator.
+set(product_cases
+  "const t=()|return 42"
+  "const Tuple t=()|const Record r=()|const Record s={}|return 42"
+  "const Tuple t=(42)|return t[0]"
+  "const Tuple t=(42,)|return t[0]"
+  "const x=(42)|return x"
+  "const t=(40,2)|return t[0]+t[1]"
+  "const t=()|const Record r=()|const Record s={}|const Tuple a=(20)|const b=(20,2)|return a[0]+b[0]+b[1]"
+  "const t=(/* empty */)|return 42")
+set(product_id 0)
+foreach(body IN LISTS product_cases)
+  math(EXPR product_id "${product_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/product-${product_id}.atto")
+  set(cpp "${OUT_DIR}/product-${product_id}.cpp")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0")
+    message(FATAL_ERROR "product ${product_id}: frontend failed: ${err}")
+  endif()
+  foreach(opt O0 O2)
+    set(binary "${OUT_DIR}/product-${product_id}-${opt}")
+    execute_process(COMMAND "${CXX}" -std=c++20 -Wall -Wextra -Werror "-${opt}"
+      ${guest_flags} "-I${ROOT}/include" "${cpp}" -o "${binary}"
+      RESULT_VARIABLE rc ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0")
+      message(FATAL_ERROR "product ${product_id} ${opt}: C++ failed: ${err}")
+    endif()
+    execute_process(COMMAND "${binary}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0" OR NOT "${out}" STREQUAL "42\n" OR NOT "${err}" STREQUAL "")
+      message(FATAL_ERROR "product ${product_id} ${opt}: wrong guest result ${rc} [${out}] [${err}]")
+    endif()
+  endforeach()
+endforeach()
+# Use fresh paths: a rejection cannot leave a newly emitted executable input.
+set(product_bad_cases
+  "const t=()|return t[0]"
+  "const Record r=()|return r[0]"
+  "const x=(42)|return x[0]"
+  "const Tuple t=(42)|return t"
+  "const t=()|const Record t=()|return 0"
+  "const t=()|const Record r=t|return 0")
+foreach(body IN LISTS product_bad_cases)
+  math(EXPR product_id "${product_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/product-bad-${product_id}.atto")
+  set(cpp "${OUT_DIR}/product-bad-${product_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc)
+  if(NOT "${rc}" STREQUAL "2" OR EXISTS "${cpp}")
+    message(FATAL_ERROR "product negative ${product_id}: accepted or emitted an artifact")
+  endif()
+endforeach()
+
 verify_guest(overflow "70" "" "E_OVERFLOW\n")
 verify_guest(divzero "71" "" "E_DIVZERO\n")
 verify_guest(minimum "0" "-9223372036854775808\n" "")
@@ -441,7 +565,7 @@ verify_pair_case(first [=[Pair.of("a",42).first]=] "" E_PAIR_PROJECTION_UNSUPPOR
 verify_pair_case(overflow [=[Pair.of("a",9223372036854775808).second]=] "" E_PARSE_RANGE)
 verify_pair_case(arithmetic [=[Pair.of("a",1+2).second]=] 3 "")
 verify_pair_case(grouped_second [=[Pair.of<int>("a",(10+11)*2).second]=] 42 "")
-verify_pair_case(unknown [=[Pair.of("a",missing).second]=] "" E_PARSE_SYNTAX)
+verify_pair_case(unknown [=[Pair.of("a",missing).second]=] "" E_UNBOUND_LOCAL)
 verify_pair_case(bool_second [=[Pair.of("a",true).second]=] "" E_PARSE_SYNTAX)
 verify_pair_case(nested_second [=[Pair.of("a",Pair.of("b",42).second).second]=] 42 "")
 
@@ -475,7 +599,7 @@ verify_pair_case(entry_key [=[Entry.of(40+2,3*5).key]=] 42 "")
 verify_pair_case(entry_escape [=[Entry.of(1,2)]=] "" E_ENTRY_ESCAPE_UNSUPPORTED)
 verify_pair_case(entry_member [=[Entry.of(1,2).second]=] "" E_ENTRY_PROJECTION_UNSUPPORTED)
 verify_pair_case(entry_witness [=[Entry.of<string,int>(1,2).value]=] "" E_ENTRY_PROJECTION_UNSUPPORTED)
-verify_pair_case(entry_unknown [=[Entry.of(42,missing).key]=] "" E_PARSE_SYNTAX)
+verify_pair_case(entry_unknown [=[Entry.of(42,missing).key]=] "" E_UNBOUND_LOCAL)
 verify_local_body(entry-key-trap "return Entry.of(42,1/0).key;" 71 "" "E_DIVZERO\n")
 verify_local_body(entry-value-trap "return Entry.of(1/0,42).value;" 71 "" "E_DIVZERO\n")
 

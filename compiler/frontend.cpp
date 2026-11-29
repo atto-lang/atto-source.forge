@@ -1,5 +1,7 @@
 #include "compiler/source_utf8.hpp"
+#include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
+#include "include/atto/portable_unicode_identifier.hpp"
 #include <algorithm>
 #include <charconv>
 #include <memory>
@@ -14,18 +16,15 @@
 #include <utility>
 namespace oresforge {
 namespace {
-// Grammar admission is deliberately ASCII-only. C-library isalpha/isspace
-// change across locales, which is incompatible with reproducible bootstraps.
-// UTF-8 remains accepted in comments but not identifiers/spacing.
+// Numeric and whitespace grammar remains ASCII. Identifier admission
+// uses the same portable scalar grammar as the verified scalar frontend.
 constexpr bool ascii_space(unsigned char c) {
   return c==' ' || c=='\t' || c=='\n' || c=='\r' || c=='\v' || c=='\f';
 }
-constexpr bool ascii_alpha(unsigned char c) {
-  return (c>='A' && c<='Z') || (c>='a' && c<='z');
-}
 constexpr bool ascii_digit(unsigned char c) { return c>='0' && c<='9'; }
-constexpr bool ascii_alnum(unsigned char c) {
-  return ascii_alpha(c) || ascii_digit(c);
+bool identifier_part_at(std::string_view text, std::size_t offset) {
+  auto scalar = atto::forge::scalar::unicode_at(text, offset);
+  return scalar.width && atto::forge::scalar::portable_name_part(scalar.value);
 }
 enum class Kind { Word, Number, Punct, End };
 struct Token { Kind kind; std::string_view text; std::size_t offset; };
@@ -169,26 +168,47 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
                                std::to_string(start));
-    if (ascii_alpha(c) || c=='_') {
-      ++at_;
-      while (at_<source_.size()) {
-        c=static_cast<unsigned char>(source_[at_]);
-        if (!ascii_alnum(c) && c!='_') break;
-        ++at_;
-      }
+    // Declaration separators are distinct lexical tokens. Do not
+    // normalize U+2022 into an ownership transfer or an expression operator.
+    if (source_.substr(at_,2)=="<-" || source_.substr(at_,3)=="\xE2\x80\xA2") {
+      at_+=source_.substr(at_,2)=="<-" ? 2 : 3;
+      tok_={Kind::Punct,source_.substr(start,at_-start),start}; return;
+    }
+    const auto scalar=atto::forge::scalar::unicode_at(source_,at_);
+    if (scalar.width && atto::forge::scalar::portable_name_start(scalar.value)) {
+      at_ += scalar.width;
+      while (identifier_part_at(source_,at_))
+        at_ += atto::forge::scalar::unicode_at(source_,at_).width;
+      // Unsupported non-ASCII suffixes cannot be hidden by an earlier unknown-name diagnostic.
+      if (at_<source_.size() && static_cast<unsigned char>(source_[at_])>=0x80 &&
+          source_.substr(at_,3)!="\xE2\x80\xA2")
+        error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
+      // Require whitespace after the complete contextual bang keyword.
+      if ((tok_.text=="trap" || tok_.text=="throw" || tok_.text=="raise" ||
+           tok_.text=="panic" || tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
+           tok_.text=="borrow" || tok_.text=="share" || tok_.text=="pin" ||
+           tok_.text=="drop" || tok_.text=="pipe" || tok_.text=="rpipe" ||
+           tok_.text=="stop" || tok_.text=="expand") &&
+          at_<source_.size() && source_[at_]=='!' &&
+          source_.substr(at_,2)!="!=" &&
+          !(source_.substr(at_,3)=="!eq" && (at_+3==source_.size() ||
+             !identifier_part_at(source_,at_+3)))) {
+        const auto after=at_+((tok_.text=="copy" && source_.substr(at_,2)=="!!") ? 2 : 1);
+        if (after>=source_.size() || !ascii_space(static_cast<unsigned char>(source_[after])))
+          error("E_BANG_KEYWORD_WHITESPACE: whitespace required after bang keyword");
+      }
       // A contextual ownership operator requires the verb immediately next
       // to '!'. The stage-0 scalar IR has no ownership kind or runtime loan
       // authority; never reinterpret copy!/take!/borrow!/share! as a call.
       // The same guard catches 'mut borrow!' at the borrow token.
-      if ((tok_.text=="copy" || tok_.text=="take" ||
+      if ((tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
            tok_.text=="borrow" || tok_.text=="share") &&
           at_<source_.size() && source_[at_]=='!' &&
           !(at_+1<source_.size() && source_[at_+1]=='=') &&
           !(source_.substr(at_,3)=="!eq" &&
               (at_+3==source_.size() ||
-               (!ascii_alnum(static_cast<unsigned char>(source_[at_+3])) &&
-                source_[at_+3]!='_'))))
+               !identifier_part_at(source_,at_+3))))
         error("OWNERSHIP_BANG_BACKEND_UNSUPPORTED: typed ownership and Forge native lowering required");
       if (tok_.text=="any" || tok_.text=="unknown" ||
           tok_.text=="Any" || tok_.text=="Unknown")
@@ -255,8 +275,7 @@ class Parser {
         unsupported_real=true;
       if (at_<source_.size() && source_[at_]=='d' &&
           (at_+1==source_.size() ||
-           (!ascii_alnum(static_cast<unsigned char>(source_[at_+1])) &&
-            source_[at_+1]!='_')))
+           !identifier_part_at(source_,at_+1)))
         unsupported_real=true;
       if (unsupported_real)
         throw std::runtime_error("floating-point/decimal literal requires typed "
@@ -463,24 +482,22 @@ class Parser {
     if (field->is_bool) error("aggregate bool cannot be used as int");
     return node(Expr::Tag::Constant,{},field->value);
   }
-  // Only the standalone public scalar process entrypoint is supported.
-  // Every directive is parsed independently; identical directives do not
-  // create additional source bindings or change native assembly linkage.
+  // Only the existing process entrypoint is supported. A source export
+  // cannot mint a new native ABI, runtime entrypoint or package authority.
   void file_export() {
-    if (++export_count_>128)
-      error("EXPORT_SOURCE_LIMIT: too many directives");
+    if (runtime_entry_) error("EXPORT_RUNTIME_ENTRY_UNSUPPORTED: source exports cannot grant actor entry authority");
+    if (++export_count_ > 128) error("EXPORT_SOURCE_LIMIT: too many directives");
     expect("export");
     expect("pub");
     if (take("[")) {
-      expect("pkg");
-      expect("]");
-      error("EXPORT_PACKAGE_LINKER_UNSUPPORTED: package-only entrypoint");
+      expect("pkg"); expect("]");
+      error("EXPORT_PACKAGE_LINKER_UNSUPPORTED: package identity requires a checked linker");
     }
+    if (tok_.text=="class" || tok_.text=="actor" || tok_.text=="module")
+      error("EXPORT_KIND_UNSUPPORTED: scalar entrypoint only");
     (void)take("fnc");
-    if (tok_.text!="main")
-      error("EXPORT_BACKEND_UNSUPPORTED: only scalar fnc main is admitted");
-    next();
-    expect(";");
+    if (tok_.text!="main") error("EXPORT_TARGET_UNSUPPORTED: scalar main only");
+    expect("main"); expect(";");
   }
   void definition() {
     bool defined=false, public_=false;
@@ -490,7 +507,7 @@ class Parser {
     }
     if (tok_.text=="state") {
       next();
-      if (tok_.text=="container")
+      if (tok_.text=="container" || tok_.text=="on")
         error("STATE_CONTAINER_BACKEND_UNSUPPORTED: protected heap region and critical guard lowering required");
       error("unexpected declaration after state");
     }
@@ -519,7 +536,17 @@ class Parser {
     // `model` remains contextual; `fnc model()` is still valid.
     if (tok_.text=="model")
       error("MODEL_LOWERING_UNSUPPORTED: Forge requires typed nominal ModelGraph lowering");
-    expect("fnc");
+    const bool marked=take("fnc") || take("routine");
+    const bool wrapped=take("<");
+    const bool prefix=wrapped || tok_.text=="int";
+    if (prefix) {
+      expect("int");
+      if (wrapped) expect(">");
+      const bool separator=take("<-") || take("•");
+      if (!wrapped && !separator) error("bare return-first header requires a separator");
+    } else if (!marked) {
+      error("expected fnc/routine or scalar return-first callable");
+    }
     const std::string name=identifier();
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
@@ -543,10 +570,14 @@ class Parser {
       } while (true);
     }
     expect(")");
-    if (!take(":")) expect("->");
-    if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
-      error("tuple-v2 return requires typed ABI lowering");
-    expect("int");
+    if (prefix) {
+      if (tok_.text==":" || tok_.text=="->") error("duplicate callable result annotation");
+    } else {
+      if (!take(":")) expect("->");
+      if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
+        error("tuple-v2 return requires typed ABI lowering");
+      expect("int");
+    }
     // Forge stage-0 still emits a single expression return. A double-colon
     // body cannot be interpreted as a braced function or a punctuation typo:
     // it needs ordered lexical locals, explicit return types and region-safe
@@ -596,6 +627,8 @@ class Parser {
   }
   ExprPtr factor(std::size_t depth) {
     check_depth(depth);
+    if (tok_.text=="spawn")
+      error("E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering");
     if (tok_.text=="rt") {
       next();
       const std::string operation(tok_.text);
@@ -751,12 +784,14 @@ class Parser {
 Program parse_source(std::string_view source) {
   if (source.size() > 1024 * 1024) throw std::runtime_error("source exceeds 1 MiB bootstrap limit");
   oresforge::source::validate_utf8(source);
+  oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source).parse();
 }
 Program parse_runtime_source(std::string_view source) {
   if (source.size() > 1024 * 1024)
     throw std::runtime_error("source exceeds 1 MiB bootstrap limit");
   oresforge::source::validate_utf8(source);
+  oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source,true).parse();
 }
 

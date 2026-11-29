@@ -1,0 +1,67 @@
+name: Forge scratch boundary refinement
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_arena.hpp'
+      - 'runtime/MonotonicDomainV1.hpp'
+      - 'verification/actor_arena_scratch_boundary_test.cpp'
+      - 'verification/actor_arena_slot_reuse_test.cpp'
+      - 'verification/actor_arena_domain_isolation_test.cpp'
+      - 'verification/formal/forge-scratch-bounds-v1.smt2'
+      - '.github/workflows/forge-scratch-boundary.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-head native host boundary tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object runtime/actor_arena.hpp runtime/MonotonicDomainV1.hpp verification/actor_arena_scratch_boundary_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_scratch_boundary_test.cpp -o /tmp/forge-scratch-test
+          /tmp/forge-scratch-test | tee /tmp/forge-scratch-log
+          grep -Fx 'FORGE_SCRATCH_BOUNDARY cases=390' /tmp/forge-scratch-log
+          git hash-object verification/actor_arena_slot_reuse_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_slot_reuse_test.cpp -o /tmp/forge-slot-reuse
+          /tmp/forge-slot-reuse | tee /tmp/forge-slot-log
+          grep -Fx 'FORGE_SLOT_REUSE replacements=4096 stale=8192 observations=266240' /tmp/forge-slot-log
+          git hash-object verification/actor_arena_domain_isolation_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_domain_isolation_test.cpp -o /tmp/forge-domain-isolation
+          /tmp/forge-domain-isolation | tee /tmp/forge-domain-log
+          grep -Fx 'FORGE_DOMAIN_ISOLATION rounds=128 foreign=1024 stale=508' /tmp/forge-domain-log
+  smt:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact named solver results
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -version
+          git hash-object verification/formal/forge-scratch-bounds-v1.smt2
+          z3 verification/formal/forge-scratch-bounds-v1.smt2 | tee /tmp/actual
+          printf '%s\n' strict-progress-32 unsat bounded-end-32 unsat denial-preserves-cursor-32 unsat consecutive-allocations-disjoint-32 unsat exhaustion-denies-32 unsat exact-fit-witness-32 sat weakened-addition-guard-witness-32 sat rewound-cursor-overlap-witness-32 sat strict-progress-64 unsat bounded-end-64 unsat denial-preserves-cursor-64 unsat consecutive-allocations-disjoint-64 unsat exhaustion-denies-64 unsat exact-fit-witness-64 sat weakened-addition-guard-witness-64 sat rewound-cursor-overlap-witness-64 sat > /tmp/expected
+          diff -u /tmp/expected /tmp/actual
