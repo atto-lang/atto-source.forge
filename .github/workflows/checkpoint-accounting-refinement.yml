@@ -1,0 +1,58 @@
+name: Forge checkpoint accounting refinement
+on:
+  pull_request:
+    paths:
+      - 'runtime/BatchedCheckpointV1.hpp'
+      - 'verification/batched_checkpoint_v1_model_test.cpp'
+      - 'verification/formal/batched_checkpoint_v1.smt2'
+      - '.github/workflows/checkpoint-accounting-refinement.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute native host model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object runtime/BatchedCheckpointV1.hpp verification/batched_checkpoint_v1_model_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I. verification/batched_checkpoint_v1_model_test.cpp -o /tmp/checkpoint-model
+          ASAN_OPTIONS=detect_leaks=1 /tmp/checkpoint-model | tee /tmp/checkpoint-log
+          grep -Fx 'PASS Forge 204 deterministic batching / final-fuel scenarios (host-only)' /tmp/checkpoint-log
+  smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check named SMT results
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -version
+          git hash-object verification/formal/batched_checkpoint_v1.smt2
+          z3 verification/formal/batched_checkpoint_v1.smt2 > /tmp/actual
+          printf '%s\n' increment-bounded unsat accounting-exactly-one unsat state-invariant-preserved unsat poll-exactly-boundary unsat final-unit-flush unsat exhaustion-no-change unsat partial-batch-witness sat full-batch-witness sat maximum-fuel-witness sat > /tmp/expected
+          diff -u /tmp/expected /tmp/actual
