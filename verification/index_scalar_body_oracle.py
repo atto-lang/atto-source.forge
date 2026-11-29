@@ -1,5 +1,5 @@
 """Independent multiset oracle for constructed Forge scalar ASTs."""
-import json,sys,collections
+import json,sys,collections,subprocess
 from itertools import product
 atoms=[[],['x'],['y']]
 leaves=atoms+[a+b for op in range(3) for a,b in product(atoms,repeat=2)]
@@ -20,7 +20,11 @@ def finish():
     if pair is None:return
     if pair in seen or canon(rows)!=canon(expected(*pair)):raise RuntimeError((pair,rows,expected(*pair)))
     seen.add(pair)
-for line in sys.stdin:
+if len(sys.argv)!=2: raise RuntimeError('usage: index_scalar_body_oracle.py MODEL_EXECUTABLE')
+# Require the model exit status too: failure after the last output row must
+# not be masked by a successful downstream oracle in a shell pipeline.
+result=subprocess.run([sys.argv[1]],capture_output=True,text=True,timeout=30,check=True)
+for line in result.stdout.splitlines():
     if line.startswith('CASE '):
         finish();pair=tuple(map(int,line.split()[1:]));rows=[]
     else:rows.append(json.loads(line))
