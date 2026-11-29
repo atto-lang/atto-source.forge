@@ -168,13 +168,20 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
                                std::to_string(start));
+    // Declaration separators are distinct lexical tokens. Do not
+    // normalize U+2022 into an ownership transfer or an expression operator.
+    if (source_.substr(at_,2)=="<-" || source_.substr(at_,3)=="\xE2\x80\xA2") {
+      at_+=source_.substr(at_,2)=="<-" ? 2 : 3;
+      tok_={Kind::Punct,source_.substr(start,at_-start),start}; return;
+    }
     const auto scalar=atto::forge::scalar::unicode_at(source_,at_);
     if (scalar.width && atto::forge::scalar::portable_name_start(scalar.value)) {
       at_ += scalar.width;
       while (identifier_part_at(source_,at_))
         at_ += atto::forge::scalar::unicode_at(source_,at_).width;
       // Unsupported non-ASCII suffixes cannot be hidden by an earlier unknown-name diagnostic.
-      if (at_<source_.size() && static_cast<unsigned char>(source_[at_])>=0x80)
+      if (at_<source_.size() && static_cast<unsigned char>(source_[at_])>=0x80 &&
+          source_.substr(at_,3)!="\xE2\x80\xA2")
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
       // Require whitespace after the complete contextual bang keyword.
@@ -529,9 +536,17 @@ class Parser {
     // `model` remains contextual; `fnc model()` is still valid.
     if (tok_.text=="model")
       error("MODEL_LOWERING_UNSUPPORTED: Forge requires typed nominal ModelGraph lowering");
-    expect("fnc");
-    const bool angle_return=take("<");
-    if (angle_return) { expect("int"); expect(">"); }
+    const bool marked=take("fnc") || take("routine");
+    const bool wrapped=take("<");
+    const bool prefix=wrapped || tok_.text=="int";
+    if (prefix) {
+      expect("int");
+      if (wrapped) expect(">");
+      const bool separator=take("<-") || take("•");
+      if (!wrapped && !separator) error("bare return-first header requires a separator");
+    } else if (!marked) {
+      error("expected fnc/routine or scalar return-first callable");
+    }
     const std::string name=identifier();
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
@@ -555,9 +570,8 @@ class Parser {
       } while (true);
     }
     expect(")");
-    if (angle_return) {
-      if (tok_.text==":" || tok_.text=="->")
-        error("E_RETURN_ANNOTATION: duplicate return type");
+    if (prefix) {
+      if (tok_.text==":" || tok_.text=="->") error("duplicate callable result annotation");
     } else {
       if (!take(":")) expect("->");
       if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")

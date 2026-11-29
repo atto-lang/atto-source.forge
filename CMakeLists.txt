@@ -10,6 +10,18 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+# Graph-local host verification only; not a guest or compiler-lowering test.
+if(BUILD_TESTING)
+  add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
+  target_include_directories(oresforge_flat_machine_table_v1_test PRIVATE compiler)
+  target_compile_features(oresforge_flat_machine_table_v1_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_flat_machine_table_v1_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_flat_machine_table_v1_host_only COMMAND oresforge_flat_machine_table_v1_test)
+  set_tests_properties(forge_flat_machine_table_v1_host_only PROPERTIES TIMEOUT 15 LABELS "host-only;machine-inspection")
+endif()
 # Isolated native host reference only; no compiler/guest support promotion.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   find_package(Threads REQUIRED)
@@ -1145,4 +1157,79 @@ if(BUILD_TESTING)
   target_include_directories(atto_runtime_parking_effects_test PRIVATE .)
   target_compile_features(atto_runtime_parking_effects_test PRIVATE cxx_std_20)
   add_test(NAME atto_runtime_parking_effects COMMAND atto_runtime_parking_effects_test)
+endif()
+
+# Shared native scalar retry/undo primitive (host-only; no guest qualification).
+if(BUILD_TESTING)
+  add_executable(oresforge_reversible_scalar_turn_v1 tests/reversible_scalar_turn_v1_test.cpp)
+  target_include_directories(oresforge_reversible_scalar_turn_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_compile_features(oresforge_reversible_scalar_turn_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_reversible_scalar_turn_v1 PRIVATE -Wall -Wextra -Werror -pedantic)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_reversible_scalar_turn_v1 PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_reversible_scalar_turn_v1 PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_reversible_scalar_turn_host_only COMMAND oresforge_reversible_scalar_turn_v1)
+  set_tests_properties(forge_reversible_scalar_turn_host_only PROPERTIES TIMEOUT 20 LABELS "host-only")
+endif()
+
+
+# Host-owned logical metering seam (not a source-guest sandbox or compiler
+# instrumentation). Always include it in the ordinary portable CTest matrix.
+if(BUILD_TESTING)
+  add_executable(oresforge_cooperation_budget_host
+    verification/cooperation_budget_test.cpp)
+  target_include_directories(oresforge_cooperation_budget_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_cooperation_budget_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_cooperation_budget_host PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_cooperation_budget_host_v1
+    COMMAND oresforge_cooperation_budget_host)
+  set_tests_properties(forge_cooperation_budget_host_v1 PROPERTIES
+    TIMEOUT 10 LABELS "host-only;cooperation-budget")
+endif()
+
+# Pure host wire-codec parity for event-sourced commands. Not guest execution.
+if(BUILD_TESTING)
+  add_executable(oresforge_durable_command_wire_v1
+    verification/durable_command_wire_v1_test.cpp)
+  target_include_directories(oresforge_durable_command_wire_v1 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_durable_command_wire_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_durable_command_wire_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_durable_command_wire_host_v1
+    COMMAND oresforge_durable_command_wire_v1)
+  set_tests_properties(oresforge_durable_command_wire_host_v1 PROPERTIES TIMEOUT 20)
+endif()
+
+
+# Trusted SQLite event-sourced command inbox host substrate (not guest execution).
+if(BUILD_TESTING)
+  find_package(SQLite3 QUIET)
+  if(SQLite3_FOUND)
+    add_executable(oresforge_durable_command_inbox_v1
+      verification/durable_command_inbox_v1_test.cpp)
+    target_include_directories(oresforge_durable_command_inbox_v1 PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(oresforge_durable_command_inbox_v1 PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(oresforge_durable_command_inbox_v1 PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    endif()
+    target_link_libraries(oresforge_durable_command_inbox_v1 PRIVATE SQLite::SQLite3)
+    add_test(NAME oresforge_durable_command_inbox_v1_host
+      COMMAND oresforge_durable_command_inbox_v1)
+    set_tests_properties(oresforge_durable_command_inbox_v1_host
+      PROPERTIES TIMEOUT 45)
+  else()
+    message(STATUS "SQLite3 missing: Forge durable host test NOT EXECUTED")
+  endif()
 endif()
