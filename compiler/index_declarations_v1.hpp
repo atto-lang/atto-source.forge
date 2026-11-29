@@ -58,7 +58,13 @@ inline bool body_facts(const calls::Module& m,const calls::Function& f,
     std::string out;unsigned visited=0;
     if(root.kind==K::Call){
         if(root.callee<0||static_cast<std::size_t>(root.callee)>=m.functions.size()||
-           !root.actual_labels.empty()||!root.formal_sources.empty())return false;
+           !root.actual_labels.empty())return false;
+        // Parser retains the checked formal-to-source map even for positional calls.
+        if(!root.formal_sources.empty()){
+            if(root.formal_sources.size()!=root.children.size())return false;
+            for(std::size_t i=0;i<root.formal_sources.size();++i)
+                if(root.formal_sources[i]!=i)return false;
+        }
         const auto& target=m.functions[static_cast<std::size_t>(root.callee)];
         if(target.returns_bool||target.returns_scalar_option||target.returns_scalar_result||
            root.children.size()!=target.parameters.size()||
