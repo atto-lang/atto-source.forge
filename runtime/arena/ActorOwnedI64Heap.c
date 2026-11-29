@@ -46,7 +46,17 @@ struct OresActorI64Heap {
     ActorSlot slots[];
 };
 
+/* Match MonotonicDomainV1: zero and UINT64_MAX are never issued.
+ * A failed exhaustion attempt must not wrap the shared issuer. */
 static _Atomic(uint64_t) next_domain = 1;
+static uint64_t try_issue_domain(void) {
+    uint64_t next = atomic_load_explicit(&next_domain, memory_order_relaxed);
+    while (next != 0 && next < UINT64_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&next_domain, &next, next + 1,
+                memory_order_relaxed, memory_order_relaxed)) return next;
+    }
+    return 0;
+}
 /* The scalar ABI is used by generated actors. Copying its numeric turn
  * token to another physical carrier must not grant heap access. */
 static _Thread_local OresActorI64Heap* carrier_heap;
@@ -93,8 +103,8 @@ OresActorI64Heap* ores_actor_i64_heap_open(uint64_t actor_id,
     OresActorI64Heap* heap = (OresActorI64Heap*) calloc(1, bytes);
     if (!heap) rejected();
     atomic_flag_clear(&heap->mutex);
-    const uint64_t id = atomic_fetch_add_explicit(&next_domain, 1, memory_order_relaxed);
-    if (id == 0 || id == UINT64_MAX) rejected();
+    const uint64_t id = try_issue_domain();
+    if (id == 0) rejected();
     heap->domain = id;
     heap->owner = actor_id;
     heap->incarnation = incarnation;
@@ -188,8 +198,14 @@ void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
     s->value = 0;
     s->live = 0;
     ++s->generation;
-    s->next_free = heap->free_head;
-    heap->free_head = slot.index;
+    /* An exhausted slot is permanently retired, not placed at the free-list
+     * head where it would prevent admission of other reusable slots. */
+    if (s->generation != UINT64_MAX) {
+        s->next_free = heap->free_head;
+        heap->free_head = slot.index;
+    } else {
+        s->next_free = heap->capacity;
+    }
     unlock_heap(heap);
 }
 
