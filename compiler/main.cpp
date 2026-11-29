@@ -16,6 +16,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <sstream>
 namespace {
 std::string read_file(const char* path) {
   return read_regular_source(path, 1024u * 1024u,
@@ -44,6 +45,35 @@ int main(int argc,char** argv) {
       const auto model = oresforge::alloc_experiment::parse(read_file(argv[3]));
       std::cout << oresforge::alloc_experiment::emit_x86_64(
           model, optimization.escape == "safe");
+      std::cout.flush();
+      return 0;
+    }
+    // Internal host-only projection. The companion host adapter binds the
+    // source digest and logical unit to these compiler-issued declarations.
+    if (argc==3 && std::string(argv[1])=="index-declaration-rows-v1") {
+      const auto source=read_file(argv[2]);
+      if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string::npos)
+        throw std::runtime_error("invalid exact-byte source");
+      const auto program=oresforge::calls::parse_root_declarations(source);
+      oresforge::calls::verify(program);
+      const auto identifier=[](std::string_view text) {
+        const auto first=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';};
+        if(text.empty()||text.size()>128||!first(text.front()))return false;
+        for(char c:text)if(!first(c)&&!(c>='0'&&c<='9'))return false;
+        return true;
+      };
+      std::ostringstream rows;
+      for(const auto& fn:program.functions) {
+        if(!identifier(fn.name)||fn.returns_scalar_option||fn.returns_scalar_result)
+          throw std::runtime_error("unsupported index declaration");
+        rows<<"F\t"<<fn.name<<'\t'<<fn.parameters.size()<<'\t'
+            <<(fn.returns_bool?"bool":"int")<<'\n';
+        for(const auto& p:fn.parameters) {
+          if(!identifier(p))throw std::runtime_error("unsupported parameter identity");
+          rows<<"P\t"<<p<<'\n';
+        }
+      }
+      std::cout<<rows.str();
       std::cout.flush();
       return 0;
     }
