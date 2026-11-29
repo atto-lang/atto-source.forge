@@ -137,6 +137,13 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc==4 && std::string(argv[1])=="emit-actor-blocks-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::parse_runtime_source(read_file(argv[3]));
+      std::cout<<oresforge::emit_actor_blocks_asm(program,target);
+      std::cout.flush();
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-actor-leaf-asm") {
       auto target=oresforge::parse_arch(argv[2]);
       auto program=oresforge::parse_runtime_source(read_file(argv[3]));

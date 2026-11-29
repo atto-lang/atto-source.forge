@@ -11,4 +11,6 @@ std::string emit_asm(const Program&,Arch);
 std::string emit_runtime_asm(const Program&,Arch);
 // Bounded trusted actor leaf, explicit context and result status ABI.
 std::string emit_actor_leaf_asm(const Program&,Arch);
+// Bounded straight-line multi-block profile; each block precharged.
+std::string emit_actor_blocks_asm(const Program&,Arch);
 }
