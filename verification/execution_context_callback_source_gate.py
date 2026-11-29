@@ -9,7 +9,7 @@ import tempfile
 
 EXPECTED_FIXTURE_BLOB = "83f7db76fd6437d7d4994210e78034b93a5bff26"
 EXPECTED_DIAGNOSTIC = (
-    "async/Future callback source requires scheduler-aware continuation lowering"
+    "ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering"
 )
 
 

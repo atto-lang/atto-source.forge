@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <exception>
 #include <cstdint>
 #include <stdexcept>
 #include <type_traits>
@@ -120,8 +121,6 @@ static_assert(std::is_standard_layout_v<ExecutionCallbackContext>);
  * Provenance-only scope. It never installs an actor turn, allocation/arena
  * handle, scheduler ticket, or guest-entry capability.
  */
-inline thread_local const ExecutionCallbackContext* current_callback_context = nullptr;
-
 class ExecutionCallbackContextScope final {
 public:
     explicit ExecutionCallbackContextScope(
@@ -135,6 +134,7 @@ public:
     }
 
     ~ExecutionCallbackContextScope() noexcept {
+        if (current_callback_context != &current_) std::terminate();
         current_callback_context = previous_;
     }
 
@@ -143,14 +143,18 @@ public:
     ExecutionCallbackContextScope(ExecutionCallbackContextScope&&) = delete;
     ExecutionCallbackContextScope& operator=(ExecutionCallbackContextScope&&) = delete;
 
+    [[nodiscard]] static const ExecutionCallbackContext* observed() noexcept {
+        return current_callback_context;
+    }
 private:
+    inline static thread_local const ExecutionCallbackContext* current_callback_context = nullptr;
     ExecutionCallbackContext current_;
     const ExecutionCallbackContext* previous_;
 };
 
 [[nodiscard]] inline const ExecutionCallbackContext*
 current_execution_callback_context() noexcept {
-    return current_callback_context;
+    return ExecutionCallbackContextScope::observed();
 }
 
 } // namespace ores::runtime
