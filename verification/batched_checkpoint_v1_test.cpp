@@ -8,8 +8,8 @@
 
 using oresforge::runtime::BatchedCheckpointV1;
 static void require(bool ok) { if (!ok) throw std::runtime_error("batched checkpoint invariant failed"); }
-static_require(!std::is_copy_constructible_v<BatchedCheckpointV1>);
-static_require(!std::is_move_constructible_v<BatchedCheckpointV1>);
+static_assert(!std::is_copy_constructible_v<BatchedCheckpointV1>);
+static_assert(!std::is_move_constructible_v<BatchedCheckpointV1>);
 
 template <typename Fn> static bool throws(Fn fn) {
   try { fn(); } catch (const std::exception&) { return true; }
