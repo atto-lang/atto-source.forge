@@ -873,7 +873,7 @@ class Parser {
         } while (true);
       }
       expect(")");
-      return node(Expr::Tag::Call,std::move(args),0,name);
+      return node(Expr::Tag::Call,std::move(args),0,name,offset);
     }
     error("expected integer");
   }
@@ -893,7 +893,7 @@ class Parser {
     if (e.tag==Expr::Tag::Call) {
       auto found=functions_.find(e.name);
       if (found==functions_.end())
-        throw std::runtime_error("unknown function: "+e.name);
+        throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
       if (!found->second.generic_parameter.empty() &&
           std::find(owner.parameters.begin(),owner.parameters.end(),e.name)!=owner.parameters.end())
         throw std::runtime_error("E_GENERIC_BINDER: local shadows generic callable");
@@ -946,7 +946,7 @@ class Parser {
       }
       case Expr::Tag::Call: {
         auto found=functions_.find(e.name);
-        if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name);
+        if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
         const auto& fn=found->second;
         if (fn.parameters.size()!=e.children.size())
           throw std::runtime_error("function arity mismatch: "+e.name);
