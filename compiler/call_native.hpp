@@ -79,4 +79,5 @@ ArithmeticResult interpret_result(const Module& program, std::span<const std::in
 ScalarOption interpret_option(const Module& program, std::span<const std::int64_t> args);
 ScalarOutcome interpret_effect(const Module& program, std::span<const std::int64_t> args);
 std::string emit_asm(const Module& program, Arch arch);
+std::string emit_actor_conditional_asm(const Module& program, Arch arch);
 }

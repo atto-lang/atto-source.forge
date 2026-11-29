@@ -671,6 +671,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_blocks.py"
         "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
     set_tests_properties(forge_bounded_actor_native_blocks PROPERTIES TIMEOUT 180)
+    add_test(NAME forge_actor_native_conditional
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_conditional.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_actor_native_conditional PROPERTIES TIMEOUT 120)
     add_test(NAME oresforge_real_native_recursive_calls
       COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
