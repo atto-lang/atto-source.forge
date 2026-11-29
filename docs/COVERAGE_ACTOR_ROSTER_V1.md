@@ -23,3 +23,18 @@ admission, duplicate receipt, unfrozen export, foreign session, wrapping sum,
 early export. Bounded model-guided tests, not an unbounded scheduler proof.
 
 Ordered incarnation lookup uses binary search; retirement of a missing ID between admitted IDs cannot modify aggregation. The model and native tests are a host-only reference, not release-gate certification.
+
+## Opt-in scheduler lifecycle integration candidate
+
+The existing single-carrier scheduler is now parameterized by a compile-time
+coverage capacity; its legacy alias selects zero and discards probe calls
+with if constexpr. Enabled mode records host Enter/Return/Cancel/Fault/Retire
+counts in the Actor object (not the stack). Successful map insertion is
+followed by roster admission before publishing the ActorRef; rejection erases
+the unstarted actor. All four successful erasure paths converge on a single
+retirement helper: close, stop/quiesce, purge, submit receipt, erase. Internal
+receipt failure poisons export. Freeze and snapshot are owner-only and outside
+dispatch; no snapshot while live actors remain. IDs remain run-local monotonic.
+The policy test ran locally in five C++20 compiler/sanitizer configurations;
+full actual scheduler CTest is source-authored but NOT_EXECUTED. No guest
+coverage map, AOT artifact equivalence, or zero-disabled-binary-overhead claim.

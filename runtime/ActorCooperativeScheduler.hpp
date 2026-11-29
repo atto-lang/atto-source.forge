@@ -4,6 +4,7 @@
 // No promise of timer preemption, worker migration, sandboxing or RT allocation.
 #include "runtime/ActorStackDomain.hpp"
 #include "runtime/actor.hpp"
+#include "runtime/CoverageSchedulerLifecycleV1.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -34,14 +35,17 @@ struct ActorSchedulingPolicyV1 {
   ActorCarrierAffinityV1 affinity = ActorCarrierAffinityV1::Pinned;
   ActorCarrierDomainV1 domain = ActorCarrierDomainV1::TrustedSingleCarrier;
 };
-class ActorCooperativeScheduler final {
+template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler final {
+  using Coverage = coverage_v1::SchedulerLifecycle<CoverageCapacity>;
  public:
   using Handler = std::function<void(ActorStackDomain&, std::span<const std::uint8_t>,
                                      std::uint64_t&)>;
-  explicit ActorCooperativeScheduler(
+  explicit BasicActorCooperativeScheduler(
       std::size_t actor_limit = 1024,
-      ActorSchedulingPolicyV1 policy = {})
-      : owner_(std::this_thread::get_id()), actor_limit_(actor_limit) {
+      ActorSchedulingPolicyV1 policy = {},
+      coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {})
+      : owner_(std::this_thread::get_id()), actor_limit_(actor_limit),
+        coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");
     // Only an exact one-carrier, pinned trusted host policy is implemented.
@@ -53,8 +57,19 @@ class ActorCooperativeScheduler final {
       throw std::invalid_argument("FORGE_ACTOR_ELASTIC_POLICY_UNSUPPORTED");
     runnable_.resize(actor_limit); // no allocation needed during wakeup
   }
-  ActorCooperativeScheduler(const ActorCooperativeScheduler&) = delete;
-  ActorCooperativeScheduler& operator=(const ActorCooperativeScheduler&) = delete;
+  BasicActorCooperativeScheduler(const BasicActorCooperativeScheduler&) = delete;
+  BasicActorCooperativeScheduler& operator=(const BasicActorCooperativeScheduler&) = delete;
+
+  // This is a single-owner host lifecycle census, not a guest probe API.
+  void freeze_coverage() requires (CoverageCapacity != 0) {
+    require_owner(); require_outside_dispatch(); coverage_.freeze();
+  }
+  coverage_v1::Status coverage_snapshot(coverage_v1::LifecycleHits& out) const
+      requires (CoverageCapacity != 0) {
+    require_owner(); require_outside_dispatch();
+    if (!live_.empty()) return coverage_v1::Status::Pending;
+    return coverage_.snapshot(out);
+  }
 
   // Strictly increasing positive host IDs; no retired-ID tombstones.
   // Failed construction never consumes an ID; exhaustion fails closed.
@@ -73,6 +88,14 @@ class ActorCooperativeScheduler final {
     // No construction callback runs on the parent's native stack.
     const auto inserted=live_.emplace(id,std::move(entry));
     if (!inserted.second) throw std::logic_error("duplicate actor identity");
+    if constexpr (CoverageCapacity != 0) {
+      // Transactional: no roster entry before successful construction and
+      // insertion; deny and destroy the unstarted actor before publication.
+      if (!coverage_.admit(id)) {
+        live_.erase(inserted.first);
+        throw std::logic_error("coverage lifetime roster admission denied");
+      }
+    }
     last_admitted_id_=id;
     return ref;
   }
@@ -113,7 +136,11 @@ class ActorCooperativeScheduler final {
               auto message = actor.mailbox.receive();
               if (message) {
                 actor.in_handler=true;
+                if constexpr (CoverageCapacity != 0)
+                  Coverage::template hit<coverage_v1::Event::Enter>(actor.coverage_bank);
                 actor.handler(domain, *message, processed);
+                if constexpr (CoverageCapacity != 0)
+                  Coverage::template hit<coverage_v1::Event::Return>(actor.coverage_bank);
                 actor.in_handler=false;
                 ++processed;
               }
@@ -131,11 +158,10 @@ class ActorCooperativeScheduler final {
           (void)actor.stack.resume_task();
         }
       } catch (const ActorStackDomain::Cancelled&) {
+        if constexpr (CoverageCapacity != 0)
+          Coverage::template hit<coverage_v1::Event::Cancel>(actor.coverage_bank);
         if (!actor.stopping) {
-          actor.mailbox.close();
-          actor.stack.stop();
-          purge_ready(actor.id);
-          live_.erase(it);
+          retire_actor(it);
           throw;
         }
       } catch (...) {
@@ -143,16 +169,13 @@ class ActorCooperativeScheduler final {
         if (actor.stack.task_state() == ActorStackDomain::TaskState::Suspended ||
             actor.stack.task_state() == ActorStackDomain::TaskState::Running)
           std::terminate(); // Cannot release a live native continuation.
-        actor.stack.stop();
-        purge_ready(actor.id);
-        live_.erase(it);
+        if constexpr (CoverageCapacity != 0)
+          Coverage::template hit<coverage_v1::Event::Fault>(actor.coverage_bank);
+        retire_actor(it);
         throw;
       }
       if (actor.stack.task_state() == ActorStackDomain::TaskState::Finished) {
-        actor.mailbox.close();
-        actor.stack.stop();
-        purge_ready(actor.id);
-        live_.erase(it);
+        retire_actor(it);
       } else if (actor.stopping || actor.draining || actor.in_handler || actor.mailbox.queued() != 0) {
         ready(actor);
       }
@@ -196,9 +219,7 @@ class ActorCooperativeScheduler final {
     actor.stopping = true;
     actor.mailbox.close();
     if (!actor.started) {
-      purge_ready(id);
-      actor.stack.stop();
-      live_.erase(it);
+      retire_actor(it);
     } else if (actor.stack.task_state() == ActorStackDomain::TaskState::Suspended) {
       actor.stack.request_cancel();
       ready(actor);
@@ -245,13 +266,27 @@ class ActorCooperativeScheduler final {
     Handler handler;
     bool queued=false, started=false, stopping=false, in_handler=false;
     bool accepting=true, draining=false;
+    [[no_unique_address]] typename Coverage::Bank coverage_bank{};
   };
   const std::thread::id owner_;
   const std::size_t actor_limit_;
+  [[no_unique_address]] Coverage coverage_;
   std::map<std::uint64_t, std::unique_ptr<Actor>> live_;
   std::uint64_t last_admitted_id_=0;
   std::vector<std::uint64_t> runnable_;
   std::size_t ready_head_ = 0, ready_count_ = 0;
+
+  void retire_actor(typename decltype(live_)::iterator it) {
+    Actor& actor = *it->second;
+    actor.mailbox.close();
+    // stop rejects a running/suspended continuation. Counters live in Actor,
+    // not its scrubbed stack. Only after successful stop publish the receipt,
+    // and only then erase the actor/bank. A failed stop cannot qualify.
+    actor.stack.stop();
+    purge_ready(actor.id);
+    if constexpr (CoverageCapacity != 0) coverage_.retire(actor.id, actor.coverage_bank);
+    live_.erase(it);
+  }
 
   void require_owner() const {
     if (std::this_thread::get_id() != owner_)
@@ -282,4 +317,7 @@ class ActorCooperativeScheduler final {
     ready_count_=kept;
   }
 };
+using ActorCooperativeScheduler = BasicActorCooperativeScheduler<0>;
+template<std::size_t Capacity>
+using CoverageActorCooperativeScheduler = BasicActorCooperativeScheduler<Capacity>;
 } // namespace oresforge::runtime
