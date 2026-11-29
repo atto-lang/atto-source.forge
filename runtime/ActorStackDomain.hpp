@@ -69,8 +69,9 @@ class ActorStackDomain final {
   static constexpr std::size_t kMaxSlots = 1024;
 
   ActorStackDomain(std::uint64_t actor_id, std::size_t stack_bytes,
-                   std::size_t heap_bytes, std::optional<std::uint64_t> lifetime_fuel=std::nullopt)
-      : actor_id_(actor_id), owner_thread_(std::this_thread::get_id()) {
+                   std::size_t heap_bytes, std::optional<std::uint64_t> lifetime_fuel=std::nullopt,
+                   ActorMemoryAggregateBudgetV1& aggregate=ActorMemoryAggregateBudgetV1::process())
+      : actor_id_(actor_id), owner_thread_(std::this_thread::get_id()), aggregate_(aggregate) {
     if (actor_id == 0 || stack_bytes < kMinStackBytes ||
         stack_bytes > kMaxStackBytes || heap_bytes == 0 ||
         heap_bytes > kMaxHeapBytes)
@@ -91,8 +92,16 @@ class ActorStackDomain final {
     // Charge the existing process-wide bounded actor-memory ledger BEFORE
     // any mapped stack or heap allocation. Logical frames and physical
     // stack domains must share the same fail-closed process admission gate.
-    charged_bytes_ = map_size_ + heap_bytes;
-    ActorMemoryAggregateBudgetV1::process().reserve(charged_bytes_);
+    const auto bytes = map_size_ + heap_bytes;
+    auto& process = ActorMemoryAggregateBudgetV1::process();
+    process.reserve(bytes);
+    try {
+      if (&aggregate_ != &process) aggregate_.reserve(bytes);
+    } catch (...) {
+      process.refund(bytes);
+      throw;
+    }
+    charged_bytes_ = bytes;
     void* region = ::mmap(nullptr, map_size_, PROT_NONE,
                           MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (region == MAP_FAILED) {
@@ -102,7 +111,7 @@ class ActorStackDomain final {
     region_ = region;
     stack_base_ = static_cast<std::byte*>(region_) + page_size_;
     if (::mprotect(stack_base_, stack_size_, PROT_READ | PROT_WRITE) != 0) {
-      ::munmap(region_, map_size_);
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       refund_charge();
       throw std::runtime_error("actor stack mprotect failed");
@@ -113,7 +122,9 @@ class ActorStackDomain final {
       heap_size_ = heap_bytes;
       incarnation_ = issue_incarnation();
     } catch (...) {
-      ::munmap(region_, map_size_);
+      if (heap_) secure_wipe(heap_.get(), heap_size_);
+      heap_.reset();
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       refund_charge();
       throw;
@@ -301,6 +312,8 @@ class ActorStackDomain final {
   static inline thread_local ActorStackDomain* active_ = nullptr;
   std::uint64_t actor_id_, incarnation_ = 0;
   const std::thread::id owner_thread_;
+  // Caller-owned scope budget must outlive this domain, as for logical frames.
+  ActorMemoryAggregateBudgetV1& aggregate_;
   std::size_t page_size_ = 0, stack_size_ = 0, map_size_ = 0;
   std::size_t charged_bytes_ = 0;
   void* region_ = nullptr;
@@ -329,7 +342,9 @@ class ActorStackDomain final {
   }
   void refund_charge() noexcept {
     if (!charged_bytes_) return;
-    ActorMemoryAggregateBudgetV1::process().refund(charged_bytes_);
+    auto& process = ActorMemoryAggregateBudgetV1::process();
+    if (&aggregate_ != &process) aggregate_.refund(charged_bytes_);
+    process.refund(charged_bytes_);
     charged_bytes_ = 0;
   }
   void scrub_and_unmap() noexcept {
@@ -338,7 +353,7 @@ class ActorStackDomain final {
     heap_size_ = slots_used_ = live_count_ = 0;
     if (region_) {
       secure_wipe(stack_base_, stack_size_);
-      ::munmap(region_, map_size_);
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       stack_base_ = nullptr;
     }
