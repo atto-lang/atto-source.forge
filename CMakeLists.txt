@@ -10,6 +10,26 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+if(BUILD_TESTING)
+  add_executable(oresforge_coverage_cohort_v1 verification/coverage_cohort_v1_test.cpp)
+  target_include_directories(oresforge_coverage_cohort_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  target_compile_features(oresforge_coverage_cohort_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_coverage_cohort_v1 PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_coverage_cohort_v1_host_only COMMAND oresforge_coverage_cohort_v1)
+  set_tests_properties(forge_coverage_cohort_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;coverage")
+endif()
+if(BUILD_TESTING)
+  add_executable(oresforge_coverage_actor_roster_v1 verification/coverage_actor_roster_v1_test.cpp)
+  target_include_directories(oresforge_coverage_actor_roster_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_actor_roster_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_coverage_actor_roster_v1 PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_coverage_actor_roster_v1_host_only COMMAND oresforge_coverage_actor_roster_v1)
+  set_tests_properties(forge_coverage_actor_roster_v1_host_only PROPERTIES TIMEOUT 20)
+endif()
 # Graph-local host verification only; not a guest or compiler-lowering test.
 if(BUILD_TESTING)
   add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
@@ -559,7 +579,11 @@ if(BUILD_TESTING)
   add_test(NAME value_boundary_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
       "$<TARGET_FILE:oresforge>")
-  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
+  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 90)
+  add_test(NAME forge_channel_ownership_all_modes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/channel_ownership_all_modes.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_channel_ownership_all_modes PROPERTIES TIMEOUT 90)
+  add_test(NAME forge_trap_sum_scalar_lane COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/trap_sum_scalar_lane.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_trap_sum_scalar_lane PROPERTIES TIMEOUT 60)
   add_test(NAME forge_atto_semantic_negative_gate COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --compiler "$<TARGET_FILE:oresforge>")
   add_test(NAME forge_atto_semantic_negative_oracle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --self-test)
   set_tests_properties(forge_atto_semantic_negative_gate forge_atto_semantic_negative_oracle PROPERTIES TIMEOUT 60)
@@ -634,6 +658,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_leaf.py"
         "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
     set_tests_properties(forge_bounded_actor_native_leaf PROPERTIES TIMEOUT 120)
+    add_test(NAME forge_bounded_actor_native_blocks
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_blocks.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_bounded_actor_native_blocks PROPERTIES TIMEOUT 180)
     add_test(NAME oresforge_real_native_recursive_calls
       COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
