@@ -22,7 +22,11 @@ reject() {
   local name=$1 body=$2 expected=$3 rc=0
   printf 'pub fnc main(): int { %s }\n' "$body" > "$work/$name.atto"
   "$compiler" "$work/$name.atto" -o "$work/$name.cpp" > "$work/$name.out" 2> "$work/$name.err" || rc=$?
-  test "$rc" = 2; test ! -e "$work/$name.cpp"; grep -F "$expected" "$work/$name.err"
+  if ! test "$rc" = 2 || ! test ! -e "$work/$name.cpp" || ! grep -E "^${expected}( |$)" "$work/$name.err"; then
+    printf 'rejection mismatch: %s expected=%s rc=%s\n' "$name" "$expected" "$rc" >&2
+    cat "$work/$name.err" >&2
+    exit 1
+  fi
   neg=$((neg+1))
 }
 guest typed 'return sync task<int> { return 40+2; };' 42 0
@@ -40,15 +44,19 @@ reject bare 'sync task {}; return 42;' E_PARSE_SYNTAX
 reject void_value 'return sync task<void> {};' E_TASK_RETURN_TYPE
 reject scheduled 'return task<int> {return 42;};' E_TASK_UNSUPPORTED
 reject cleanup 'do sync task {defer {};}; return 42;' E_TASK_UNSUPPORTED
-reject local_escape 'return sync task {val int x=42;return x;}+x;' E_PARSE_SYNTAX
-reject forward_local 'return sync task {val int x=y;val int y=42;return x;};' E_PARSE_SYNTAX
+reject local_escape 'return sync task {val int x=42;return x;}+x;' E_UNBOUND_LOCAL
+reject forward_local 'return sync task {val int x=y;val int y=42;return x;};' E_UNBOUND_LOCAL
 reject duplicate_local 'return sync task {val int x=1;val int x=42;return x;};' E_TASK_UNSUPPORTED
-guest mutable_local 'return sync task {let int x=1;x=40;x=x+2;return x;};' 42 0
-guest mutable_snapshot 'return sync task {let int x=20;val int before=x;x=22;return before+x;};' 42 0
-guest mutable_nested 'return sync task {let int x=40;x=sync task {let int y=x;y=y+1;return y;};return x+1;};' 42 0
-guest overwritten_overflow 'return sync task {let int x=0;x=9223372036854775807+1;x=42;return x;};' E_OVERFLOW 70
-reject immutable_write 'return sync task {val int x=1;x=42;return x;};' E_TASK_UNSUPPORTED
-reject nested_outer_write 'return sync task {let int x=1;return sync task {x=42;return x;};};' E_TASK_UNSUPPORTED
-reject unknown_write 'return sync task {x=42;return x;};' E_TASK_UNSUPPORTED
-printf 'FORGE_INLINE_NATIVE=%s/13 NEGATIVE=%s/12\n' "$pass" "$neg"
-test "$pass" = 13; test "$neg" = 12
+guest mutable_local 'return sync task {let int x=1;set x=40;set x=x+2;return x;};' 42 0
+guest mutable_snapshot 'return sync task {let int x=20;val int before=x;set x=22;return before+x;};' 42 0
+guest mutable_nested 'return sync task {let int x=40;set x=sync task {let int y=x;set y=y+1;return y;};return x+1;};' 42 0
+guest overwritten_overflow 'return sync task {let int x=0;set x=9223372036854775807+1;set x=42;return x;};' E_OVERFLOW 70
+reject immutable_write 'return sync task {val int x=1;set x=42;return x;};' E_TASK_UNSUPPORTED
+reject nested_outer_write 'return sync task {let int x=1;return sync task {set x=42;return x;};};' E_TASK_UNSUPPORTED
+reject unknown_write 'return sync task {set x=42;return x;};' E_TASK_UNSUPPORTED
+guest first_divzero 'return sync task {let int x=0;set x=1/0;set x=9223372036854775807+1;return x;};' E_DIVZERO 71
+reject bare_rebind 'return sync task {let int x=1;x=42;return x;};' E_TASK_UNSUPPORTED
+reject forced_rebind 'return sync task {let int x=1;set! x=42;return x;};' E_TASK_UNSUPPORTED
+reject set_keyword_binding 'return sync task {let int set=42;return set;};' E_TASK_UNSUPPORTED
+printf 'FORGE_INLINE_NATIVE=%s/14 NEGATIVE=%s/15\n' "$pass" "$neg"
+test "$pass" = 14; test "$neg" = 15
