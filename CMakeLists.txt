@@ -1442,3 +1442,12 @@ if(BUILD_TESTING)
   add_test(NAME checked_frame_budget_host_v1 COMMAND checked_frame_budget_host_test)
   set_tests_properties(checked_frame_budget_host_v1 PROPERTIES TIMEOUT 20 LABELS "host-only")
 endif()
+
+if(BUILD_TESTING)
+  # Interpreter-only cooperation metering: no guest actor or native suspension claim.
+  add_executable(oresforge_batched_cooperation verification/batched_cooperation_test.cpp)
+  target_link_libraries(oresforge_batched_cooperation PRIVATE oresforge_core)
+  add_test(NAME oresforge_batched_cooperation_host
+    COMMAND oresforge_batched_cooperation)
+  set_tests_properties(oresforge_batched_cooperation_host PROPERTIES TIMEOUT 15)
+endif()
