@@ -13,7 +13,7 @@ import subprocess
 
 HERE = pathlib.Path(__file__).resolve().parent
 SOURCE = HERE / "unsafe_admission.py"
-EXPECTED_BLOB = "a0e87636a01fde8fc1fff28ef542e3dbd3e068d6"
+EXPECTED_BLOB = "55a727966803cd7ea3a7da3c1fdeb08fee7c3e27"
 raw = SOURCE.read_bytes()
 actual_blob = hashlib.sha1(b"blob " + str(len(raw)).encode() + b"\0" + raw).hexdigest()
 assert actual_blob == EXPECTED_BLOB, (actual_blob, EXPECTED_BLOB)
@@ -21,6 +21,8 @@ spec = importlib.util.spec_from_file_location("forge_unsafe_g0", SOURCE)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 real_run = module.subprocess.run
+if not __debug__:
+    raise SystemExit('unsafe admission oracle requires Python assertions')
 
 
 def oracle(args, *_, fault=None, counts=None, **kwargs):
@@ -46,7 +48,7 @@ def oracle(args, *_, fault=None, counts=None, **kwargs):
         reply = subprocess.CompletedProcess(args, 0, "42\n", "")
     else:
         kind = "unsafe"
-        reply = subprocess.CompletedProcess(args, 1, "", "unsafe boundary unsupported: effects required")
+        reply = subprocess.CompletedProcess(args, 1, "", "UNSAFE_BACKEND_UNSUPPORTED: effects required")
     counts.append(kind)
     if fault == "emitted-ir" and kind == "malformed" and mode == "ir":
         return subprocess.CompletedProcess(args, 0, "IR", "")
@@ -56,6 +58,8 @@ def oracle(args, *_, fault=None, counts=None, **kwargs):
         return subprocess.CompletedProcess(args, 1, "", "unexpectedly rejected")
     if fault == "depth129" and kind == "overdepth":
         return subprocess.CompletedProcess(args, 0, "42\n", "")
+    if fault == "whitespace-publication" and kind == "unsafe":
+        return subprocess.CompletedProcess(args, 1, " ", reply.stderr)
     if fault == "unsafe-accepted" and kind == "unsafe":
         return subprocess.CompletedProcess(args, 0, "42\n", "")
     if fault == "masked-diagnostic" and kind == "malformed":
@@ -82,7 +86,7 @@ if __name__ == "__main__":
     expected = {"unsafe": 80, "safe": 6, "overdepth": 2, "malformed": 32}
     actual = {kind: observed.count(kind) for kind in expected}
     assert len(observed) == 120 and actual == expected, (len(observed), actual)
-    for mutation in ("emitted-ir", "emitted-asm", "depth128", "depth129", "unsafe-accepted", "masked-diagnostic"):
+    for mutation in ("emitted-ir", "emitted-asm", "depth128", "depth129", "unsafe-accepted", "masked-diagnostic", "whitespace-publication"):
         passed, _ = run_with_fault(mutation)
         assert not passed, "undetected deliberate failure: " + mutation
-    print("PASS: Forge G0 source-free harness selftest (120-path oracle + 6 caught mutations)")
+    print("PASS: Forge G0 source-free harness selftest (120-path oracle + 7 caught mutations)")

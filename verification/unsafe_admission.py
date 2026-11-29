@@ -23,7 +23,7 @@ MODES = [('run',), ('ir',), ('run-runtime',), ('ir-runtime',),
 
 def execute(binary, mode, source):
     with tempfile.TemporaryDirectory(prefix='oresforge-unsafe-') as tmp:
-        path = pathlib.Path(tmp) / 'input.ores'
+        path = pathlib.Path(tmp) / 'input.atto'
         path.write_text(source + '\n', encoding='utf-8')
         return subprocess.run([binary, *mode, str(path)],
                               capture_output=True, text=True, timeout=20)
@@ -31,7 +31,7 @@ def execute(binary, mode, source):
 
 def execute_bytes(binary, mode, raw):
     with tempfile.TemporaryDirectory(prefix='oresforge-unsafe-bytes-') as tmp:
-        path = pathlib.Path(tmp) / 'input.ores'
+        path = pathlib.Path(tmp) / 'input.atto'
         path.write_bytes(raw)
         return subprocess.run([binary, *mode, str(path)],
                               capture_output=True, text=True, timeout=20)
@@ -41,8 +41,8 @@ def main(binary):
     for mode in MODES:
         for name, source in INVALID.items():
             result = execute(binary, mode, source)
-            if (result.returncode == 0 or result.stdout.strip() or
-                    'unsafe boundary unsupported:' not in result.stderr):
+            if (result.returncode == 0 or result.stdout != '' or
+                    'UNSAFE_BACKEND_UNSUPPORTED:' not in result.stderr):
                 raise AssertionError((mode, name, result.returncode,
                                       result.stdout, result.stderr))
     # Positives guard against a blanket substring scan. Only supported
@@ -58,7 +58,7 @@ def main(binary):
     for mode in (('run',), ('run-calls',)):
         excessive_nesting = 'fnc main():int{return 42;} ' + ('/*' * 129) + ('*/' * 129)
         result = execute(binary, mode, excessive_nesting)
-        if (result.returncode == 0 or result.stdout.strip() or
+        if (result.returncode == 0 or result.stdout != '' or
                 'block comment nesting too deep' not in result.stderr):
             raise AssertionError((mode, 'nested-comment-budget', result.stderr))
     # Exact boundary: 128 nested comments are inert source, but 129
@@ -82,7 +82,7 @@ def main(binary):
         for name, source in bad_bytes.items():
             result = execute_bytes(binary, mode, source)
             expected = 'source contains NUL byte' if name == 'embedded-nul' else 'source is not valid UTF-8'
-            if (result.returncode == 0 or result.stdout.strip() or
+            if (result.returncode == 0 or result.stdout != '' or
                     expected not in result.stderr):
                 raise AssertionError((mode, name, result.returncode,
                                       result.stdout, result.stderr))
