@@ -22,10 +22,11 @@ Java/LLVM semantic parity.
   back to the trusted caller; the callback may run again in a later turn.
 - Explicit STOP rejects subsequent turns and wipes mapped stack bytes and
   actor heap bytes before release. Destruction while executing is prohibited.
-- The allocator is bounded bump allocation: released slots are zeroed and
-  invalidated, **but their bytes are not reused until actor retirement**.
-  This avoids unsafe aliasing before a general actor-owned drop/loan protocol
-  is implemented. Do not advertise O(1) slot reuse or indefinite allocation.
+- The trusted byte allocator uses fixed metadata and first-fit contiguous
+  gap reuse in O(kMaxSlots). Release wipes bytes before reuse and advances
+  slot generation on next admission. Saturated slots retire permanently.
+  No raw heap pointer or typed borrow escapes; typed destructor/loan
+  integration is still required. Fragmentation may deny an allocation.
 
 ## Tests and limitations
 
@@ -87,3 +88,5 @@ organization or authorize carrier mirroring. Source-owned testing is required;
 carrier execution additionally requires independent approved export policy.
 
 The cooperative scheduler adds same-carrier resumable host tasks and charges physical stack/heap bytes to the existing private process-wide ledger. See [scheduler contract](ACTOR_COOPERATIVE_SCHEDULER_V1.md). This does not establish compiled actor or tenant isolation.
+
+The new regression executes 100,000 full-heap reuse cycles, fragmented allocation, 1,024 simultaneous slot limits, generation fencing and complete heap zeroing.
