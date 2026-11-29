@@ -28,7 +28,7 @@ public:
     };
 private:
     struct Range { std::uint64_t start, end; };
-    std::uint64_t tenant_, actor_, generation_, span_;
+    const std::uint64_t tenant_, actor_, generation_, span_;
     std::shared_ptr<const int> issuer_ = std::make_shared<const int>(0);
     mutable std::mutex gate_;
     std::uint64_t next_id_ = 1;
@@ -38,8 +38,8 @@ public:
     ActorIsolationAccessV1(std::uint64_t tenant, std::uint64_t actor,
                            std::uint64_t generation, std::uint64_t span)
         : tenant_(tenant), actor_(actor), generation_(generation), span_(span) {
-        if (!tenant || !actor || !generation || !span ||
-            span > max_compressed32_span)
+        if (!tenant_ || !actor_ || !generation_ || !span_ ||
+            span_ > max_compressed32_span)
             throw std::invalid_argument("invalid actor incarnation or compressed32 span");
     }
     ActorIsolationAccessV1(const ActorIsolationAccessV1&) = delete;
