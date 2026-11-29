@@ -241,7 +241,7 @@ class Parser {
         error("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge lacks source HTTP actor admission and physical-turn shutdown lowering");
       if ((tok_.text=="class" || tok_.text=="struct") && previousToken=="inverted")
         error("inverted struct/class requires one-level typed SoA and ownership lowering");
-      if (tok_.text=="class" || tok_.text=="actor")
+      if (tok_.text=="class" || tok_.text=="actor" || tok_.text=="isoactor")
         error("class/actor methods require typed native lowering");
       if (tok_.text=="InvertedArray")
         error("inverted collection requires typed owned SoA columns and generation-checked row lowering");
@@ -508,6 +508,10 @@ class Parser {
       else if (take("pub")) { if (public_) error("duplicate pub"); public_=true; }
     }
     if (tok_.text=="async") error("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
+    if (tok_.text=="shared" || tok_.text=="untrusted" || tok_.text=="tcp" ||
+        tok_.text=="websocket" || tok_.text=="unary" || tok_.text=="stream" ||
+        tok_.text=="transform" || tok_.text=="pipe")
+      error("class/actor methods require typed native lowering");
     if (tok_.text=="state") {
       next();
       if (tok_.text=="container" || tok_.text=="on")

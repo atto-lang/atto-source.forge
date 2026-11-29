@@ -47,6 +47,23 @@ oresforge::Program source(const std::string& expr) {
 int main() {
   try {
     using namespace oresforge;
+    // Scalar admission only; the specialized native actor lane is independent.
+    for (std::string_view candidate : {
+        "define actor A as end", "define pub actor A as end",
+        "define shared actor A as end", "define untrusted actor A as end",
+        "define isoactor A as end", "shared actor A {}", "untrusted actor A {}",
+        "isoactor A {}", "define tcp actor A as end", "define websocket actor A as end",
+        "define transform actor A as end", "define pipe actor A as end",
+        "define actor A extends Base as end", "define actor A implements Contract as end"}) {
+      reject_diagnostic([&] { (void)parse_source(candidate); },
+          "class/actor methods require typed native lowering");
+      reject_diagnostic([&] { (void)parse_runtime_source(candidate); },
+          "class/actor methods require typed native lowering");
+    }
+    ensure(interpret(parse_source("fnc main():int{/* isoactor A {} */return 42;}"))==42,
+        "actor hierarchy comment is inert");
+    ensure(interpret(parse_source("fnc main():int{return 42;} // shared actor A {}"))==42,
+        "actor prefix comment is inert");
     // Checked literal aggregate aliases reach the existing scalar IR and
     // native emitter, not a host-language aggregate evaluator.
     const auto named_aggregates=parse_source(
