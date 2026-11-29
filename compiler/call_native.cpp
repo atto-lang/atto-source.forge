@@ -1427,6 +1427,9 @@ std::string emit_asm(const Module& m,Arch arch) {
 // Local branch/return labels restart per object; cross-function names are
 // exact byte encodings, never numeric declaration slots or textual rewrites.
 ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
+  building_=true;
+  struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
   if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
   // Namespace metadata is not retained by this parser: reject it rather
   // than advertise package-qualified identity. All scalar bodies checked.
@@ -1446,6 +1449,7 @@ ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
   std::size_t total=0;
+  bool retain=true;
   for(const auto& part:parts){
     auto hit=prior_.find(part);
     std::vector<std::uint8_t> bytes;
@@ -1453,10 +1457,11 @@ ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
     else{bytes=assemble_(part);++result.compiled;}
     if(bytes.empty()||bytes.size()>1024u*1024u)throw std::runtime_error("E_FORGE_OBJECT: object budget");
     total+=part.size()+bytes.size();
-    next.emplace(part,bytes);
+    if(total>8u*1024u*1024u){retain=false;next.clear();}
+    if(retain)next.emplace(part,bytes);
     result.objects.push_back(std::move(bytes));
   }
-  result.retained=total<=8u*1024u*1024u;
+  result.retained=retain;
   // Publication only after every assembly succeeds; caller still links the
   // complete returned generation. No persistent or untrusted object loader.
   if(result.retained)prior_=std::move(next);else prior_.clear();
