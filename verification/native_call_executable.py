@@ -17,6 +17,10 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    ("allocation-early-return", "int", "pub fnc main(int used,int cap):int{if used<0 || cap<0 then return 0; fi if used>=cap then return 0; fi return cap-used;}",
+     ((-1,9223372036854775807,0,0,0),(0,-1,0,0,0),(0,9223372036854775807,9223372036854775807,0,0),(3,8,5,0,0),(8,8,0,0,0))),
+    ("early-return-lazy-fault", "int", "fnc main(int x):int{if x eq 0 then return 42; fi if x eq 1 then return 7; fi return 1/(x-2);}",
+     ((0,42,0,0),(1,7,0,0),(2,0,0,65538),(3,1,0,0))),
     ("named-fault-order", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b:42/x,a=9223372036854775807+y);}",
      ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
     ("private-eight-effect", "int", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):int{return sum(1,2,3,4,5,6,7,42/x);}",
@@ -296,6 +300,10 @@ TRAPS = (
      (1,), "call depth exceeded"),
 )
 INVALID = (
+    ("early-return-int-condition", "fnc main():int{if 1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("early-return-missing-continuation", "fnc main():int{if true then return 42; fi}", "unexpected token"),
+    ("early-return-bool-arm", "fnc main():int{if true then return false; fi return 0;}", "Boolean is not an int"),
+    ("early-return-missing-fi", "fnc main():int{if true then return 42; return 0;}", "unexpected token"),
     ("named-duplicate", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,a=2);}", "duplicate argument binding"),
     ("named-unknown", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(z:2,a=4);}", "unknown named argument"),
     ("named-positional-after", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,2);}", "positional argument cannot follow"),
