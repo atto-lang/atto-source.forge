@@ -1,70 +1,66 @@
 #include "runtime/actor_turn_credits.hpp"
 #include <atomic>
 #include <cstdlib>
+#include <iostream>
+#include <new>
 #include <thread>
+#include <type_traits>
 #include <vector>
-
 using oresforge::runtime::ActorPhysicalTurnCredits;
-static void require(bool result) { if (!result) std::abort(); }
-
+using Gate = ActorPhysicalTurnCredits;
+static_assert(!std::is_aggregate_v<Gate::Claim>);
+static_assert(!std::is_default_constructible_v<Gate::Claim>);
+static_assert(!std::is_constructible_v<Gate::Claim,std::uint64_t,std::uint64_t,std::uint8_t>);
+static void require(bool ok) { if (!ok) std::abort(); }
 int main() {
-  {
-    ActorPhysicalTurnCredits gate;
-    require(gate.maximum() == 1);
-    auto first = gate.try_acquire();
-    require(first.has_value());
-    require(!gate.try_acquire().has_value());
-    require(gate.active() == 1);
-    require(gate.release(*first));
-    require(!gate.release(*first));
-    require(gate.active() == 0);
+  Gate a, b;
+  auto x=a.try_acquire(), y=b.try_acquire();
+  require(x && y && !a.try_acquire());
+  require(!a.release(*y) && !b.release(*x));
+  require(a.release(*x) && !a.release(*x));
+  auto z=a.try_acquire(); require(z && !a.release(*x));
+  a.retire(); require(!a.try_acquire() && !a.quiescent());
+  require(a.release(*z) && a.quiescent());
+  require(b.release(*y));
+  alignas(Gate) unsigned char storage[sizeof(Gate)];
+  auto* old=new(storage) Gate;
+  auto stale=old->try_acquire(); require(stale && old->release(*stale));
+  old->retire(); require(old->quiescent()); old->~Gate();
+  auto* fresh=new(storage) Gate;
+  auto live=fresh->try_acquire(); require(live && !fresh->release(*stale));
+  require(fresh->release(*live)); fresh->retire(); fresh->~Gate();
+  for (auto invalid : {std::size_t{0},std::size_t{4}}) {
+    bool denied=false;
+    try { Gate bad(invalid); } catch (const std::invalid_argument&) { denied=true; }
+    require(denied);
   }
-  {
-    ActorPhysicalTurnCredits gate(3);
-    auto a = gate.try_acquire(), b = gate.try_acquire(), c = gate.try_acquire();
-    require(a && b && c && gate.active() == 3 && !gate.try_acquire());
-    require(gate.release(*b) && !gate.release(*b));
-    auto d = gate.try_acquire();
-    require(d && gate.active() == 3);
-    require(!gate.release(*b)); // stale cannot release reused slot
-    gate.retire();
-    require(gate.retired() && !gate.try_acquire());
-    require(gate.release(*a) && gate.release(*c) && gate.release(*d));
-    require(gate.active() == 0 && gate.retired());
-  }
-  for (auto invalid : {std::size_t{0}, std::size_t{4}, std::size_t{64}}) {
-    bool rejected = false;
-    try { ActorPhysicalTurnCredits gate(invalid); }
-    catch (const std::invalid_argument&) { rejected = true; }
-    require(rejected);
-  }
-  for (int round = 0; round < 100; ++round) {
-    ActorPhysicalTurnCredits gate(3);
-    std::atomic<int> ready{0}, attempted{0}, peak{0};
+  for (int round=0;round<100;++round) {
+    Gate gate(3);
+    std::atomic<int> ready{0}, attempted{0}, admitted{0};
     std::atomic<bool> launch{false}, release{false};
     std::vector<std::thread> workers;
-    for (int i = 0; i < 12; ++i) {
-      workers.emplace_back([&]() {
-        ready.fetch_add(1, std::memory_order_release);
-        while (!launch.load(std::memory_order_acquire)) std::this_thread::yield();
-        const auto credit = gate.try_acquire();
-        attempted.fetch_add(1, std::memory_order_release);
-        if (!credit) return;
-        const int observed = static_cast<int>(gate.active());
-        int before = peak.load(std::memory_order_relaxed);
-        while (before < observed && !peak.compare_exchange_weak(
-               before, observed, std::memory_order_relaxed)) {}
-        while (!release.load(std::memory_order_acquire)) std::this_thread::yield();
-        require(gate.release(*credit));
-      });
-    }
-    while (ready.load(std::memory_order_acquire) != 12) std::this_thread::yield();
-    launch.store(true, std::memory_order_release);
-    while (attempted.load(std::memory_order_acquire) != 12) std::this_thread::yield();
-    require(gate.active() <= 3 && peak.load(std::memory_order_relaxed) <= 3);
-    release.store(true, std::memory_order_release);
-    for (auto& worker : workers) worker.join();
-    require(gate.active() == 0);
+    for(int i=0;i<12;++i) workers.emplace_back([&]{
+      ready.fetch_add(1,std::memory_order_release);
+      while(!launch.load(std::memory_order_acquire)) std::this_thread::yield();
+      auto claim=gate.try_acquire();
+      if(claim) admitted.fetch_add(1,std::memory_order_relaxed);
+      attempted.fetch_add(1,std::memory_order_release);
+      if(!claim) return;
+      while(!release.load(std::memory_order_acquire)) std::this_thread::yield();
+      require(gate.release(*claim));
+    });
+    while(ready.load(std::memory_order_acquire)!=12) std::this_thread::yield();
+    launch.store(true,std::memory_order_release);
+    if(round%2==0) gate.retire(); // race admission against closure
+    while(attempted.load(std::memory_order_acquire)!=12) std::this_thread::yield();
+    gate.retire(); require(!gate.try_acquire());
+    const auto count=admitted.load(std::memory_order_relaxed);
+    require(count>=0 && count<=3);
+    require(gate.active()==static_cast<std::size_t>(count));
+    require(gate.quiescent()==(count==0));
+    release.store(true,std::memory_order_release);
+    for(auto& worker:workers) worker.join();
+    require(gate.active()==0 && gate.quiescent());
   }
-  return 0;
+  std::cout << "PASS actor turn credits: foreign/stale denial, 100 contention/retirement rounds\n";
 }
