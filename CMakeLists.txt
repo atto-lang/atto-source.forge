@@ -522,6 +522,19 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME forge_actor_pipeline_selector_host COMMAND oresforge_actor_pipeline_selector)
   set_tests_properties(forge_actor_pipeline_selector_host PROPERTIES TIMEOUT 30)
+  # Exact shared native LLVM channel lifetime regression.
+  add_executable(oresforge_selectable_channel_lifetime
+    verification/native_selectable_channel_lifetime_test.cpp)
+  target_include_directories(oresforge_selectable_channel_lifetime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_selectable_channel_lifetime PRIVATE cxx_std_17)
+  target_link_libraries(oresforge_selectable_channel_lifetime PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_selectable_channel_lifetime PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_selectable_channel_lifetime_host COMMAND oresforge_selectable_channel_lifetime)
+  set_tests_properties(forge_selectable_channel_lifetime_host PROPERTIES TIMEOUT 30)
+
   foreach(kind policy concurrency)
     add_executable(oresforge_actor_pipeline_${kind} verification/actor_pipeline_${kind}_test.cpp)
     target_include_directories(oresforge_actor_pipeline_${kind} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
