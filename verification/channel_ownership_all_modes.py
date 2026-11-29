@@ -6,7 +6,7 @@ def require(ok, evidence):
 exe=str(pathlib.Path(sys.argv[1]).resolve(strict=True))
 with tempfile.TemporaryDirectory() as tmp:
     source=pathlib.Path(tmp)/"main.atto"
-    for mode in ("run","ir","run-runtime","ir-runtime","run-calls","emit-asm","emit-runtime-asm","emit-call-asm"):
+    for mode in ("run","ir","run-runtime","ir-runtime","run-calls","emit-asm","emit-runtime-asm","emit-call-asm","emit-actor-leaf-asm","emit-actor-blocks-asm"):
         command=[exe,mode]+(["x86_64"] if mode.startswith("emit") else [])+[str(source)]
         source.write_text("fnc main():int{return 42;} /* copy! x >> sink */")
         p=subprocess.run(command,capture_output=True,text=True,timeout=15)
@@ -17,4 +17,4 @@ with tempfile.TemporaryDirectory() as tmp:
                 p=subprocess.run(command,capture_output=True,text=True,timeout=15)
                 require(p.returncode==1 and not p.stdout and "oresforge:" in p.stderr,(mode,stmt,p.returncode,p.stdout,p.stderr))
                 # This is an unsupported statement lane, not a typed channel proof.
-print("PASS 96 no-output channel helper denials; 8 positive controls")
+print("PASS 120 no-output channel helper denials; 10 positive controls")
