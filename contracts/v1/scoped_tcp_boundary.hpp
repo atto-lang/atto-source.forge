@@ -97,14 +97,16 @@ public:
                 break;
             }
         }
-        // Keep the returned socket NONBLOCKING: restoring the initial flags
-        // would return a blocking data-plane descriptor despite async policy.
+        // Retain O_NONBLOCK across the ownership transfer. Restoring the
+        // original blocking flags here let a later host read/write park an
+        // actor carrier even though connect itself used nonblocking I/O.
+        // The caller owns this nonblocking descriptor and MUST close it.
         const int connected_flags = ::fcntl(socket.fd, F_GETFL, 0);
         if (connected_flags < 0)
             throw std::system_error(errno, std::generic_category(), "TCP connect descriptor flags");
         if ((connected_flags & O_NONBLOCK) == 0)
             throw std::logic_error("trusted TCP socket lost O_NONBLOCK");
-        return socket.release();  // Trusted host owns returned fd and MUST close.
+        return socket.release();
 #else
         throw std::runtime_error("native pinned TCP is unsupported on this platform");
 #endif
