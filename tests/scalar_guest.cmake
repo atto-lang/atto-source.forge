@@ -57,6 +57,13 @@ set(product_cases
   "const a=42|const r=.{:a}|return r.a"
   "const a=42|const r={x:a}|return r.x"
   "const a=42|const Record r={:a}|return r.a"
+  "const r={:}|return 42"
+  "const Record r={:}|return 42"
+  "const a=40|const b=2|const r={:,a,b}|return r.a+r.b"
+  "const a=40|const b=2|const r={:,:a,:b}|return r.a+r.b"
+  "const a=40|const b=2|const r={:,a,:b}|return r.a+r.b"
+  "const a=40|const r={:,a,b:2}|return r.a+r.b"
+  "const a=-7|const r={:,a}|return r.a+49"
   "const r=(:)|const s=.{}|return 42")
 set(product_id 0)
 foreach(body IN LISTS product_cases)
@@ -91,6 +98,14 @@ set(product_bad_cases
   "const Tuple t=(42)|return t"
   "const t=()|const Record t=()|return 0"
   "const t=()|const Record r=t|return 0"
+  "const r={:,}|return 0"
+  "const r={:,42}|return 0"
+  "const r={:,missing}|return 0"
+  "const a=42|const r={:,a,:a}|return 0"
+  "const a=42|const b=1|const r={:a,b}|return 0"
+  "const a=42|const r=.{:,a}|return 0"
+  "const Tuple t={:}|return 0"
+  "const r={:,x=>42}|return 0"
   "const r=(:,missing)|return 0"
   "const a=42|const r={:a,a:1}|return 0"
   "const a=42|const r={x: :a}|return 0"
