@@ -31,6 +31,7 @@ function(verify_guest fixture want_rc want_out want_err)
   endif()
 endfunction()
 verify_guest(arithmetic "0" "34\n" "")
+verify_guest(angle-return "0" "42\n" "")
 verify_guest(pair-stored-short "0" "42\n" "")
 verify_guest(pair-stored-expanded "0" "42\n" "")
 verify_guest(pair-stored-factory "0" "42\n" "")
@@ -108,7 +109,21 @@ set(product_cases
   "const x=(42)|return x"
   "const t=(40,2)|return t[0]+t[1]"
   "const t=()|const Record r=()|const Record s={}|const Tuple a=(20)|const b=(20,2)|return a[0]+b[0]+b[1]"
-  "const t=(/* empty */)|return 42")
+  "const t=(/* empty */)|return 42"
+  "const a=40|const b=2|const r={:a,:b}|return r.a+r.b"
+  "const int a=40|const int b=2|const r=(:,a,b)|return r.a+r.b"
+  "const a=42|const r=(:a)|return r.a"
+  "const a=42|const r=.{:a}|return r.a"
+  "const a=42|const r={x:a}|return r.x"
+  "const a=42|const Record r={:a}|return r.a"
+  "const r={:}|return 42"
+  "const Record r={:}|return 42"
+  "const a=40|const b=2|const r={:,a,b}|return r.a+r.b"
+  "const a=40|const b=2|const r={:,:a,:b}|return r.a+r.b"
+  "const a=40|const b=2|const r={:,a,:b}|return r.a+r.b"
+  "const a=40|const r={:,a,b:2}|return r.a+r.b"
+  "const a=-7|const r={:,a}|return r.a+49"
+  "const r=(:)|const s=.{}|return 42")
 set(product_id 0)
 foreach(body IN LISTS product_cases)
   math(EXPR product_id "${product_id}+1")
@@ -141,7 +156,23 @@ set(product_bad_cases
   "const x=(42)|return x[0]"
   "const Tuple t=(42)|return t"
   "const t=()|const Record t=()|return 0"
-  "const t=()|const Record r=t|return 0")
+  "const t=()|const Record r=t|return 0"
+  "const r={:,}|return 0"
+  "const r={:,42}|return 0"
+  "const r={:,missing}|return 0"
+  "const a=42|const r={:,a,:a}|return 0"
+  "const a=42|const b=1|const r={:a,b}|return 0"
+  "const a=42|const r=.{:,a}|return 0"
+  "const Tuple t={:}|return 0"
+  "const r={:,x=>42}|return 0"
+  "const r=(:,missing)|return 0"
+  "const a=42|const r={:a,a:1}|return 0"
+  "const a=42|const r={x: :a}|return 0"
+  "const r=(:,)|return 0"
+  "const r=. {}|return 0"
+  "const r=.{x:=42}|return 0"
+  "const a=42|const r=(:,a)|return r"
+  "val a=42|const r={:a}|return r.a")
 foreach(body IN LISTS product_bad_cases)
   math(EXPR product_id "${product_id}+1")
   string(REPLACE "|" ";" body "${body}")
@@ -611,3 +642,71 @@ verify_local_body(entry-key-order-reversed "return Entry.of(9223372036854775807+
 verify_local_body(entry-value-order-reversed "return Entry.of(9223372036854775807+1,1/0).value;" 70 "" "E_OVERFLOW\n")
 verify_pair_case(entry_nested [=[Entry.of(Entry.of(20,21).value,Entry.of(21,22).key).key+21]=] 42 "")
 verify_local_body(entry-reused-binding "val x=21; return Entry.of(x,x+1).key+x;" 0 "42\n" "")
+
+# Closed integer contextual specialization: actual checked native guests.
+set(context_header "define class Scale as pub static fnc apply::(int factor, int offset)(int value) -> int { return factor * value + offset; } end fnc main() -> int {")
+set(context_cases
+  "0|42|return Scale::(5,7).apply(7)"
+  "0|42|return Scale::(offset=7,factor=5).apply(7)"
+  "0|42|const x=Scale::(offset=7,factor=5)|const y=x|return y.apply(7)"
+  "0|42|const x=Scale::(2,3)|const y=Scale::(5,7)|return y.apply(7)"
+  "70|E_OVERFLOW|const x=Scale::(9223372036854775807+1,3)|return Scale::(5,7).apply(7)"
+  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=1/0).apply(7)"
+  "71|E_DIVZERO|return Scale::(offset=1/0,factor=9223372036854775807+1).apply(7)"
+  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=5).apply(1/0)")
+set(context_id 0)
+foreach(item IN LISTS context_cases)
+  math(EXPR context_id "${context_id}+1")
+  string(REGEX MATCH "^([0-9]+)[|]([^|]+)[|](.*)$" matched "${item}")
+  set(want_rc "${CMAKE_MATCH_1}")
+  set(want_text "${CMAKE_MATCH_2}")
+  string(REPLACE "|" ";" body "${CMAKE_MATCH_3}")
+  set(source "${OUT_DIR}/context-${context_id}.atto")
+  set(cpp "${OUT_DIR}/context-${context_id}.cpp")
+  file(WRITE "${source}" "${context_header}${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0")
+    message(FATAL_ERROR "context ${context_id}: frontend failed: ${err}")
+  endif()
+  foreach(opt O0 O2)
+    set(binary "${OUT_DIR}/context-${context_id}-${opt}")
+    execute_process(COMMAND "${CXX}" -std=c++20 -Wall -Wextra -Werror "-${opt}"
+      ${guest_flags} "-I${ROOT}/include" "${cpp}" -o "${binary}"
+      RESULT_VARIABLE rc ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0")
+      message(FATAL_ERROR "context ${context_id} ${opt}: C++ failed: ${err}")
+    endif()
+    execute_process(COMMAND "${binary}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "${want_rc}")
+      message(FATAL_ERROR "context ${context_id}: wrong status ${rc} [${out}] [${err}]")
+    endif()
+    if(want_rc STREQUAL "0")
+      if(NOT "${out}" STREQUAL "${want_text}\n" OR NOT "${err}" STREQUAL "")
+        message(FATAL_ERROR "context ${context_id}: wrong guest output")
+      endif()
+    elseif(NOT "${out}" STREQUAL "" OR NOT "${err}" STREQUAL "${want_text}\n")
+      message(FATAL_ERROR "context ${context_id}: wrong fault order or output publication")
+    endif()
+  endforeach()
+endforeach()
+set(context_bad
+  "return Scale::(offset=7,offset=5).apply(7)"
+  "return Scale::(offset=7,5).apply(7)"
+  "return Scale::(5,true).apply(7)"
+  "return Scale::(5,7).apply(true)"
+  "const x=Scale::(5,7)|return x"
+  "return Scale::(5,7).apply(7)|const x=Scale::(5,7)"
+  "return 1+Scale::(5,7).apply(7)"
+  "const x=Scale::(5,7)|const x=Scale::(6,0)|return x.apply(7)")
+foreach(body IN LISTS context_bad)
+  math(EXPR context_id "${context_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/context-bad-${context_id}.atto")
+  set(cpp "${OUT_DIR}/context-bad-${context_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "${context_header}${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc)
+  if(NOT "${rc}" STREQUAL "2" OR EXISTS "${cpp}")
+    message(FATAL_ERROR "context negative ${context_id}: accepted or emitted artifact")
+  endif()
+endforeach()

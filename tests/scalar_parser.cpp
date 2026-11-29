@@ -5,6 +5,12 @@
 using namespace atto::forge;
 using namespace atto::forge::scalar;
 int main() {
+  assert(parse_source("fnc <int> main(){return 42;}").ok());
+  assert(parse_source("pub fnc <int> main(){return 42;}").ok());
+  for (const auto* bad : {"fnc <> main(){return 42;}", "fnc <int main(){return 42;}",
+      "fnc <Missing> main(){return 42;}", "fnc <void> main(){return 42;}",
+      "fnc <int> main():int{return 42;}", "fnc <int> main()->int{return 42;}",
+      "fnc <int> main(){}"}) assert(!parse_source(bad).ok());
   for (const auto* source : {"fnc main():int{return 1 pipe 2;}",
                              "fnc main():int{return 2 rpipe 1;}",
                              "fnc main():int{return a pipe b rpipe c;}"}) {
@@ -148,6 +154,44 @@ int main() {
     "fnc main():int {const Tuple t={a:42};return 0;}",
     "fnc main():int {const Record r=(42);return 0;}",
     "fnc main():int {const r={};return 0;}"
+  }) assert(!parse_source(source).ok());
+  // Closed constexpr capture enters only the checked scalar DAG.
+  for(const auto* source : {
+    "fnc main():int {const a=40;const b=2;const r={:a,:b};return r.a+r.b;}",
+    "fnc main():int {const int a=40;const int b=2;const r=(:,a,b);return r.a+r.b;}",
+    "fnc main():int {const a=42;const r=(:a);return r.a;}",
+    "fnc main():int {const a=42;const r=.{:a};return r.a;}",
+    "fnc main():int {const a=42;const r={x:a};return r.x;}",
+    "fnc main():int {const a=42;const Record r={:a};return r.a;}",
+    "fnc main():int {const r={:};return 42;}",
+    "fnc main():int {const Record r={:};return 42;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,:a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const r={:,a,b:2};return r.a+r.b;}",
+    "fnc main():int {const a=-7;const r={:,a};return r.a+49;}",
+    "fnc main():int {const r=(:);const s=.{};return 42;}"
+  }) {
+    const auto parsed=parse_source(source);
+    assert(parsed.ok() && validate_ast(parsed));
+  }
+  for(const auto* source : {
+    "fnc main():int {const r={:,};return 0;}",
+    "fnc main():int {const r={:,42};return 0;}",
+    "fnc main():int {const r={:,missing};return 0;}",
+    "fnc main():int {const a=42;const r={:,a,:a};return 0;}",
+    "fnc main():int {const a=42;const b=1;const r={:a,b};return 0;}",
+    "fnc main():int {const a=42;const r=.{:,a};return 0;}",
+    "fnc main():int {const Tuple t={:};return 0;}",
+    "fnc main():int {const r={:,x=>42};return 0;}",
+    "fnc main():int {const r=(:,missing);return 0;}",
+    "fnc main():int {const a=42;const r={:a,a:1};return 0;}",
+    "fnc main():int {const a=42;const r={x: :a};return 0;}",
+    "fnc main():int {const r=(:,);return 0;}",
+    "fnc main():int {const r=. {};return 0;}",
+    "fnc main():int {const r=.{x:=42};return 0;}",
+    "fnc main():int {const a=42;const r=(:,a);return r;}",
+    "fnc main():int {val a=42;const r={:a};return r.a;}"
   }) assert(!parse_source(source).ok());
   for (const auto* call : {"stdio.out.write(\"A\")", "process.stdout.write(\"A\")",
                            "stdio /* inert */ .out.write(\"A\")", "process.stdout /* nested /* ok */ */ .write(\"A\")"}) {
