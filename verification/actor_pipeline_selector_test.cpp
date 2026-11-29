@@ -15,14 +15,18 @@ template<class F> void rejects(F f, const char* why) {
   try { f(); } catch (const std::invalid_argument&) { return; }
   throw std::runtime_error(why);
 }
+template<class F> void rejects_source(F f, const char* why) {
+  try { f(); } catch(const std::runtime_error&) { return; }
+  throw std::runtime_error(why);
+}
 int main() {
   // No guest routing lowers here: checked selector availability must not
   // accidentally widen the Forge arithmetic-only source compiler.
-  rejects([] { (void)oresforge::parse_source(
+  rejects_source([] { (void)oresforge::parse_source(
       "define readable pipe actor Producer {}"); }, "actor source accepted");
-  rejects([] { (void)oresforge::parse_source(
+  rejects_source([] { (void)oresforge::parse_source(
       "fnc main():int{return self.forward(1);}"); }, "forward source accepted");
-  rejects([] { (void)oresforge::parse_source(
+  rejects_source([] { (void)oresforge::parse_source(
       "fnc main():int{return self.reply(1);}"); }, "reply source accepted");
   const std::vector<PipelineStage> stages={
     {"source","Producer",PipelineRole::readable,"","Event"},
