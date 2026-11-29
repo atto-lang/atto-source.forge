@@ -88,6 +88,13 @@ int main() {
     must_fail([&]{ actor.allocate(5000); });
   });
   must_fail([&]{ a.run_turn([](auto&){throw std::runtime_error("actor failure");}); });
+  // Ordinary unwinding must preserve the sibling's private heap.
+  b.run_turn([&](ActorStackDomain& actor) {
+    int local=0;
+    assert(actor.contains_stack_address(reinterpret_cast<void*>(physical_stack_pointer())));
+    actor.read(b_handle, 0, &local, sizeof(local));
+    assert(local==13);
+  });
   // An exception unwinds on the actor's own stack; later turns still work.
   a.run_turn([&](ActorStackDomain& actor){
     assert(actor.contains_stack_address(reinterpret_cast<void*>(physical_stack_pointer())));

@@ -187,6 +187,21 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(oresforge_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_unit COMMAND oresforge_tests)
+  # Host-only reduction quantum; untrusted guest backedges remain fail-closed.
+  add_executable(oresforge_amortized_cooperation
+    verification/amortized_cooperation_gate_test.cpp)
+  target_include_directories(oresforge_amortized_cooperation PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_amortized_cooperation PRIVATE cxx_std_20)
+  add_test(NAME oresforge_amortized_cooperation_128
+    COMMAND oresforge_amortized_cooperation)
+  set_tests_properties(oresforge_amortized_cooperation_128 PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_uninstrumented_guest_rejection
+    verification/uninstrumented_untrusted_source_reject_test.cpp)
+  target_link_libraries(oresforge_uninstrumented_guest_rejection PRIVATE oresforge_core)
+  add_test(NAME oresforge_uninstrumented_guest_rejection
+    COMMAND oresforge_uninstrumented_guest_rejection)
+  set_tests_properties(oresforge_uninstrumented_guest_rejection PROPERTIES TIMEOUT 15)
   # Execute the real stage-0 parser/IR rejection and positive-control checks.
   add_executable(oresforge_match_tilde_failclosed
     verification/atto_match_tilde_failclosed.cpp)
@@ -1173,4 +1188,334 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME forge_reversible_scalar_turn_host_only COMMAND oresforge_reversible_scalar_turn_v1)
   set_tests_properties(forge_reversible_scalar_turn_host_only PROPERTIES TIMEOUT 20 LABELS "host-only")
+endif()
+
+
+# Host-owned logical metering seam (not a source-guest sandbox or compiler
+# instrumentation). Always include it in the ordinary portable CTest matrix.
+if(BUILD_TESTING)
+  add_executable(oresforge_cooperation_budget_host
+    verification/cooperation_budget_test.cpp)
+  target_include_directories(oresforge_cooperation_budget_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_cooperation_budget_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_cooperation_budget_host PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_cooperation_budget_host_v1
+    COMMAND oresforge_cooperation_budget_host)
+  set_tests_properties(forge_cooperation_budget_host_v1 PROPERTIES
+    TIMEOUT 10 LABELS "host-only;cooperation-budget")
+endif()
+
+# Pure host wire-codec parity for event-sourced commands. Not guest execution.
+if(BUILD_TESTING)
+  add_executable(oresforge_durable_command_wire_v1
+    verification/durable_command_wire_v1_test.cpp)
+  target_include_directories(oresforge_durable_command_wire_v1 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_durable_command_wire_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_durable_command_wire_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_durable_command_wire_host_v1
+    COMMAND oresforge_durable_command_wire_v1)
+  set_tests_properties(oresforge_durable_command_wire_host_v1 PROPERTIES TIMEOUT 20)
+endif()
+
+
+# Trusted SQLite event-sourced command inbox host substrate (not guest execution).
+if(BUILD_TESTING)
+  find_package(SQLite3 QUIET)
+  if(SQLite3_FOUND)
+    add_executable(oresforge_durable_command_inbox_v1
+      verification/durable_command_inbox_v1_test.cpp)
+    target_include_directories(oresforge_durable_command_inbox_v1 PRIVATE
+      "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(oresforge_durable_command_inbox_v1 PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(oresforge_durable_command_inbox_v1 PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    endif()
+    target_link_libraries(oresforge_durable_command_inbox_v1 PRIVATE SQLite::SQLite3)
+    add_test(NAME oresforge_durable_command_inbox_v1_host
+      COMMAND oresforge_durable_command_inbox_v1)
+    set_tests_properties(oresforge_durable_command_inbox_v1_host
+      PROPERTIES TIMEOUT 45)
+  else()
+    message(STATUS "SQLite3 missing: Forge durable host test NOT EXECUTED")
+  endif()
+endif()
+
+# UDP source-model success is not a native socket lowering capability.
+# Compiler check-only must reject raw UDP and preserve generated outputs.
+add_test(NAME scalar_udp_raw_socket_failclosed
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/udp-failclosed"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/udp_failclosed.cmake")
+
+if(BUILD_TESTING)
+  # Host-only batching reference: does not prove source-level guest preemption.
+  add_executable(oresforge_batched_checkpoint_host verification/batched_checkpoint_v1_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_host PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_host COMMAND oresforge_batched_checkpoint_host)
+  add_executable(oresforge_batched_checkpoint_model verification/batched_checkpoint_v1_model_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_model PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_model PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_model COMMAND oresforge_batched_checkpoint_model)
+  set_tests_properties(oresforge_batched_checkpoint_model PROPERTIES TIMEOUT 15)
+  set_tests_properties(oresforge_batched_checkpoint_host PROPERTIES TIMEOUT 15)
+
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_actor_access_v1_host_test
+    tests/actor_isolation_access_v1_test.cpp)
+  target_include_directories(oresforge_actor_access_v1_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_access_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_access_v1_host_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME actor_access_v1_host_gate
+    COMMAND oresforge_actor_access_v1_host_test)
+endif()
+
+if(BUILD_TESTING)
+
+# Trusted-host TenantVM dispatch admission gate; untrusted guest execution
+# remains UNSUPPORTED until independently proven sandbox confinement.
+add_executable(tenant_dispatch_gate_v1_test tests/tenant_dispatch_gate_v1.cpp)
+target_link_libraries(tenant_dispatch_gate_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(tenant_dispatch_gate_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(tenant_dispatch_gate_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_dispatch_gate_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(tenant_dispatch_gate_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME tenant_dispatch_gate_v1_test COMMAND tenant_dispatch_gate_v1_test)
+
+
+# Stage-0 real WebAssembly memory isolation experiment.
+# Compile restricted scalar .atto source using the actual checked parser into
+# zero-import, fixed-memory WebAssembly. This does NOT enable hostile actor
+# execution in the normal Forge dispatcher or certify a native sandbox.
+option(ATTO_FORGE_WASM_CAGE_PROBE "Build and test real-engine stage-0 Wasm cage" OFF)
+if(ATTO_FORGE_WASM_CAGE_PROBE)
+  find_program(ATTO_FORGE_NODE_EXECUTABLE node REQUIRED)
+  add_executable(scalar_wasm_fixture_v1 tests/scalar_wasm_fixture_v1.cpp)
+  target_link_libraries(scalar_wasm_fixture_v1 PRIVATE atto_forge_checked_i64)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(scalar_wasm_fixture_v1 PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(scalar_wasm_fixture_v1 PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+      target_link_options(scalar_wasm_fixture_v1 PRIVATE -fsanitize=address,undefined)
+    endif()
+  elseif(MSVC)
+    target_compile_options(scalar_wasm_fixture_v1 PRIVATE /UNDEBUG)
+  endif()
+  add_test(NAME scalar_wasm_fixture_v1
+    COMMAND $<TARGET_FILE:scalar_wasm_fixture_v1> "${CMAKE_CURRENT_BINARY_DIR}/tenant-wasm-v1")
+  set_tests_properties(scalar_wasm_fixture_v1 PROPERTIES FIXTURES_SETUP tenant_wasm_v1)
+  add_test(NAME tenant_wasm_v1_engine
+    COMMAND "${CMAKE_COMMAND}" -E env
+      "ATTO_GUEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/tenant-wasm-v1"
+      "${ATTO_FORGE_NODE_EXECUTABLE}" --test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/tenant_wasm_v1.test.mjs")
+  set_tests_properties(tenant_wasm_v1_engine PROPERTIES FIXTURES_REQUIRED tenant_wasm_v1)
+endif()
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_demand_mailbox_port_tests
+    verification/demand_mailbox_port_test.cpp)
+  target_include_directories(oresforge_demand_mailbox_port_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(oresforge_demand_mailbox_port_tests PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_demand_mailbox_port_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_demand_mailbox_port_tests PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_demand_mailbox_port_host
+    COMMAND oresforge_demand_mailbox_port_tests)
+  set_tests_properties(forge_demand_mailbox_port_host PROPERTIES TIMEOUT 20)
+endif()
+
+# Regressions for the merged source-owned scalar export admission path.
+if(BUILD_TESTING)
+  add_executable(oresforge_scalar_export_entrypoint tests/scalar_export_entrypoint.cpp)
+  target_link_libraries(oresforge_scalar_export_entrypoint PRIVATE oresforge_core)
+  add_test(NAME oresforge_scalar_export_entrypoint COMMAND oresforge_scalar_export_entrypoint)
+endif()
+
+if(BUILD_TESTING)
+
+# ByteBuffer v1 native endian/bounds primitive (host-only, not Atto guest).
+add_executable(byte_buffer_v1_test tests/byte_buffer_v1.cpp)
+target_link_libraries(byte_buffer_v1_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(byte_buffer_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(byte_buffer_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(byte_buffer_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(byte_buffer_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME byte_buffer_v1_test COMMAND byte_buffer_v1_test)
+
+# Compare complete canonical source bytes before any native build.
+# Expected SHA-256 values are from atto-common-source PR #30.
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/include/atto/tenant_bytes_v1.hpp" ATTO_SHARED_ALLOC_HEADER_SHA)
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tenant_bytes_v1.cpp" ATTO_SHARED_ALLOC_TEST_SHA)
+if(NOT ATTO_SHARED_ALLOC_HEADER_SHA STREQUAL "4dfa5e8cf73b54c4877c9e423db57355f15b4fb1595d2ded293c97862b334769" OR
+   NOT ATTO_SHARED_ALLOC_TEST_SHA STREQUAL "768e9baba9ac6ded2c81e1256fa6e60cf50333a1ec8bcdac7d6dd4732d2e802d")
+  message(FATAL_ERROR "SHARED_ATTO_ALLOC_SOURCE_DRIFT: sync exact reviewed common-source bytes")
+endif()
+
+# Shared C++20 host reference snapshot, pinned to atto-common-source #30; production libraries remain backend-owned.
+# No Atto guest/runtime/TenantVM certification is implied by this CTest.
+add_executable(tenant_bytes_v1_test tests/tenant_bytes_v1.cpp)
+target_link_libraries(tenant_bytes_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(tenant_bytes_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(tenant_bytes_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_bytes_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(tenant_bytes_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME tenant_bytes_v1_test COMMAND tenant_bytes_v1_test)
+
+option(ATTO_FORGE_EXPERIMENTAL_ALLOC_GUEST "Build experimental trusted host allocation guest compiler" OFF)
+if(ATTO_FORGE_EXPERIMENTAL_ALLOC_GUEST)
+# Experimental .atto allocation guest compiler; NOT canonical .atto stdlib linking.
+add_executable(forge_alloc tools/forge_alloc.cpp)
+target_link_libraries(forge_alloc PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(forge_alloc PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(forge_alloc PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(forge_alloc PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME alloc_guest_v1_compiled
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE_ALLOC=$<TARGET_FILE:forge_alloc>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/alloc-v1-guests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/alloc_guest_v1.cmake")
+endif()
+endif()
+
+# Checked frame budget host reference; no physical stack or guest containment certification.
+if(BUILD_TESTING)
+  add_executable(checked_frame_budget_host_test verification/checked_frame_budget_host_test.cpp)
+  target_include_directories(checked_frame_budget_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(checked_frame_budget_host_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(checked_frame_budget_host_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(checked_frame_budget_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(checked_frame_budget_host_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME checked_frame_budget_host_v1 COMMAND checked_frame_budget_host_test)
+  set_tests_properties(checked_frame_budget_host_v1 PROPERTIES TIMEOUT 20 LABELS "host-only")
+endif()
+
+if(BUILD_TESTING)
+  # Interpreter-only cooperation metering: no guest actor or native suspension claim.
+  add_executable(oresforge_batched_cooperation verification/batched_cooperation_test.cpp)
+  target_link_libraries(oresforge_batched_cooperation PRIVATE oresforge_core)
+  add_test(NAME oresforge_batched_cooperation_host
+    COMMAND oresforge_batched_cooperation)
+  set_tests_properties(oresforge_batched_cooperation_host PROPERTIES TIMEOUT 15)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(unsafe_lexer_test tests/unsafe_lexer_test.cpp)
+  target_link_libraries(unsafe_lexer_test PRIVATE atto_forge_checked_i64)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(unsafe_lexer_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(unsafe_lexer_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(unsafe_lexer_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME unsafe_lexer_token_boundary COMMAND unsafe_lexer_test)
+endif()
+
+# Host-only CPU region and execution-graph reference, not guest GPU or Future lowering.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  foreach(test_name IN ITEMS dop_owned_f32_v1_test execution_graph_v1_admission_security_test execution_graph_v1_test dop_owned_graph_v1_test)
+    add_executable(${test_name} verification/${test_name}.cpp)
+    target_include_directories(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(${test_name} PRIVATE cxx_std_20)
+    target_link_libraries(${test_name} PRIVATE Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${test_name} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+      if(ATTO_FORGE_SANITIZERS)
+        target_compile_options(${test_name} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(${test_name} PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
+    add_test(NAME ${test_name} COMMAND ${test_name})
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 60 LABELS "host-only")
+  endforeach()
+endif()
+
+# Host-only physical credits; this cannot grant guest actor parallelism.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(oresforge_actor_turn_credits verification/actor_turn_credits.cpp)
+  target_include_directories(oresforge_actor_turn_credits PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_turn_credits PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_actor_turn_credits PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_turn_credits PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_actor_turn_credits PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_actor_turn_credits PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME oresforge_actor_physical_turn_credits COMMAND oresforge_actor_turn_credits)
+  set_tests_properties(oresforge_actor_physical_turn_credits PROPERTIES TIMEOUT 60 LABELS "host-only")
+endif()
+
+# Explicit binary64-pair runtime ABI; no guest complex128 lowering.
+target_sources(oresforge_core PRIVATE runtime/complex128.cpp)
+if(BUILD_TESTING)
+  add_executable(oresforge_complex128_host_test verification/complex128_host_test.cpp runtime/complex128.cpp)
+  target_include_directories(oresforge_complex128_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_complex128_host_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_complex128_host_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_complex128_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_complex128_host_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_complex128_host_abi COMMAND oresforge_complex128_host_test)
+  set_tests_properties(forge_complex128_host_abi PROPERTIES TIMEOUT 15 LABELS "host-only")
 endif()

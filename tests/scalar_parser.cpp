@@ -5,6 +5,12 @@
 using namespace atto::forge;
 using namespace atto::forge::scalar;
 int main() {
+  assert(parse_source("fnc <int> main(){return 42;}").ok());
+  assert(parse_source("pub fnc <int> main(){return 42;}").ok());
+  for (const auto* bad : {"fnc <> main(){return 42;}", "fnc <int main(){return 42;}",
+      "fnc <Missing> main(){return 42;}", "fnc <void> main(){return 42;}",
+      "fnc <int> main():int{return 42;}", "fnc <int> main()->int{return 42;}",
+      "fnc <int> main(){}"}) assert(!parse_source(bad).ok());
   for (const auto* source : {"fnc main():int{return 1 pipe 2;}",
                              "fnc main():int{return 2 rpipe 1;}",
                              "fnc main():int{return a pipe b rpipe c;}"}) {

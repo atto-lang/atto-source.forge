@@ -12,7 +12,7 @@ enum class Kind {
   plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, end
 };
 struct Token { Kind kind; std::size_t offset; std::size_t length; };
-enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi };
+enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported };
 struct Lexed {
   std::vector<Token> tokens;
   LexError error = LexError::none;
@@ -117,6 +117,11 @@ inline constexpr std::size_t max_strict_tokens = 256;
       // pointer profile. Crucially, ref!/deref!/unref! are NOT rejected
       // here: the typed local_pointer parser admits their verified subset.
       const auto word = src.substr(start, i - start);
+      if (word == "unsafe") {
+        out.error = LexError::unsafe_unsupported;
+        out.error_offset = start;
+        return out;
+      }
       if (word == "suspends" || word == "susp") {
         out.error = LexError::suspension_unsupported;
         out.error_offset = start;
