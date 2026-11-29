@@ -157,12 +157,27 @@ int main() {
     "fnc main():int {const a=42;const r=.{:a};return r.a;}",
     "fnc main():int {const a=42;const r={x:a};return r.x;}",
     "fnc main():int {const a=42;const Record r={:a};return r.a;}",
+    "fnc main():int {const r={:};return 42;}",
+    "fnc main():int {const Record r={:};return 42;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,:a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const r={:,a,b:2};return r.a+r.b;}",
+    "fnc main():int {const a=-7;const r={:,a};return r.a+49;}",
     "fnc main():int {const r=(:);const s=.{};return 42;}"
   }) {
     const auto parsed=parse_source(source);
     assert(parsed.ok() && validate_ast(parsed));
   }
   for(const auto* source : {
+    "fnc main():int {const r={:,};return 0;}",
+    "fnc main():int {const r={:,42};return 0;}",
+    "fnc main():int {const r={:,missing};return 0;}",
+    "fnc main():int {const a=42;const r={:,a,:a};return 0;}",
+    "fnc main():int {const a=42;const b=1;const r={:a,b};return 0;}",
+    "fnc main():int {const a=42;const r=.{:,a};return 0;}",
+    "fnc main():int {const Tuple t={:};return 0;}",
+    "fnc main():int {const r={:,x=>42};return 0;}",
     "fnc main():int {const r=(:,missing);return 0;}",
     "fnc main():int {const a=42;const r={:a,a:1};return 0;}",
     "fnc main():int {const a=42;const r={x: :a};return 0;}",
