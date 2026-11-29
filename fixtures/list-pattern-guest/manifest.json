@@ -1,0 +1,82 @@
+{
+  "rust_commit": "b4d7b73d688969552205f7d5b5d4f6509346633f",
+  "fixtures": [
+    {
+      "name": "list-pattern-anchored-no-match-7",
+      "blob": "02d1ed663d6cfec0691097dbb0f22ec8a70cd39c",
+      "exit": 0,
+      "stdout": "7\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-empty-list-9",
+      "blob": "b73c0566b278717c4ec7ad8e132600a81cb06f38",
+      "exit": 0,
+      "stdout": "9\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-empty-rest-13",
+      "blob": "99b16e83b151545698f1ef1d4096e0906104e2e7",
+      "exit": 0,
+      "stdout": "13\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-full-width-1",
+      "blob": "e6e82512319dea89e03ddbab69af1d9a27ddb37a",
+      "exit": 0,
+      "stdout": "1\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-guard-once-0",
+      "blob": "cdaf912597d63c9cf5e6e8127d0ecb5ac2e42958",
+      "exit": 0,
+      "stdout": "0\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-infix-30",
+      "blob": "99249635fb38a60a85ade0756b8dd655fdb44fb1",
+      "exit": 0,
+      "stdout": "30\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-leftmost-3",
+      "blob": "266496f3fe9c32d347d65fe1cfc296b5176e34fb",
+      "exit": 0,
+      "stdout": "3\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-max-length-32",
+      "blob": "5c7264ae2461a708032a6069182ca0c6d5567213",
+      "exit": 0,
+      "stdout": "32\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-overflow-panic",
+      "blob": "51ffb97b826b1f5a713764223b30ebad903a4cd4",
+      "exit": 70,
+      "stdout": "",
+      "stderr": "E_OVERFLOW\n"
+    },
+    {
+      "name": "list-pattern-rest-60",
+      "blob": "02ce3ceec1e705332f5545106139cad735045d0c",
+      "exit": 0,
+      "stdout": "60\n",
+      "stderr": ""
+    },
+    {
+      "name": "list-pattern-standalone-rest-11",
+      "blob": "5a9bcaaa503828d309f0f5e6de7072ec1ec4ed8b",
+      "exit": 0,
+      "stdout": "11\n",
+      "stderr": ""
+    }
+  ]
+}

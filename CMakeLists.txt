@@ -1775,3 +1775,17 @@ elseif(MSVC)
 endif()
 add_test(NAME typed_pattern_fragment_test COMMAND typed_pattern_fragment_test)
 set_tests_properties(typed_pattern_fragment_test PROPERTIES TIMEOUT 60 LABELS "host-only;pattern")
+
+
+# Isolated list-pattern source-to-C++ candidate; not production CLI admission.
+add_executable(list_pattern_candidate_driver tests/list_pattern_candidate_driver.cpp)
+target_link_libraries(list_pattern_candidate_driver PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(list_pattern_candidate_driver PRIVATE -Wall -Wextra -Werror -pedantic)
+endif()
+if(Python3_EXECUTABLE)
+  add_test(NAME list_pattern_candidate_shared_guests COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
+    --driver "$<TARGET_FILE:list_pattern_candidate_driver>" --cxx "${CMAKE_CXX_COMPILER}")
+  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 120 LABELS "candidate;native;pattern")
+endif()
