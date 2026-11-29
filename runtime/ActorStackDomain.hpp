@@ -227,13 +227,32 @@ class ActorStackDomain final {
 
   ActorHeapHandle allocate(std::size_t bytes) {
     require_turn();
-    if (bytes == 0 || used_ > heap_size_ || bytes > heap_size_ - used_ ||
-        slots_used_ >= kMaxSlots)
+    if (!bytes || bytes>heap_size_)
       throw std::length_error("actor heap exhausted");
-    const auto slot = static_cast<std::uint32_t>(slots_used_++);
-    slots_[slot] = Slot{used_, bytes, 1, true};
-    used_ += bytes;
-    return ActorHeapHandle(this, incarnation_, slot, 1);
+    // Recycle metadata only with a strictly newer generation. A saturated
+    // slot is retired permanently; no tombstone allocation or wrap.
+    std::size_t index=0;
+    while(index<slots_used_ && (slots_[index].live ||
+          slots_[index].version==std::numeric_limits<std::uint64_t>::max())) ++index;
+    if(index==kMaxSlots) throw std::length_error("actor heap slot exhaustion");
+    // Fixed sorted live-index table: first fit in O(kMaxSlots), no host
+    // allocation, no movement of live allocations, no dangling raw pointers.
+    std::size_t offset=0, position=0;
+    for(;position<live_count_;++position) {
+      const auto& next=slots_[live_order_[position]];
+      if(bytes<=next.offset-offset) break;
+      offset=next.offset+next.size;
+    }
+    if(bytes>heap_size_-offset) throw std::length_error("actor heap exhausted");
+    // Everything above is read-only admission. Publish only after success.
+    const auto slot=static_cast<std::uint32_t>(index);
+    const auto version=slots_[index].version+1;
+    for(std::size_t i=live_count_;i>position;--i) live_order_[i]=live_order_[i-1];
+    live_order_[position]=slot;
+    ++live_count_;
+    if(index==slots_used_) ++slots_used_;
+    slots_[index]=Slot{offset,bytes,version,true};
+    return ActorHeapHandle(this,incarnation_,slot,version);
   }
   void write(ActorHeapHandle h, std::size_t offset, const void* src, std::size_t bytes) {
     Slot& s = checked_slot(h);
@@ -251,6 +270,11 @@ class ActorStackDomain final {
     Slot& s = checked_slot(h);
     secure_wipe(heap_.get() + s.offset, s.size);
     s.live = false;
+    std::size_t pos=0;
+    while(pos<live_count_ && live_order_[pos]!=h.slot_) ++pos;
+    if(pos==live_count_) std::terminate(); // internal invariant, never guest input
+    for(;pos+1<live_count_;++pos) live_order_[pos]=live_order_[pos+1];
+    --live_count_;
   }
   // Stop only after a completed turn; no outstanding native callback may use
   // this domain. Nothing is allowed to run after STOP.
@@ -282,8 +306,9 @@ class ActorStackDomain final {
   void* region_ = nullptr;
   std::byte* stack_base_ = nullptr;
   std::unique_ptr<std::byte[]> heap_;
-  std::size_t heap_size_ = 0, used_ = 0, slots_used_ = 0;
+  std::size_t heap_size_ = 0, slots_used_ = 0, live_count_ = 0;
   std::array<Slot, kMaxSlots> slots_{};
+  std::array<std::uint32_t,kMaxSlots> live_order_{};
   ucontext_t actor_ctx_{}, caller_ctx_{};
   std::function<void(ActorStackDomain&)> callback_;
   TaskState state_ = TaskState::Idle;
@@ -310,7 +335,7 @@ class ActorStackDomain final {
   void scrub_and_unmap() noexcept {
     if (heap_) secure_wipe(heap_.get(), heap_size_);
     heap_.reset();
-    heap_size_ = used_ = slots_used_ = 0;
+    heap_size_ = slots_used_ = live_count_ = 0;
     if (region_) {
       secure_wipe(stack_base_, stack_size_);
       ::munmap(region_, map_size_);

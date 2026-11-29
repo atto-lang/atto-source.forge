@@ -653,6 +653,8 @@ class Parser {
     aggregate_types_.clear();
     aggregate_locals_.clear();
     while (tok_.text=="const") aggregate_binding(fn);
+    if(tok_.text=="int" || tok_.text=="let" || tok_.text=="mut")
+      error("E_LOCALS_UNSUPPORTED: local binding ownership lowering is not implemented in scalar IR");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required");
     if (take("if")) {

@@ -1,6 +1,7 @@
 #include "runtime/ActorCooperativeScheduler.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/frontend.hpp"
+#include "runtime/ActorScalarPlan.hpp"
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -123,6 +124,51 @@ int main() {
   assert(cancelled && cleanup==1);
   assert(task.task_state()==ActorStackDomain::TaskState::Finished);
   task.stop();
+
+  // An old cancelled continuation cannot affect a replacement stack domain
+  // of the same logical actor ID. Host-only; no guest continuation ABI claim.
+  {
+    const auto before = process_budget.reserved();
+    ActorStackDomain old_domain(902,128*1024,2048);
+    ActorHeapHandle old_handle;
+    int old_phases=0, old_drops=0, new_phases=0, new_drops=0;
+    assert(old_domain.start_task([&](ActorStackDomain& d) {
+      struct Guard {int& n; ~Guard(){++n;}} guard{old_drops};
+      old_handle=d.allocate(1);
+      ++old_phases;
+      d.yield();
+      ++old_phases;
+    })==ActorStackDomain::TaskState::Suspended);
+    old_domain.request_cancel();
+    bool old_cancelled=false;
+    try { (void)old_domain.resume_task(); }
+    catch(const ActorStackDomain::Cancelled&) {old_cancelled=true;}
+    assert(old_cancelled && old_phases==1 && old_drops==1);
+    old_domain.stop();
+    assert(process_budget.reserved()==before);
+    ActorStackDomain replacement(902,128*1024,2048);
+    assert(replacement.start_task([&](ActorStackDomain& d) {
+      struct Guard {int& n; ~Guard(){++n;}} guard{new_drops};
+      const auto current=d.allocate(1);
+      const std::uint8_t value=42;
+      d.write(current,0,&value,1);
+      std::uint8_t observed=0;
+      rejected([&]{d.read(old_handle,0,&observed,1);});
+      ++new_phases;
+      d.yield();
+      d.read(current,0,&observed,1);
+      assert(observed==42);
+      ++new_phases;
+    })==ActorStackDomain::TaskState::Suspended);
+    rejected([&]{old_domain.resume_task();});
+    rejected([&]{old_domain.request_cancel();});
+    assert(old_phases==1 && old_drops==1 && new_phases==1 && new_drops==0);
+    assert(replacement.task_state()==ActorStackDomain::TaskState::Suspended);
+    assert(replacement.resume_task()==ActorStackDomain::TaskState::Finished);
+    assert(new_phases==2 && new_drops==1);
+    replacement.stop();
+    assert(process_budget.reserved()==before);
+  }
 
   // Direct turn callbacks cannot misuse the suspension-only entrypoint.
   ActorStackDomain one_shot(901,128*1024,1024);
@@ -426,6 +472,79 @@ int main() {
     assert(metered.run_one() && charged==508 && drops==0);
     metered.stop_actor(603);
     assert(metered.run_one() && charged==508 && drops==1 && metered.live_actors()==0);
+  }
+  // Repeat source-derived execution in a heap exactly sized for workspace.
+  {
+    auto source=oresforge::parse_source("fnc main():int{return 40+2;}");
+    oresforge::runtime::ActorScalarPlan plan(source);
+    source.instructions.clear(); // the admitted plan owns its verified snapshot
+    ActorCooperativeScheduler scheduler(1);
+    std::uint64_t calls=0;
+    auto ref=scheduler.spawn(700,128*1024,plan.workspace_bytes(),[&](auto& d,auto,auto&){
+      assert(plan.execute(d)==42);
+      ++calls;
+      auto whole=d.allocate(plan.workspace_bytes());
+      std::uint64_t zero=99;
+      d.read(whole,0,&zero,sizeof(zero)); assert(zero==0);
+      d.release(whole);
+    },2,8,100000);
+    for(unsigned i=0;i<10000;++i) {
+      scheduler.send(ref,one);
+      assert(scheduler.run_one());
+    }
+    assert(calls==10000); scheduler.stop_all();
+  }
+  // An admitted plan cannot observe mutable source IR or argument buffers
+  // after a parked dispatch; STOP unwinds its workspace before retirement.
+  {
+    oresforge::Program source;
+    source.parameter_count=1;
+    source.instructions.push_back({oresforge::Op::Parameter,0,-1,-1});
+    for(unsigned i=1;i<640;++i)
+      source.instructions.push_back({oresforge::Op::Constant,42,-1,-1});
+    source.instructions.push_back({oresforge::Op::Return,0,0,-1});
+    oresforge::runtime::ActorScalarPlan plan(source);
+    std::array<std::int64_t,1> args{42};
+    ActorCooperativeScheduler scheduler(1);
+    std::int64_t result=0;
+    auto ref=scheduler.spawn(701,128*1024,plan.workspace_bytes(),[&](auto& d,auto,auto&){
+      result=plan.execute(d,args);
+    },2,8,1282);
+    scheduler.send(ref,one);
+    assert(scheduler.run_one() && result==0);
+    source.instructions.clear(); args[0]=99;
+    assert(scheduler.run_one() && result==42);
+    scheduler.send(ref,one); assert(scheduler.run_one());
+    scheduler.stop_actor(701); assert(scheduler.run_one());
+    assert(scheduler.live_actors()==0 && result==42);
+  }
+  // Traps and capacity rejection release the workspace transactionally.
+  {
+    oresforge::Program bad;
+    bad.instructions={{oresforge::Op::Constant,1,-1,-1},
+      {oresforge::Op::Constant,0,-1,-1},{oresforge::Op::Div,0,0,1},
+      {oresforge::Op::Return,0,2,-1}};
+    oresforge::runtime::ActorScalarPlan trap(bad);
+    auto ok=oresforge::parse_source("fnc main():int{return 42;}");
+    oresforge::runtime::ActorScalarPlan good(ok);
+    ActorCooperativeScheduler scheduler(1);
+    bool completed=false;
+    auto ref=scheduler.spawn(702,128*1024,trap.workspace_bytes(),[&](auto& d,auto,auto&){
+      rejected([&]{(void)trap.execute(d);});
+      assert(good.execute(d)==42);
+      auto whole=d.allocate(trap.workspace_bytes());
+      d.release(whole); completed=true;
+    },2,8,100);
+    scheduler.send(ref,one); assert(scheduler.run_one() && completed);
+    scheduler.stop_all();
+    ActorCooperativeScheduler small(1);
+    auto tiny=small.spawn(703,128*1024,1,[&](auto& d,auto,auto&){
+      rejected([&]{(void)good.execute(d);});
+      // No fuel consumed by failed workspace admission.
+      (void)d.charge_work(); completed=true;
+    },2,8,1);
+    completed=false; small.send(tiny,one);
+    assert(small.run_one() && completed); small.stop_all();
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);
