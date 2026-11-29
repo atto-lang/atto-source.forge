@@ -12,10 +12,10 @@ cases=sorted(root.glob("*.atto"))
 require(len(cases)==12,("fixture count",len(cases)))
 for f in cases:
     positive=f.name in ("comment-control.atto","scalar-control.atto")
-    for mode in ("run","ir","emit-asm"):
+    for mode in ("run","ir","emit-asm","emit-actor-leaf-asm","emit-actor-blocks-asm"):
         p=run(mode,f)
         if positive:
             require(p.returncode==0 and not p.stderr and p.stdout.strip() and (mode!="run" or p.stdout.strip()=="42"),(f.name,mode,p))
         else:
             require(p.returncode==1 and not p.stdout and "Option/Result/trap requires verified tagged-sum lowering" in p.stderr,(f.name,mode,p))
-print("PASS 30 scalar-lane denials and 6 arithmetic controls; tagged callable lane tested separately")
+print("PASS 50 scalar-lane denials and 10 arithmetic controls; tagged callable lane tested separately")

@@ -2,6 +2,7 @@
 """Actual linked AMD64 multi-block guest and differential admission oracle."""
 from pathlib import Path
 import re
+from actor_native_artifact import verify_native_scalar_artifact, check_mutations
 import subprocess
 import sys
 import tempfile
@@ -31,6 +32,9 @@ with tempfile.TemporaryDirectory() as td:
     require(result.returncode==0 and not result.stderr,"compile",result.stderr)
     weights=list(map(int,re.findall(r"movl \$(\d+), %esi\n  call oresforge_actor_admit_work@PLT",result.stdout)))
     require(weights==[128]*(count//128)+([count%128] if count%128 else []),"partition",weights,count)
+    verify_native_scalar_artifact(ir.stdout,result.stdout,True)
+    mutations=check_mutations(ir.stdout,result.stdout,True)
+    print(f"ARTIFACT_MUTATIONS_DENIED={mutations} IR_COUNT={count}")
     asm=work/"guest.s";asm.write_text(result.stdout)
     linked=run([cxx,"-std=c++20","-O2","-Wall","-Wextra","-Werror","-UNDEBUG",
                 "-DWORK_COUNT="+str(count),"-I"+str(root),

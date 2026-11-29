@@ -2,6 +2,7 @@
 """Compile, assemble, link and execute a restricted actor leaf, not define actor."""
 from pathlib import Path
 import subprocess
+from actor_native_artifact import verify_native_scalar_artifact, check_mutations
 import sys
 import tempfile
 
@@ -21,6 +22,10 @@ with tempfile.TemporaryDirectory() as td:
     result=run([compiler,"emit-actor-leaf-asm","x86_64",str(source)])
     require(result.returncode==0 and not result.stderr,"compile",result.stderr)
     require(result.stdout.count("call oresforge_actor_admit_work@PLT")==1,"missing unique admission call")
+    ir=run([compiler,"ir-runtime",str(source)])
+    require(ir.returncode==0 and not ir.stderr,"ir",ir.stderr)
+    verify_native_scalar_artifact(ir.stdout,result.stdout,False)
+    print(f"ARTIFACT_MUTATIONS_DENIED={check_mutations(ir.stdout,result.stdout,False)}")
     asm=work/"guest.s"; asm.write_text(result.stdout)
     linked=run([cxx,"-std=c++20","-O2","-Wall","-Wextra","-Werror","-UNDEBUG",
                 "-I"+str(root),str(root/"verification/actor_native_leaf_host.cpp"),str(asm),
