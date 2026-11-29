@@ -1115,10 +1115,10 @@ void verify(const Module& m) {
     for(const auto& parameter:fn.parameters)
       if(parameter=="and" || parameter=="or" || parameter=="xor")
         throw std::runtime_error("reserved logical word as callable parameter name");
-    if(fn.name=="operator" || reserved_predicate_word(fn.name))
+    if(fn.name=="operator" || fn.name=="unsafe" || reserved_predicate_word(fn.name))
       throw std::runtime_error("reserved callable function name");
     for (const auto& p:fn.parameters)
-      if (p=="operator" || reserved_predicate_word(p))
+      if (p=="operator" || p=="unsafe" || reserved_predicate_word(p))
         throw std::runtime_error("reserved callable parameter name");
     if(fn.name.empty() || !names.emplace(fn.name,fi).second)
       throw std::runtime_error("duplicate or invalid function");

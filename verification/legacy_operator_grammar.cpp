@@ -152,6 +152,14 @@ int main() {
       denied=std::string_view(e.what()).find("reserved callable function name")!=std::string_view::npos;
     }
     if (!denied) throw std::runtime_error("forged operator IR accepted");
+    auto forged_unsafe=oresforge::calls::parse("fnc main(n:int):int{return n;}");
+    forged_unsafe.functions[0].parameters[0]="unsafe";
+    denied=false;
+    try { oresforge::calls::verify(forged_unsafe); }
+    catch (const std::runtime_error& e) {
+      denied=std::string_view(e.what()).find("reserved callable parameter name")!=std::string_view::npos;
+    }
+    if (!denied) throw std::runtime_error("forged unsafe IR accepted");
     std::cout<<"FORGE_LEGACY_OPERATOR_GRAMMAR_PASS\n";
     return 0;
   }catch(const std::exception& e){
