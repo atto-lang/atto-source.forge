@@ -55,7 +55,28 @@ int main() {
     expect_exception<std::length_error>(
         [&] { box.send(renewed, oversized); },
         "renewed authority bypassed size limit");
-    box.send(renewed, std::vector<std::uint8_t>{1, 2, 3});
+    // Rewriting public routing metadata must never restore private authority.
+    auto replay=fresh;
+    replay.id=renewed.id;
+    replay.generation=renewed.generation;
+    expect_exception<std::runtime_error>(
+        [&]{box.send(replay,oversized);},"metadata rewrite restored retired authority");
+    auto foreign=other.ref();
+    foreign.id=renewed.id;
+    foreign.generation=renewed.generation;
+    expect_exception<std::runtime_error>(
+        [&]{box.send(foreign,oversized);},"metadata rewrite restored foreign authority");
+    if (box.authorizes(replay)||box.authorizes(foreign))
+      throw std::runtime_error("authority predicate accepted rewritten metadata");
+    expect_exception<std::runtime_error>(
+        [&]{(void)box.lock_authorized(renewed,replay);},"retired caller acquired memory lease");
+    expect_exception<std::runtime_error>(
+        [&]{(void)box.lock_authorized(foreign,renewed);},"foreign owner acquired memory lease");
+    { auto lease=box.lock_authorized(renewed,renewed);
+      if(!lease.owns_lock()) throw std::runtime_error("valid memory lease denied"); }
+    std::vector<std::uint8_t> original{1,2,3};
+    box.send(renewed,original);
+    original[0]=99;
     auto result = box.receive();
     if (!result || *result != std::vector<std::uint8_t>({1, 2, 3}))
       throw std::runtime_error("valid delivery regressed");

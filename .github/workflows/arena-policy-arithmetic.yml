@@ -1,0 +1,42 @@
+name: Forge arena policy arithmetic (host model only)
+on:
+  pull_request:
+    paths:
+      - 'stdlib/policy/alloc/arena_lifecycle.atto'
+      - 'stdlib/policy/core/arena_limits.atto'
+      - 'tests/arena-quota-lifecycle-source.test.mjs'
+      - 'verification/formal/arena_quota_lifecycle_v1.smt2'
+      - 'verification/formal/arena_alignment_i64.py'
+      - '.github/workflows/arena-policy-arithmetic.yml'
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and arithmetic model
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object stdlib/policy/alloc/arena_lifecycle.atto stdlib/policy/core/arena_limits.atto tests/arena-quota-lifecycle-source.test.mjs verification/formal/arena_quota_lifecycle_v1.smt2 verification/formal/arena_alignment_i64.py
+          node --test tests/arena-quota-lifecycle-source.test.mjs
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -version
+          z3 verification/formal/arena_quota_lifecycle_v1.smt2 > /tmp/quota-actual
+          printf '%s\n' quota-bounds unsat guard-equivalence unsat empty-no-padding unsat positive-exhaustion-denied unsat exact-fit-control sat one-byte-over-control sat generation-no-wrap unsat generation-cap-denied unsat generation-upper-bound-control sat > /tmp/quota-expected
+          diff -u /tmp/quota-expected /tmp/quota-actual
+          python3 verification/formal/arena_alignment_i64.py > /tmp/alignment.smt2
+          z3 /tmp/alignment.smt2 > /tmp/alignment-actual
+          for k in $(seq 0 62); do printf 'alignment-%s\nunsat\n' "$k"; done > /tmp/alignment-expected
+          printf '%s\n' max-alignment-witness sat >> /tmp/alignment-expected
+          diff -u /tmp/alignment-expected /tmp/alignment-actual
+          echo 'PASS: 73 named SMT checks (host arithmetic model only)'

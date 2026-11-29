@@ -4,13 +4,14 @@ import argparse
 import copy
 import hashlib
 import json
+import math
 import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 README = "contracts/structural/v2/README.md"
 CASES = "contracts/structural/v2/cases.json"
-README_SHA = "1a61b6267fd2185879628d7879db05804698a310"
+README_SHA = "547877813dca8dd3ba56b6821519363832b0bb6d"
 CASES_SHA = "57c80adaa4029c6fd3e46a63c490cb193f951568"
 BACKENDS = ["java", "llvm", "net", "wasm", "forge"]
 EXPECTED = (
@@ -44,8 +45,12 @@ def unique_pairs(pairs):
     return result
 
 def decode(raw):
+    def finite_float(value):
+        result=float(value)
+        require(math.isfinite(result), 'nonfinite JSON number')
+        return result
     try:
-        document = json.loads(raw, object_pairs_hook=unique_pairs,
+        document = json.loads(raw, object_pairs_hook=unique_pairs, parse_float=finite_float,
                           parse_constant=lambda v: (_ for _ in ()).throw(
                               Failure("nonfinite JSON: " + v)))
         require(type(document) is dict, "manifest JSON must be an object")
@@ -114,13 +119,13 @@ def self_test(root):
         except Failure:
             continue
         raise Failure("tampering escaped v2 gate: " + str(index))
-    for raw in ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}'):
+    for raw in ('{"id":"x","id":"x"}', 'NaN', '[]', '{"x":Infinity}', '{"x":1e999}'):
         try:
             decode(raw)
         except Failure:
             continue
         raise Failure("malformed v2 JSON accepted: " + raw)
-    return len(mutations) + 4
+    return len(mutations) + 5
 
 def main():
     cli = argparse.ArgumentParser()
