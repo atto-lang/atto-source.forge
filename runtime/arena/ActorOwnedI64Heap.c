@@ -20,6 +20,7 @@ typedef struct {
     unsigned char live;
     unsigned char field_mutable;
     unsigned char fixed_field;
+    unsigned char protected_field;
 } ActorSlot;
 
 typedef struct {
@@ -45,7 +46,17 @@ struct OresActorI64Heap {
     ActorSlot slots[];
 };
 
+/* Match MonotonicDomainV1: zero and UINT64_MAX are never issued.
+ * A failed exhaustion attempt must not wrap the shared issuer. */
 static _Atomic(uint64_t) next_domain = 1;
+static uint64_t try_issue_domain(void) {
+    uint64_t next = atomic_load_explicit(&next_domain, memory_order_relaxed);
+    while (next != 0 && next < UINT64_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&next_domain, &next, next + 1,
+                memory_order_relaxed, memory_order_relaxed)) return next;
+    }
+    return 0;
+}
 /* The scalar ABI is used by generated actors. Copying its numeric turn
  * token to another physical carrier must not grant heap access. */
 static _Thread_local OresActorI64Heap* carrier_heap;
@@ -92,8 +103,8 @@ OresActorI64Heap* ores_actor_i64_heap_open(uint64_t actor_id,
     OresActorI64Heap* heap = (OresActorI64Heap*) calloc(1, bytes);
     if (!heap) rejected();
     atomic_flag_clear(&heap->mutex);
-    const uint64_t id = atomic_fetch_add_explicit(&next_domain, 1, memory_order_relaxed);
-    if (id == 0 || id == UINT64_MAX) rejected();
+    const uint64_t id = try_issue_domain();
+    if (id == 0) rejected();
     heap->domain = id;
     heap->owner = actor_id;
     heap->incarnation = incarnation;
@@ -145,6 +156,7 @@ OresActorSlot ores_actor_i64_heap_new(OresActorI64Heap* heap,
             s->value = value;
             s->field_mutable = 0;
             s->fixed_field = 0;
+            s->protected_field = 0;
             s->live = 1;
             OresActorSlot id = {heap->domain, i, s->generation};
             unlock_heap(heap);
@@ -160,7 +172,7 @@ int64_t ores_actor_i64_heap_read(OresActorI64Heap* heap,
     lock_heap(heap);
     require_turn(heap, turn);
     ActorSlot* target = checked_slot(heap, slot);
-    if (target->writer) rejected();
+    if (target->protected_field || target->writer) rejected();
     const int64_t value = target->value;
     unlock_heap(heap);
     return value;
@@ -186,18 +198,24 @@ void ores_actor_i64_heap_drop(OresActorI64Heap* heap,
     s->value = 0;
     s->live = 0;
     ++s->generation;
-    s->next_free = heap->free_head;
-    heap->free_head = slot.index;
+    /* An exhausted slot is permanently retired, not placed at the free-list
+     * head where it would prevent admission of other reusable slots. */
+    if (s->generation != UINT64_MAX) {
+        s->next_free = heap->free_head;
+        heap->free_head = slot.index;
+    } else {
+        s->next_free = heap->capacity;
+    }
     unlock_heap(heap);
 }
 
 static OresActorLoan borrow_slot(OresActorI64Heap* heap,
                                 OresActorTurn turn, OresActorSlot slot,
-                                unsigned char exclusive) {
+                                unsigned char exclusive, unsigned char fixed_only) {
     lock_heap(heap);
     require_turn(heap, turn);
     ActorSlot* s = checked_slot(heap, slot);
-    if (s->writer || (exclusive && (s->loans || (s->fixed_field && !s->field_mutable)))
+    if ((fixed_only && !s->fixed_field) || (!fixed_only && s->protected_field) || s->writer || (exclusive && (s->loans || (s->fixed_field && !s->field_mutable)))
         || s->loans == UINT32_MAX || heap->active_loans >= MAX_LOANS
         || heap->next_loan_nonce == UINT64_MAX) rejected();
     unsigned found = MAX_LOANS;
@@ -219,11 +237,21 @@ static OresActorLoan borrow_slot(OresActorI64Heap* heap,
 }
 OresActorLoan ores_actor_i64_heap_borrow(OresActorI64Heap* heap,
                                        OresActorTurn turn, OresActorSlot slot) {
-    return borrow_slot(heap, turn, slot, 0);
+    return borrow_slot(heap, turn, slot, 0, 0);
 }
 OresActorLoan ores_actor_i64_heap_borrow_mut(OresActorI64Heap* heap,
                                            OresActorTurn turn, OresActorSlot slot) {
-    return borrow_slot(heap, turn, slot, 1);
+    return borrow_slot(heap, turn, slot, 1, 0);
+}
+/* Fixed fields never change generation: reserve_field requires generation 1
+ * and fixed slots cannot be dropped. The check and grant share one lock. */
+OresActorLoan ores_actor_i64_heap_field_borrow(OresActorI64Heap* heap, OresActorTurn turn, uint64_t index) {
+    OresActorSlot slot = {turn.domain, index, 1};
+    return borrow_slot(heap, turn, slot, 0, 1);
+}
+OresActorLoan ores_actor_i64_heap_field_borrow_mut(OresActorI64Heap* heap, OresActorTurn turn, uint64_t index) {
+    OresActorSlot slot = {turn.domain, index, 1};
+    return borrow_slot(heap, turn, slot, 1, 1);
 }
 static ActorSlot* require_loan(OresActorI64Heap* heap, OresActorLoan loan, int writing) {
     if (loan.domain != heap->domain || !loan.nonce) rejected();
@@ -324,6 +352,21 @@ void ores_actor_i64_heap_field_init_mutable(OresActorI64Heap* heap,
     unlock_heap(heap);
 }
 
+void ores_actor_i64_heap_field_init_protected(OresActorI64Heap* heap,
+                                             uint64_t domain, uint64_t epoch,
+                                             uint64_t index, int64_t initial) {
+    lock_heap(heap);
+    OresActorTurn turn = {domain, epoch};
+    require_turn(heap, turn);
+    ActorSlot* field = reserve_field(heap, index);
+    field->value = initial;
+    field->field_mutable = 1;
+    field->fixed_field = 1;
+    field->protected_field = 1;
+    field->live = 1;
+    unlock_heap(heap);
+}
+
 void ores_actor_i64_heap_field_write(OresActorI64Heap* heap,
                                      uint64_t domain, uint64_t epoch,
                                      uint64_t index, int64_t value) {
@@ -332,7 +375,7 @@ void ores_actor_i64_heap_field_write(OresActorI64Heap* heap,
     require_turn(heap, turn);
     if (index >= heap->capacity) rejected();
     ActorSlot* field = &heap->slots[index];
-    if (!field->live || !field->fixed_field || !field->field_mutable || field->loans != 0) rejected();
+    if (!field->live || !field->fixed_field || field->protected_field || !field->field_mutable || field->loans != 0) rejected();
     field->value = value;
     unlock_heap(heap);
 }
@@ -344,7 +387,7 @@ int64_t ores_actor_i64_heap_field_read(OresActorI64Heap* heap,
     OresActorTurn turn = {domain, epoch};
     require_turn(heap, turn);
     if (index >= heap->capacity || !heap->slots[index].live
-        || !heap->slots[index].fixed_field || heap->slots[index].writer) rejected();
+        || !heap->slots[index].fixed_field || heap->slots[index].protected_field || heap->slots[index].writer) rejected();
     const int64_t value = heap->slots[index].value;
     unlock_heap(heap);
     return value;
