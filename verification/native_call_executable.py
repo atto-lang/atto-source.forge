@@ -17,6 +17,28 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Same full-width multiplication operands as Rust direct-call suite #895.
+    # Native named-call ABI only, not lambda syntax or closure parity.
+    ("checked-mul-callable-boundaries", "int",
+     "fnc mul(a:int,b:int):int{return a*b;} fnc main(a:int,b:int):int{return mul(a,b);}",
+     (
+         (0,-9223372036854775808,0,0,0),
+         (-9223372036854775808,0,0,0,0),
+         (-1,-9223372036854775808,0,0,65537),
+         (-9223372036854775808,-1,0,0,65537),
+         (-9223372036854775808,1,-9223372036854775808,0,0),
+         (1,-9223372036854775808,-9223372036854775808,0,0),
+         (9223372036854775807,-1,-9223372036854775807,0,0),
+         (9223372036854775807,2,0,0,65537),
+         (3037000499,3037000499,9223372030926249001,0,0),
+         (3037000500,3037000500,0,0,65537),
+         (-3037000500,3037000500,0,0,65537),
+         (-3037000499,3037000499,-9223372030926249001,0,0),
+         (4294967296,4294967296,0,0,65537),
+         (-4294967296,4294967296,0,0,65537),
+         (7,-6,-42,0,0),
+         (-7,-6,42,0,0),
+     )),
     ("allocation-early-return", "int", "pub fnc main(int used,int cap):int{if used<0 || cap<0 then return 0; fi if used>=cap then return 0; fi return cap-used;}",
      ((-1,9223372036854775807,0,0,0),(0,-1,0,0,0),(0,9223372036854775807,9223372036854775807,0,0),(3,8,5,0,0),(8,8,0,0,0))),
     ("early-return-lazy-fault", "int", "fnc main(int x):int{if x eq 0 then return 42; fi if x eq 1 then return 7; fi return 1/(x-2);}",

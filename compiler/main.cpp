@@ -2,6 +2,7 @@
 #include "compiler/readonly_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/index_declarations_v1.hpp"
 #include "compiler/source_input.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
@@ -31,6 +32,12 @@ int main(int argc,char** argv) {
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
+    if(argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
+      const auto facts=oresforge::index_facts::emit(read_file(argv[2]),argv[3]);
+      std::cout<<facts;
+      std::cout.flush();
+      return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "ir-alloc") {
       const auto model = oresforge::alloc_experiment::parse(read_file(argv[2]));
       std::cout << oresforge::alloc_experiment::dump_ir(model);
