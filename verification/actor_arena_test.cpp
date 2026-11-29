@@ -50,6 +50,13 @@ int main() {
           ++checked;
         }
   ensure(checked == 65536);
+  // Actual object-address interval controls, without constructing an invalid span.
+  const auto arena_address = reinterpret_cast<std::uintptr_t>(&a);
+  const auto output_address = reinterpret_cast<std::uintptr_t>(output.data());
+  ensure(!external_copy_span_disjoint(arena_address, 2, arena_address, sizeof(a)));
+  ensure(!external_copy_span_disjoint(arena_address + sizeof(a) - 1, 2, arena_address, sizeof(a)));
+  ensure(external_copy_span_disjoint(output_address, output.size(), arena_address, sizeof(a)));
+  ensure(external_copy_span_disjoint(0, 0, arena_address, sizeof(a)));
   const auto max = std::numeric_limits<std::uintptr_t>::max();
   ensure(!external_copy_span_disjoint(max - 1, 2, 1, 2));
   ensure(!external_copy_span_disjoint(1, 2, max - 1, 2));
