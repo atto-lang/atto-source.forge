@@ -1395,4 +1395,90 @@ std::string emit_asm(const Module& m,Arch arch) {
   verify(m);
   return Native{m}.build();
 }
+
+std::string emit_actor_conditional_asm(const Module& m,Arch arch) {
+  if(arch!=Arch::X86_64) throw std::runtime_error("actor conditional requires x86_64");
+  verify(m);
+  if(m.functions.size()!=1) throw std::runtime_error("actor conditional requires one scalar function");
+  const auto& fn=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(fn.returns_bool||fn.returns_scalar_result||fn.returns_scalar_option)
+    throw std::runtime_error("actor conditional requires int return");
+  // Fail closed for every node, including dead branches. The verified tree
+  // has a single parent per node and no forward references or shared slots.
+  for(const auto& n:fn.nodes) {
+    switch(n.kind) {
+      case Kind::Constant:case Kind::Parameter:case Kind::Boolean:
+      case Kind::Add:case Kind::Sub:case Kind::Mul:case Kind::Less:
+      case Kind::LessEqual:case Kind::Greater:case Kind::GreaterEqual:
+      case Kind::Equal:case Kind::NotEqual:case Kind::If:case Kind::Ternary:
+      case Kind::BoolIf:case Kind::Not:case Kind::And:case Kind::Or:
+      case Kind::BooleanXor:case Kind::IntegerXor:case Kind::IntegerAnd:break;
+      default:throw std::runtime_error("actor conditional unsupported opcode");
+    }
+  }
+  std::ostringstream out;
+  const auto bytes=((48+fn.nodes.size()*8+15)/16)*16+8;
+  auto slot=[](int i){return std::to_string(48+static_cast<std::size_t>(i)*8)+"(%rsp)";};
+  auto admit=[&] {
+    out<<"  movq 40(%rsp), %rdi\n  movl $1, %esi\n"
+       <<"  call oresforge_actor_admit_work@PLT\n  testl %eax, %eax\n  jnz .Lac_denied\n";
+  };
+  out<<".text\n.globl oresforge_actor_conditional\n.type oresforge_actor_conditional,@function\n"
+     <<"oresforge_actor_conditional:\n  testq %rdi, %rdi\n  jz .Lac_invalid\n"
+     <<"  testq %rsi, %rsi\n  jz .Lac_invalid\n  subq $"<<bytes<<", %rsp\n"
+     <<"  movq %rsi, 0(%rsp)\n  movq %rdx, 8(%rsp)\n  movq %rcx, 16(%rsp)\n"
+     <<"  movq %r8, 24(%rsp)\n  movq %r9, 32(%rsp)\n  movq %rdi, 40(%rsp)\n";
+  auto emit=[&](auto&& self,int index)->void {
+    const auto& n=fn.nodes.at(static_cast<std::size_t>(index));
+    const auto suffix=std::to_string(index);
+    if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter) {
+      admit();
+      if(n.kind==Kind::Parameter) out<<"  movq "<<8+8*n.value<<"(%rsp), %rax\n";
+      else out<<"  movabs $"<<n.value<<", %rax\n";
+    } else if(n.kind==Kind::If||n.kind==Kind::Ternary||n.kind==Kind::BoolIf) {
+      self(self,n.children[0]); admit();
+      out<<"  cmpq $0, "<<slot(n.children[0])<<"\n  je .Lac_else_"<<suffix<<"\n";
+      self(self,n.children[1]);
+      out<<"  movq "<<slot(n.children[1])<<", %rax\n  jmp .Lac_join_"<<suffix<<"\n.Lac_else_"<<suffix<<":\n";
+      self(self,n.children[2]);
+      out<<"  movq "<<slot(n.children[2])<<", %rax\n.Lac_join_"<<suffix<<":\n";
+    } else if(n.kind==Kind::And||n.kind==Kind::Or) {
+      self(self,n.children[0]); admit();
+      out<<"  movq "<<slot(n.children[0])<<", %rax\n  testq %rax, %rax\n  "
+         <<(n.kind==Kind::And?"je":"jne")<<" .Lac_join_"<<suffix<<"\n";
+      self(self,n.children[1]);
+      out<<"  movq "<<slot(n.children[1])<<", %rax\n.Lac_join_"<<suffix<<":\n";
+    } else if(n.kind==Kind::Not) {
+      self(self,n.children[0]); admit();
+      out<<"  movq "<<slot(n.children[0])<<", %rax\n  xorq $1, %rax\n";
+    } else {
+      self(self,n.children[0]);self(self,n.children[1]);admit();
+      out<<"  movq "<<slot(n.children[0])<<", %rax\n";
+      const auto rhs=slot(n.children[1]);
+      switch(n.kind) {
+        case Kind::Add:case Kind::Sub:case Kind::Mul:
+          out<<"  "<<(n.kind==Kind::Add?"addq":n.kind==Kind::Sub?"subq":"imulq")
+             <<" "<<rhs<<", %rax\n  jo .Lac_overflow\n";break;
+        case Kind::IntegerXor:case Kind::BooleanXor:case Kind::IntegerAnd:
+          out<<"  "<<(n.kind==Kind::IntegerAnd?"andq":"xorq")<<" "<<rhs<<", %rax\n";break;
+        default:{
+          const char* cc=n.kind==Kind::Less?"l":n.kind==Kind::LessEqual?"le":
+            n.kind==Kind::Greater?"g":n.kind==Kind::GreaterEqual?"ge":
+            n.kind==Kind::Equal?"e":"ne";
+          out<<"  cmpq "<<rhs<<", %rax\n  set"<<cc<<" %al\n  movzbq %al, %rax\n";break;
+        }
+      }
+    }
+    out<<"  movq %rax, "<<slot(index)<<"\n";
+  };
+  emit(emit,fn.result);
+  admit(); // terminal publication is independently charged
+  out<<"  movq "<<slot(fn.result)<<", %rax\n  movq 0(%rsp), %rdx\n"
+     <<"  movq %rax, (%rdx)\n  xorl %eax, %eax\n  jmp .Lac_done\n"
+     <<".Lac_denied:\n  movl $1, %eax\n  jmp .Lac_done\n"
+     <<".Lac_overflow:\n  movl $2, %eax\n.Lac_done:\n  addq $"<<bytes<<", %rsp\n  ret\n"
+     <<".Lac_invalid:\n  movl $3, %eax\n  ret\n"
+     <<".size oresforge_actor_conditional, .-oresforge_actor_conditional\n.section .note.GNU-stack,\"\",@progbits\n";
+  return out.str();
+}
 }
