@@ -30,6 +30,19 @@ ALL_CASES = [(suite, name, body) for suite, cases in (
     ("value", CASES), ("domain-v1", DOMAIN_CASES), ("task-v2", TASK_V2))
     for name, body in cases.items()]
 require(len(ALL_CASES) == 35, "incomplete combined admission inventory")
+
+# The current compiler has no typed channel-send lowering. These are
+# restricted syntax admission negatives, not typed endpoints or guest proof.
+CHANNEL_CASES = []
+for operation in ("copy!", "copy!!", "take!", "share!", "borrow!", "borrow! mut"):
+    for direction in ("forward", "reverse"):
+        statement = (f"{operation} x >> sink" if direction == "forward"
+                     else f"sink << {operation} x")
+        program = f"fnc send(int x,int sink):int{{{statement};return 42;}} pub fnc main():int{{return 42;}}"
+        CHANNEL_CASES.append(("channel-send", f"{operation}/{direction}", program))
+require(len(CHANNEL_CASES) == 12, "incomplete channel ownership rejection inventory")
+ALL_CASES.extend(CHANNEL_CASES)
+
 with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
     source = Path(work) / "main.ores"
     shared_dir = Path(__file__).resolve().parents[1] / "contracts/v1/semantics/fixtures"
@@ -70,4 +83,4 @@ with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
                         "no implicit CPU fallback" in result.stderr,
                         name, mode, "generic parser failure is not domain rejection", result.stderr)
         print(f"{suite}/{name}: rejected in IR and run modes without output")
-print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb and Task-v2 rejections passed in both modes")
+print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb, Task-v2 and channel syntax rejections passed in both modes")
