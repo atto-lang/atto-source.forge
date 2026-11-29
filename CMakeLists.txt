@@ -10,6 +10,18 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+# Graph-local host verification only; not a guest or compiler-lowering test.
+if(BUILD_TESTING)
+  add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
+  target_include_directories(oresforge_flat_machine_table_v1_test PRIVATE compiler)
+  target_compile_features(oresforge_flat_machine_table_v1_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_flat_machine_table_v1_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_flat_machine_table_v1_host_only COMMAND oresforge_flat_machine_table_v1_test)
+  set_tests_properties(forge_flat_machine_table_v1_host_only PROPERTIES TIMEOUT 15 LABELS "host-only;machine-inspection")
+endif()
 # Isolated native host reference only; no compiler/guest support promotion.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   find_package(Threads REQUIRED)
