@@ -79,7 +79,7 @@ def check_mutations(ir, asm, multiblock):
         ("movl $1, %eax","xorl %eax, %eax"),
         ("call oresforge_actor_admit_work@PLT","call oresforge_actor_admit_work@PLT\n  movq %rax, (%rdx)"),
     ]
-    weight=re.search(r"movl $(\d+), %esi",asm)
+    weight=re.search(r"movl \$(\d+), %esi",asm)
     if not weight:raise ValueError("missing weight")
     mutations.append((weight[0], "movl $0, %esi"))
     for old,new in mutations:
