@@ -220,6 +220,7 @@ POSITIVE = (
      ((-1,9),(0,7),(1,42))),
     ("guard-nested-lazy", "fnc main(x:int):int{guard x eq 1 {guard 9223372036854775807+x eq 0 {return 9;} return 7;} return 42;}",
      ((1,42),(0,9))),
+    ("guard-nested-error-path-order", "fnc main(x:int):int{guard x eq 1 {guard x neq 0, 1/x eq 0 {return 9;} return 7;} return 42;}", ((1,42),(0,9),(-1,9),(2,7))),
     ("guard-runtime", "fnc main(int a):int{guard a>0 {^ 1;} guard a<10, a neq 5 else return 2; end return 42;}",
      ((0,1),(3,42),(5,2),(11,2),(-1,1))),
     ("guard-lazy-checks", "fnc main(a:int):int{guard a eq 0, 9223372036854775807+a eq 0 {return 7;} return 42;}",
@@ -270,6 +271,8 @@ GUARD_FIXTURE_BLOBS = {
     "guard-canonical-scalar": "e2344e360ac643e25df7ca14eb01432929cecbe5",
 }
 TRAPS = (
+    ("guard-nested-selected-overflow", "fnc main(x:int):int{guard x eq 1 {guard 9223372036854775807+x eq 0 {return 9;} return 7;} return 42;}", (2,), "i64 add overflow"),
+    ("guard-nested-selected-divzero", "fnc main(x:int):int{guard x neq 0 {guard 1/x eq 0 {return 9;} return 7;} return 42;}", (0,), "i64 division by zero"),
     ("option-match-propagates-effect", "fnc value(a:int):Option<int>{return Some(84/a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 42, end;}", (0,), "i64 division by zero"),
     ("result-match-arm-effect", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 1/a, end;}", (0,), "i64 division by zero"),
     ("result-match-uncaptured-subject", "fnc main(a:int):int{return match<int> Ok(84/a) over on Ok(n):int -> n, on Err():int -> 42, end;}", (0,), "i64 division by zero"),
