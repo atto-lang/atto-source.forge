@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 // Native frontend properties for the real .atto -> C++20 List guest slice.
 // Executable guest proof is separate (list_pattern_guest.cmake).
 #include "atto/list_pattern_guest.hpp"

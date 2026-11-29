@@ -282,6 +282,18 @@ struct Witness {
   if (m>max_items || n>max_input_elements || (m+1)*(n+1)>max_dp_states) {
     out.error=Error::budget; return out;
   }
+  // Fragment is public host data: reject invalid typed atoms and adjacent
+  // rests even if a caller did not obtain it from compile()/compose().
+  for(std::size_t i=0;i<m;++i){
+    const auto& a=pattern.items[i];
+    if(a.kind==Kind::rest){
+      if(i&&pattern.items[i-1].kind==Kind::rest){out.error=Error::source;return out;}
+    }else if(a.kind!=Kind::one&&a.kind!=Kind::int_literal&&
+      !(a.kind==Kind::is_type&&((a.type==Type::integer&&!a.negative)||
+        ((a.type==Type::boolean||a.type==Type::text||a.type==Type::floating)&&a.negative)))){
+      out.error=Error::type;return out;
+    }
+  }
   const auto width=n+1;
   std::vector<unsigned char> dp((m+1)*width,0);
   dp[m*width+n]=1;

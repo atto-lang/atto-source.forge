@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <limits>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -153,6 +154,7 @@ struct Parsed {
     "val",
     "let",
     "mut",
+    "set", "unsafe", "external", "export", "internal", "supervisor", "mailmen", "theatre", "ensemble", "on", "when", "copy", "move", "seq", "susp", "task", "sync", "with", "make", "and", "or", "xor", "int", "i64", "bool", "string", "List", "Option", "Result",
     "if",
     "guard",
     "then",
@@ -385,11 +387,11 @@ class Parser {
       ++at_;
       const auto op=peek();
       if (op!=">" && op!=">=" && op!="<" && op!="<=" &&
-          op!="==" && op!="!=") { fail(Error::unsupported); return out_; }
+          op!="eq" && op!="neq") { fail(Error::unsupported); return out_; }
       ++at_;
       const auto value=number();
       if (!value) return out_;
-      out_.program.guard=Guard{*index,std::string(op),*value};
+      out_.program.guard=Guard{*index,op=="eq"?"==":op=="neq"?"!=":std::string(op),*value};
     }
     if (!need("->") || !parse_arm_result() || !need(",") ||
         !need("on") || !need("_") || !need("->")) return out_;

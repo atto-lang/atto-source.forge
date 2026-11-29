@@ -1,3 +1,6 @@
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 // HOST-ONLY native pattern reference tests. No Atto guest source compiled.
 #include "atto/typed_pattern_fragment.hpp"
 #include <cassert>
@@ -5,6 +8,7 @@
 #include <initializer_list>
 #include <string>
 #include <vector>
+#include <iostream>
 
 using atto::forge::pattern::Type;
 using atto::forge::pattern::Kind;
@@ -95,4 +99,54 @@ int main() {
       std::vector<std::int64_t>(257,1));
   assert(oversized.error==Error::budget && !oversized.matched);
   assert(reference_match_i64(parse("...",Type::text).fragment,{1}).error==Error::type);
+  // Independent exhaustive recursive oracle, short finite domain only.
+  // Enumerate every legal length <=5 pattern over wildcard/rest/0/1 and
+  // every binary list length <=6. Compare exact leftmost-shortest witnesses.
+  using Regions=std::vector<std::pair<std::size_t,std::size_t>>;
+  auto oracle=[](auto&& self,const p::Fragment& f,const std::vector<std::int64_t>& a,
+                 std::size_t i,std::size_t j,Regions& regions)->bool{
+    if(i==f.items.size())return j==a.size();
+    const auto& item=f.items[i];
+    if(item.kind==Kind::rest){
+      for(std::size_t end=j;end<=a.size();++end){
+        regions.emplace_back(j,end);
+        if(self(self,f,a,i+1,end,regions))return true;
+        regions.pop_back();
+      }
+      return false;
+    }
+    if(j==a.size()||(item.kind==Kind::int_literal&&item.integer!=a[j]))return false;
+    return self(self,f,a,i+1,j+1,regions);
+  };
+  std::uint64_t cases=0,patterns=0,matched=0;
+  for(std::size_t len=0;len<=5;++len){
+    std::size_t count=1;for(std::size_t i=0;i<len;++i)count*=4;
+    for(std::size_t bits=0;bits<count;++bits){
+      p::Fragment f;f.type=Type::integer;auto code=bits;bool legal=true;
+      for(std::size_t i=0;i<len;++i){
+        p::Atom a;const auto symbol=code%4;code/=4;
+        if(symbol==0)a.kind=Kind::one;
+        else if(symbol==1)a.kind=Kind::rest;
+        else {a.kind=Kind::int_literal;a.integer=static_cast<std::int64_t>(symbol-2);}
+        if(a.kind==Kind::rest&&!f.items.empty()&&f.items.back().kind==Kind::rest)legal=false;
+        f.items.push_back(a);
+      }
+      if(!legal)continue;
+      ++patterns;
+      for(std::size_t n=0;n<=6;++n)for(std::size_t k=0;k<(std::size_t{1}<<n);++k){
+        std::vector<std::int64_t> a(n);for(std::size_t j=0;j<n;++j)a[j]=(k>>j)&1u;
+        Regions expected;
+        const bool hit=oracle(oracle,f,a,0,0,expected);
+        const auto actual=reference_match_i64(f,a);
+        if(actual.error!=Error::none||actual.matched!=hit||actual.rest_regions!=expected)return 1;
+        ++cases;if(hit)++matched;
+      }
+    }
+  }
+  if(cases!=patterns*127||!matched||matched==cases)return 1;
+  auto forged=parse("...").fragment;forged.items.push_back(forged.items.front());
+  if(reference_match_i64(forged,{1}).error!=Error::source)return 1;
+  forged.items.resize(1);forged.items[0].kind=Kind::bool_literal;
+  if(reference_match_i64(forged,{1}).error!=Error::type)return 1;
+  std::cout<<"PATTERN_REFERENCE_PASS cases="<<cases<<" patterns="<<patterns<<" matched="<<matched<<"\n";
 }
