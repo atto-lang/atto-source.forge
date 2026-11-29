@@ -1,4 +1,5 @@
 #include "atto/scalar_emit.hpp"
+#include "atto/list_pattern_guest.hpp"
 #include "atto/closed_recursive_source.hpp"
 #include "atto/durable_counter_emit.hpp"
 #include "atto/durable_scalar_emit.hpp"
@@ -15,8 +16,9 @@ static int deny(const char* msg) { std::cerr << msg << '\n'; return 2; }
 
 int main(int argc, char** argv) {
   // Side-effect-free bounded source admission for editors and CI.
-  if (argc == 3 && std::string(argv[1]) == "--check") {
-    const fs::path input(argv[2]);
+  const bool list_check = argc == 4 && std::string(argv[1]) == "--check" && std::string(argv[2]) == "--list-pattern-v1";
+  if ((argc == 3 && std::string(argv[1]) == "--check") || list_check) {
+    const fs::path input(argv[list_check ? 3 : 2]);
     if (input.extension() != ".atto")
       return deny("E_PATH: expected .atto input");
     std::error_code check_error;
@@ -31,6 +33,14 @@ int main(int argc, char** argv) {
     if (!text.empty()) file.read(text.data(), static_cast<std::streamsize>(size));
     if (!file || file.peek() != std::char_traits<char>::eof())
       return deny("E_SOURCE: changing or truncated input");
+    if (list_check) {
+      const auto list=atto::forge::list_guest::compile(text);
+      if(!list.ok()) {
+        std::cerr << atto::forge::list_guest::error_name(list.candidate ? list.error : atto::forge::list_guest::Error::unsupported) << " byte=" << list.offset << '\n';
+        return 2;
+      }
+      return 0;
+    }
     const auto named=atto::forge::recursive::admit(text);
     if(named.selected){
       if(!named.stage||!atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings))
@@ -50,9 +60,10 @@ int main(int argc, char** argv) {
   const bool strict = argc == 5 && std::string(argv[1]) == "--verify=strict";
   const bool scalar_codec = argc == 5 && std::string(argv[1]) == "--durable-scalar-codec-v1";
   const bool durable = scalar_codec || (argc == 5 && std::string(argv[1]) == "--durable-counter-actor-v1");
-  const int offset = (strict || durable) ? 1 : 0;
+  const bool list_profile = argc == 5 && std::string(argv[1]) == "--list-pattern-v1";
+  const int offset = (strict || durable || list_profile) ? 1 : 0;
   if (argc != 4 + offset || std::string(argv[2+offset]) != "-o")
-    return deny("E_USAGE: forge_scalar [--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1] input.atto -o output.cpp");
+    return deny("E_USAGE: forge_scalar [--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1] input.atto -o output.cpp");
   const fs::path input(argv[1+offset]), output(argv[3+offset]);
   if (input.extension() != ".atto" || output.extension() != ".cpp")
     return deny("E_PATH: expected .atto and .cpp");
@@ -117,7 +128,14 @@ int main(int argc, char** argv) {
     return deny("E_SOURCE: changing or truncated input");
   }
   std::optional<std::string> generated;
-  if (durable) {
+  if (list_profile) {
+    auto list=atto::forge::list_guest::compile(source);
+    if(!list.ok()) {
+      std::cerr << atto::forge::list_guest::error_name(list.candidate ? list.error : atto::forge::list_guest::Error::unsupported) << " byte=" << list.offset << '\n';
+      return 2;
+    }
+    generated=std::move(list.source);
+  } else if (durable) {
     try {
       generated=scalar_codec?std::optional<std::string>(atto::forge::scalar::emit_durable_scalar_v1_cpp(source)):atto::forge::scalar::emit_durable_counter_v1(source);
     } catch(const std::invalid_argument&) {
