@@ -1099,13 +1099,17 @@ class Parser {
           std::optional<std::size_t> target;
           if (mut || val) {
             if (bindings_.size() >= 32 || !name("int") ||
-                current().kind != Kind::name || !binding_name(text())) {
+                current().kind != Kind::name || text()=="set" || !binding_name(text())) {
               fail(ParseError::task_unsupported); return std::nullopt;
             }
             local = text();
             ++pos_;
-          } else if (current().kind == Kind::name && pos_+1 < tokens_.size() &&
-                     tokens_[pos_+1].kind == Kind::equals) {
+          } else if (name("set")) {
+            // Spec #307: only explicit rebind of a task-owned mutable local.
+            // Never search an enclosing task for a writable destination.
+            if(current().kind!=Kind::name){
+              fail(ParseError::task_unsupported);return std::nullopt;
+            }
             local = text();
             if (std::find(mutable_locals.begin(),mutable_locals.end(),local)==mutable_locals.end()) {
               fail(ParseError::task_unsupported); return std::nullopt;
@@ -1114,6 +1118,9 @@ class Parser {
               if (bindings_[i].first==local) { target=i; break; }
             if (!target) { fail(ParseError::task_unsupported); return std::nullopt; }
             ++pos_;
+          } else if(current().kind==Kind::name&&pos_+1<tokens_.size()&&
+                    tokens_[pos_+1].kind==Kind::equals){
+            fail(ParseError::task_unsupported);return std::nullopt;
           } else break;
           if (initializers.size()>=64) { fail(ParseError::task_unsupported); return std::nullopt; }
           if (!take(Kind::equals)) { fail(ParseError::syntax); return std::nullopt; }
