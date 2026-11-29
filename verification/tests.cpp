@@ -89,7 +89,8 @@ int main() {
         "ReadLoan","AtomicInt","RwLock","unsafe","persistent"}) {
       const std::string src=std::string("fnc main():int{const Record<infer ")+alias+
           "> r=(a=1);return r.a;}";
-      reject_diagnostic([&] { (void)parse_source(src); }, "E_TYPE_NAME");
+      reject_diagnostic([&] { (void)parse_source(src); },
+          std::string_view(alias)=="unsafe" ? "UNSAFE_BACKEND_UNSUPPORTED" : "E_TYPE_NAME");
     }
     reject_diagnostic([&] { (void)parse_source(
       "fnc main():int{const Record<infer R> select=(a=1);return 0;}"); }, "E_TYPE_NAME");
