@@ -1573,3 +1573,16 @@ if(BUILD_TESTING)
       --fixture "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/execution-context-callbacks/v1/callback_sync_resolve.ores")
   set_tests_properties(forge_callback_source_expected_reject PROPERTIES TIMEOUT 45)
 endif()
+
+if(BUILD_TESTING)
+  add_test(NAME forge_namespace_lifecycle_admission
+    COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oresforge>" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/namespace-lifecycle" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/namespace_lifecycle_parity.cmake")
+  set_tests_properties(forge_namespace_lifecycle_admission PROPERTIES TIMEOUT 80)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(forge_critical_suspends_admission verification/critical_suspends_admission.cpp)
+  target_link_libraries(forge_critical_suspends_admission PRIVATE oresforge_core)
+  add_test(NAME forge_critical_suspends_admission COMMAND forge_critical_suspends_admission)
+  set_tests_properties(forge_critical_suspends_admission PROPERTIES TIMEOUT 20)
+endif()
