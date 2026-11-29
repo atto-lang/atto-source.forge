@@ -12,6 +12,8 @@ public:
   static constexpr std::uint64_t kMaxFuel = 100'000'000;
   // Each charge crosses at most one slow-poll boundary.
   static constexpr std::uint64_t kMaxBlockWeight = 128;
+  static constexpr std::uint64_t kDispatchWorkLimit = 512;
+  enum class Admission { Continue, Poll, DispatchFull };
   explicit CooperationBudget(std::uint64_t fuel)
       : remaining_fuel_(fuel) {
     if (fuel == 0 || fuel > kMaxFuel)
@@ -25,7 +27,7 @@ public:
 
   // Fairness resets per dispatch, but the 128-step polling phase does not.
   // Otherwise 127-step resumptions could evade every cold check.
-  void begin_dispatch() noexcept { dispatch_ticks_ = 0; }
+  void begin_dispatch() noexcept { dispatch_ticks_ = 0; dispatch_work_=0; }
 
   // Cheap path: integer arithmetic and a bitmask; no clock, FFI or scheduler.
   // The compiler must call after committing loop-carried guest state.
@@ -45,11 +47,23 @@ public:
     if (weight > remaining_fuel_)
       throw std::runtime_error("logical guest fuel exhausted");
     remaining_fuel_ -= weight;
+    dispatch_work_ += weight; // bounded by lifetime fuel
     const std::uint64_t total = ticks_ + weight;
     ticks_ = static_cast<std::uint32_t>(total & (kPollInterval - 1));
     return total >= kPollInterval;
   }
 
+  // Pre-admission for a resumable trusted operation. The older observational
+  // charge methods retain their soft-fairness semantics.
+  Admission admit_operation(std::uint64_t weight) {
+    if (!weight || weight>kMaxBlockWeight)
+      throw std::invalid_argument("invalid guest work weight");
+    if (weight>remaining_fuel_)
+      throw std::runtime_error("logical guest fuel exhausted");
+    if (dispatch_work_>=kDispatchWorkLimit || weight>kDispatchWorkLimit-dispatch_work_)
+      return Admission::DispatchFull; // no mutation
+    return charge_operation(weight)?Admission::Poll:Admission::Continue;
+  }
   std::uint64_t remaining_fuel() const noexcept { return remaining_fuel_; }
   std::uint64_t backedges_this_dispatch() const noexcept { return dispatch_ticks_; }
 
@@ -57,6 +71,7 @@ private:
   std::uint64_t remaining_fuel_;
   std::uint32_t ticks_ = 0;
   std::uint64_t dispatch_ticks_ = 0;
+  std::uint64_t dispatch_work_ = 0;
 };
 
 static_assert((CooperationBudget::kPollInterval &

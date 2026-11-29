@@ -11,6 +11,7 @@
 #include <exception>
 #include <map>
 #include <memory>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
@@ -59,14 +60,15 @@ class ActorCooperativeScheduler final {
   // Failed construction never consumes an ID; exhaustion fails closed.
   ActorRef spawn(std::uint64_t id, std::size_t stack_bytes, std::size_t heap_bytes,
                  Handler handler, std::size_t mailbox_messages = 64,
-                 std::size_t mailbox_bytes = 64 * 1024) {
+                 std::size_t mailbox_bytes = 64 * 1024,
+                 std::optional<std::uint64_t> lifetime_fuel = std::nullopt) {
     require_owner();
     require_outside_dispatch();
     if (!id || !handler || live_.size() >= actor_limit_ || id <= last_admitted_id_)
       throw std::logic_error("actor scheduler admission denied");
     auto entry = std::make_unique<Actor>(id, stack_bytes, heap_bytes,
                                          mailbox_messages, mailbox_bytes,
-                                         std::move(handler));
+                                         std::move(handler),lifetime_fuel);
     const auto ref = entry->mailbox.ref();
     // No construction callback runs on the parent's native stack.
     const auto inserted=live_.emplace(id,std::move(entry));
@@ -233,8 +235,9 @@ class ActorCooperativeScheduler final {
  private:
   struct Actor {
     Actor(std::uint64_t id, std::size_t stack_bytes, std::size_t heap_bytes,
-          std::size_t max_messages, std::size_t max_bytes, Handler callback)
-      : id(id), stack(id,stack_bytes,heap_bytes),
+          std::size_t max_messages, std::size_t max_bytes, Handler callback,
+          std::optional<std::uint64_t> lifetime_fuel)
+      : id(id), stack(id,stack_bytes,heap_bytes,lifetime_fuel),
         mailbox(id,max_messages,max_bytes), handler(std::move(callback)) {}
     std::uint64_t id;
     ActorStackDomain stack;

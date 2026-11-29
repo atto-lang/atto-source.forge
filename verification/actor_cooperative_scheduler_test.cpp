@@ -1,4 +1,6 @@
 #include "runtime/ActorCooperativeScheduler.hpp"
+#include "compiler/ir.hpp"
+#include "compiler/frontend.hpp"
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -370,6 +372,60 @@ int main() {
     catch(const std::runtime_error& e) { fault=std::string_view(e.what())=="shutdown handler fault"; }
     assert(fault && drops==2 && shutdown.live_actors()==0 && shutdown.queued_turns()==0);
     shutdown.stop_all();
+  }
+  // A verified IR workload executes on the guarded stack with a hard
+  // dispatch budget and lifetime fuel; a sibling gets its own ready turn.
+  {
+    oresforge::Program program;
+    for(unsigned i=0;i<640;++i)
+      program.instructions.push_back({oresforge::Op::Constant,42,-1,-1});
+    program.instructions.push_back({oresforge::Op::Return,0,639,-1});
+    ActorCooperativeScheduler metered(2);
+    unsigned charged=0,polls=0, sibling=0;
+    std::int64_t value=0;
+    auto first=metered.spawn(600,128*1024,2048,[&](auto& d,auto,auto&){
+      value=oresforge::interpret_precharged(program,{},[&]{
+        if(d.charge_work()) ++polls;
+        ++charged;
+      });
+    },2,8,641);
+    auto second=metered.spawn(601,128*1024,2048,[&](auto&,auto,auto&){++sibling;});
+    metered.send(first,one); metered.send(second,one);
+    assert(metered.run_one() && charged==512 && polls==4 && value==0);
+    assert(metered.run_one() && sibling==1 && charged==512);
+    assert(metered.run_one() && charged==641 && polls==5 && value==42);
+    // Lifetime fuel is not replenished by a new message or redispatch.
+    metered.send(first,one);
+    rejected([&]{metered.run_one();});
+    assert(charged==641 && metered.live_actors()==1);
+    metered.stop_all();
+  }
+  // Source parser -> verified scalar IR -> metered interpreter on a real
+  // actor stack. This does not claim native AOT actor lowering.
+  {
+    const auto program=oresforge::parse_source("fnc main():int{return 40+2;}");
+    ActorCooperativeScheduler metered(1);
+    std::int64_t result=0;
+    auto first=metered.spawn(602,128*1024,2048,[&](auto& d,auto,auto&){
+      result=oresforge::interpret_precharged(program,{},[&]{(void)d.charge_work();});
+    },2,8,program.instructions.size());
+    metered.send(first,one);
+    assert(metered.run_one() && result==42);
+    metered.stop_all();
+  }
+  // A denied block is not charged, executed or allowed to cross STOP.
+  {
+    ActorCooperativeScheduler metered(1);
+    unsigned charged=0,drops=0;
+    auto first=metered.spawn(603,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard{unsigned& n;~Guard(){++n;}} guard{drops};
+      for(unsigned i=0;i<4;++i){(void)d.charge_work(127);charged+=127;}
+      (void)d.charge_work(5);charged+=5; // would exceed 512
+    },2,8,600);
+    metered.send(first,one);
+    assert(metered.run_one() && charged==508 && drops==0);
+    metered.stop_actor(603);
+    assert(metered.run_one() && charged==508 && drops==1 && metered.live_actors()==0);
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);
