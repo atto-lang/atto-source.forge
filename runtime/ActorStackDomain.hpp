@@ -111,7 +111,7 @@ class ActorStackDomain final {
     region_ = region;
     stack_base_ = static_cast<std::byte*>(region_) + page_size_;
     if (::mprotect(stack_base_, stack_size_, PROT_READ | PROT_WRITE) != 0) {
-      ::munmap(region_, map_size_);
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       refund_charge();
       throw std::runtime_error("actor stack mprotect failed");
@@ -124,7 +124,7 @@ class ActorStackDomain final {
     } catch (...) {
       if (heap_) secure_wipe(heap_.get(), heap_size_);
       heap_.reset();
-      ::munmap(region_, map_size_);
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       refund_charge();
       throw;
@@ -353,7 +353,7 @@ class ActorStackDomain final {
     heap_size_ = slots_used_ = live_count_ = 0;
     if (region_) {
       secure_wipe(stack_base_, stack_size_);
-      ::munmap(region_, map_size_);
+      if (::munmap(region_, map_size_) != 0) std::terminate();
       region_ = nullptr;
       stack_base_ = nullptr;
     }

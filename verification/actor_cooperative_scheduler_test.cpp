@@ -45,8 +45,9 @@ int main() {
   // A scope ledger covers the exact rounded stack mapping (including guards)
   // and heap payload, in addition to the process ledger. Parking is not a refund.
   {
-    const auto page = static_cast<std::size_t>(::sysconf(_SC_PAGESIZE));
-    assert(page > 0);
+    const auto reported_page = ::sysconf(_SC_PAGESIZE);
+    assert(reported_page > 0);
+    const auto page = static_cast<std::size_t>(reported_page);
     const std::size_t requested = 128*1024 + 1, heap = 2048;
     const std::size_t charge = ((requested + page - 1)/page)*page + 2*page + heap;
     ActorMemoryAggregateBudgetV1 scope(charge);
