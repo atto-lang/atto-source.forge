@@ -1340,3 +1340,19 @@ if(ATTO_FORGE_WASM_CAGE_PROBE)
   set_tests_properties(tenant_wasm_v1_engine PROPERTIES FIXTURES_REQUIRED tenant_wasm_v1)
 endif()
 endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_demand_mailbox_port_tests
+    verification/demand_mailbox_port_test.cpp)
+  target_include_directories(oresforge_demand_mailbox_port_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(oresforge_demand_mailbox_port_tests PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_demand_mailbox_port_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_demand_mailbox_port_tests PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_demand_mailbox_port_host
+    COMMAND oresforge_demand_mailbox_port_tests)
+  set_tests_properties(forge_demand_mailbox_port_host PROPERTIES TIMEOUT 20)
+endif()
