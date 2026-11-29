@@ -186,6 +186,10 @@ class Parser {
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
       if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");
+      if (tok_.text=="critical")
+        error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering");
+      if (tok_.text=="suspends" || tok_.text=="susp" || tok_.text=="suspend")
+        error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering");
       // Require whitespace after the complete contextual bang keyword.
       if ((tok_.text=="trap" || tok_.text=="throw" || tok_.text=="raise" ||
            tok_.text=="panic" || tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
@@ -241,7 +245,7 @@ class Parser {
         error("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge lacks source HTTP actor admission and physical-turn shutdown lowering");
       if ((tok_.text=="class" || tok_.text=="struct") && previousToken=="inverted")
         error("inverted struct/class requires one-level typed SoA and ownership lowering");
-      if (tok_.text=="class" || tok_.text=="actor")
+      if (tok_.text=="class" || tok_.text=="actor" || tok_.text=="isoactor")
         error("class/actor methods require typed native lowering");
       if (tok_.text=="InvertedArray")
         error("inverted collection requires typed owned SoA columns and generation-checked row lowering");
@@ -508,6 +512,10 @@ class Parser {
       else if (take("pub")) { if (public_) error("duplicate pub"); public_=true; }
     }
     if (tok_.text=="async") error("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
+    if (tok_.text=="shared" || tok_.text=="untrusted" || tok_.text=="tcp" ||
+        tok_.text=="websocket" || tok_.text=="unary" || tok_.text=="stream" ||
+        tok_.text=="transform" || tok_.text=="pipe")
+      error("class/actor methods require typed native lowering");
     if (tok_.text=="state") {
       next();
       if (tok_.text=="container" || tok_.text=="on")
@@ -551,6 +559,7 @@ class Parser {
       error("expected fnc/routine or scalar return-first callable");
     }
     const std::string name=identifier();
+    if (name=="init") error("init lifecycle requires once-only reachable initialization lowering");
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
     Function fn;
