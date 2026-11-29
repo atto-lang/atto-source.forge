@@ -42,6 +42,45 @@ int main() {
     assert(remaining<24*1024*1024+2*static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)));
   }
   assert(process_budget.reserved() == baseline_reserved);
+  // A scope ledger covers the exact rounded stack mapping (including guards)
+  // and heap payload, in addition to the process ledger. Parking is not a refund.
+  {
+    const auto reported_page = ::sysconf(_SC_PAGESIZE);
+    assert(reported_page > 0);
+    const auto page = static_cast<std::size_t>(reported_page);
+    const std::size_t requested = 128*1024 + 1, heap = 2048;
+    const std::size_t charge = ((requested + page - 1)/page)*page + 2*page + heap;
+    ActorMemoryAggregateBudgetV1 scope(charge);
+    ActorCooperativeScheduler first(2, {}, {}, {}, scope);
+    ActorCooperativeScheduler second(2, {}, {}, {}, scope);
+    unsigned cleanup = 0;
+    const std::array<std::uint8_t,1> data{1};
+    auto ref = first.spawn(1,requested,heap,[&](auto& d,auto,auto&){
+      struct Guard {
+        ActorMemoryAggregateBudgetV1& budget;
+        std::size_t expected;
+        unsigned& cleanup;
+        ~Guard(){ assert(budget.reserved()==expected); ++cleanup; }
+      } guard{scope,charge,cleanup};
+      d.yield();
+    });
+    assert(scope.reserved()==charge && process_budget.reserved()==baseline_reserved+charge);
+    rejected([&]{second.spawn(1,requested,heap,[](auto&,auto,auto&){});});
+    assert(scope.reserved()==charge && process_budget.reserved()==baseline_reserved+charge);
+    first.send(ref,data);
+    assert(first.run_one() && cleanup==0 && scope.reserved()==charge);
+    first.stop_actor(1);
+    assert(scope.reserved()==charge && process_budget.reserved()==baseline_reserved+charge);
+    assert(first.run_one() && cleanup==1 && first.live_actors()==0);
+    assert(scope.reserved()==0 && process_budget.reserved()==baseline_reserved);
+    // Failure after successful reservation must refund both ledgers.
+    rejected([&]{second.spawn(1,requested,heap,[](auto&,auto,auto&){},0,10);});
+    assert(scope.reserved()==0 && process_budget.reserved()==baseline_reserved);
+    second.spawn(1,requested,heap,[](auto&,auto,auto&){});
+    assert(scope.reserved()==charge && process_budget.reserved()==baseline_reserved+charge);
+    second.stop_actor(1);
+    assert(scope.reserved()==0 && process_budget.reserved()==baseline_reserved);
+  }
   ActorCooperativeScheduler s(2);
   std::vector<int> order;
   ActorHeapHandle a_slot, b_slot;
