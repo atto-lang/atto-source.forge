@@ -86,6 +86,8 @@ std::string emit_asm(const Module& program, Arch arch);
 // Trusted host-only assembler adapter; must deterministically assemble the
 // supplied exact x86-64 assembly with immutable toolchain/options. No guest
 // authority. All objects must be linked together; no persistent storage.
+// Current checked source to canonical exact assembly partitions (host only).
+std::vector<std::string> plan_linked_partitions(std::string_view source);
 struct ObjectGeneration {
   std::vector<std::vector<std::uint8_t>> objects;
   std::size_t compiled=0,reused=0;
