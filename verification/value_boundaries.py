@@ -24,12 +24,24 @@ TASK_V2 = json.loads(
 require(len(CASES) == 15, "incomplete preexisting value-boundary corpus")
 require(len(DOMAIN_CASES) == 10, "incomplete shared CPU/GPU/nb domain corpus")
 require(len(TASK_V2) == 10, "incomplete CPU/GPU task v2 corpus")
+# These are unsupported syntax probes with scalar placeholders, not typed
+# Channel<T> fixtures or positive guest conformance. Test the real IR and run
+# entrypoints through the existing arithmetic positive-control gate.
+CHANNEL_CASES = {}
+for spelling in ("copy!", "copy!!", "take!", "share!", "borrow!", "borrow! mut"):
+    for direction in ("value-first", "sink-first"):
+        send = (f"{spelling} x >> sink" if direction == "value-first"
+                else f"sink << {spelling} x")
+        CHANNEL_CASES[f"{spelling}/{direction}"] = (
+            f"pub fnc main():int{{ const x = 42; const sink = 7; {send}; return 42; }}")
+require(len(CHANNEL_CASES) == 12, "incomplete channel syntax rejection corpus")
 # Stable IDs are local to each manifest. Keep all suites without dictionary
 # union, so a shared spelling cannot silently overwrite an older fixture.
 ALL_CASES = [(suite, name, body) for suite, cases in (
-    ("value", CASES), ("domain-v1", DOMAIN_CASES), ("task-v2", TASK_V2))
+    ("value", CASES), ("domain-v1", DOMAIN_CASES), ("task-v2", TASK_V2),
+    ("channel-unsupported", CHANNEL_CASES))
     for name, body in cases.items()]
-require(len(ALL_CASES) == 35, "incomplete combined admission inventory")
+require(len(ALL_CASES) == 47, "incomplete combined admission inventory")
 with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
     source = Path(work) / "main.ores"
     shared_dir = Path(__file__).resolve().parents[1] / "contracts/v1/semantics/fixtures"
@@ -70,4 +82,4 @@ with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
                         "no implicit CPU fallback" in result.stderr,
                         name, mode, "generic parser failure is not domain rejection", result.stderr)
         print(f"{suite}/{name}: rejected in IR and run modes without output")
-print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb and Task-v2 rejections passed in both modes")
+print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb, Task-v2 and unsupported channel rejections passed in both modes")
