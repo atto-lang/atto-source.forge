@@ -7,6 +7,8 @@
 #endif
 
 #include "runtime/ActorIncarnationMemoryV1.hpp"
+#include "runtime/CooperationBudget.hpp"
+#include <optional>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -67,12 +69,13 @@ class ActorStackDomain final {
   static constexpr std::size_t kMaxSlots = 1024;
 
   ActorStackDomain(std::uint64_t actor_id, std::size_t stack_bytes,
-                   std::size_t heap_bytes)
+                   std::size_t heap_bytes, std::optional<std::uint64_t> lifetime_fuel=std::nullopt)
       : actor_id_(actor_id), owner_thread_(std::this_thread::get_id()) {
     if (actor_id == 0 || stack_bytes < kMinStackBytes ||
         stack_bytes > kMaxStackBytes || heap_bytes == 0 ||
         heap_bytes > kMaxHeapBytes)
       throw std::invalid_argument("invalid actor memory budget");
+    if(lifetime_fuel) cooperation_.emplace(*lifetime_fuel);
     const auto page = ::sysconf(_SC_PAGESIZE);
     if (page <= 0) throw std::runtime_error("page size unavailable");
     page_size_ = static_cast<std::size_t>(page);
@@ -170,7 +173,24 @@ class ActorStackDomain final {
     if (!alive_ || state_ != TaskState::Suspended || in_turn_ || active_)
       throw std::logic_error("actor continuation admission denied");
     state_ = TaskState::Running;
+    if(cooperation_) cooperation_->begin_dispatch();
     return switch_to_actor();
+  }
+  // Explicit trusted pre-work hook; not automatic native instrumentation.
+  // On a full dispatch, park before admission, then retry after redispatch.
+  [[nodiscard]] bool charge_work(std::uint64_t weight=1) {
+    require_turn();
+    if(!cooperation_ || !resumable_)
+      throw std::logic_error("metered resumable actor required");
+    if(cancel_requested_) throw Cancelled{};
+    auto result=cooperation_->admit_operation(weight);
+    if(result==CooperationBudget::Admission::DispatchFull) {
+      yield();
+      result=cooperation_->admit_operation(weight);
+      if(result==CooperationBudget::Admission::DispatchFull)
+        throw std::logic_error("cooperation dispatch did not reset");
+    }
+    return result==CooperationBudget::Admission::Poll;
   }
   void yield() {
     require_turn();
@@ -267,6 +287,7 @@ class ActorStackDomain final {
   ucontext_t actor_ctx_{}, caller_ctx_{};
   std::function<void(ActorStackDomain&)> callback_;
   TaskState state_ = TaskState::Idle;
+  std::optional<CooperationBudget> cooperation_;
   bool resumable_ = false, cancel_requested_ = false;
   std::exception_ptr callback_error_;
 #if ORESFORGE_ACTOR_ASAN
@@ -334,6 +355,7 @@ class ActorStackDomain final {
     state_ = TaskState::Running;
     resumable_ = resumable;
     cancel_requested_ = false;
+    if(cooperation_) cooperation_->begin_dispatch();
   }
   TaskState switch_to_actor() {
     in_turn_ = true;
