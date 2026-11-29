@@ -551,6 +551,7 @@ class Parser {
       error("expected fnc/routine or scalar return-first callable");
     }
     const std::string name=identifier();
+    if (name=="init") error("init lifecycle requires once-only reachable initialization lowering");
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
     Function fn;
