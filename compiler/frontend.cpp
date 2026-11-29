@@ -994,10 +994,14 @@ Program parse_runtime_source(std::string_view source) {
 }
 
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
-  if (!cold && prior_ && prior_->arch==arch && prior_->source==source)
+  auto program=parse_runtime_source(source);
+  // Complete checked IR equality includes every instruction field and arity.
+  // Only a successful prior emitter result can be reused. Full current
+  // parsing is mandatory; invalid source never changes the generation.
+  if (!cold && prior_ && prior_->arch==arch && prior_->program==program)
     return {prior_->assembly,true};
-  auto assembly=emit_runtime_asm(parse_runtime_source(source),arch);
-  Entry next{std::string(source),arch,assembly};
+  auto assembly=emit_runtime_asm(program,arch);
+  Entry next{std::move(program),arch,assembly};
   prior_=std::move(next);
   return {std::move(assembly),false};
 }
