@@ -8,6 +8,22 @@ static std::string program(const std::string& expr) {
   return "pub fnc main(): int { return " + expr + "; }";
 }
 int main() {
+  // Explicit task-local rebinding: checked independently of NDEBUG.
+  for(const auto* body:{"let int x=1;set x=42;return x;",
+      "let int x=20;val int old=x;set x=22;return old+x;",
+      "let int x=40;set x=sync task {let int y=x;set y=y+1;return y;};return x+1;"}){
+    const auto result=evaluate_source(program(std::string("sync task {")+body+"}"));
+    if(!result.ok()||result.value!=42)return 1;
+  }
+  for(const auto* body:{"let int x=1;x=42;return x;",
+      "val int x=1;set x=42;return x;",
+      "let int x=1;return sync task {set x=42;return x;};",
+      "let int x=1;set! x=42;return x;","set x=42;return x;"}){
+    if(parse_source(program(std::string("sync task {")+body+"}")).ok())return 1;
+  }
+  if(evaluate_source(program("sync task {let int x=0;set x=1/0;set x=9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source(program("sync task {let int x=0;set x=9223372036854775807+1;set x=42;return x;}")).error!=EvalError::overflow)return 1;
+
   // Ordinary fixed locals execute through the checked scalar graph.
   for (const auto* declaration : {"int x=42;", "const x=42;",
       "const int x=42;", "const x:int=42;", "const x as int=42;",
