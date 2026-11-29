@@ -149,6 +149,29 @@ int main() {
     "fnc main():int {const Record r=(42);return 0;}",
     "fnc main():int {const r={};return 0;}"
   }) assert(!parse_source(source).ok());
+  // Closed constexpr capture enters only the checked scalar DAG.
+  for(const auto* source : {
+    "fnc main():int {const a=40;const b=2;const r={:a,:b};return r.a+r.b;}",
+    "fnc main():int {const int a=40;const int b=2;const r=(:,a,b);return r.a+r.b;}",
+    "fnc main():int {const a=42;const r=(:a);return r.a;}",
+    "fnc main():int {const a=42;const r=.{:a};return r.a;}",
+    "fnc main():int {const a=42;const r={x:a};return r.x;}",
+    "fnc main():int {const a=42;const Record r={:a};return r.a;}",
+    "fnc main():int {const r=(:);const s=.{};return 42;}"
+  }) {
+    const auto parsed=parse_source(source);
+    assert(parsed.ok() && validate_ast(parsed));
+  }
+  for(const auto* source : {
+    "fnc main():int {const r=(:,missing);return 0;}",
+    "fnc main():int {const a=42;const r={:a,a:1};return 0;}",
+    "fnc main():int {const a=42;const r={x: :a};return 0;}",
+    "fnc main():int {const r=(:,);return 0;}",
+    "fnc main():int {const r=. {};return 0;}",
+    "fnc main():int {const r=.{x:=42};return 0;}",
+    "fnc main():int {const a=42;const r=(:,a);return r;}",
+    "fnc main():int {val a=42;const r={:a};return r.a;}"
+  }) assert(!parse_source(source).ok());
   for (const auto* call : {"stdio.out.write(\"A\")", "process.stdout.write(\"A\")",
                            "stdio /* inert */ .out.write(\"A\")", "process.stdout /* nested /* ok */ */ .write(\"A\")"}) {
     const auto source = std::string("pub fnc main(): int {") + call + "; return 42;}";
