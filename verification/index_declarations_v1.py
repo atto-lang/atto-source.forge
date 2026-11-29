@@ -9,7 +9,7 @@ import tempfile
 compiler = str(pathlib.Path(sys.argv[1]).resolve())
 chain = b"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n"
 digest = "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6"
-assert hashlib.sha256(chain).hexdigest() == digest
+if not hashlib.sha256(chain).hexdigest() == digest: raise RuntimeError('canonical source digest drift')
 
 def run(*args):
     return subprocess.run([compiler,*map(str,args)],capture_output=True,timeout=30)

@@ -32,7 +32,7 @@ int main(int argc,char** argv) {
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
-    if (argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
+    if(argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
       const auto facts=oresforge::index_facts::emit(read_file(argv[2]),argv[3]);
       std::cout<<facts;
       std::cout.flush();
@@ -141,6 +141,13 @@ int main(int argc,char** argv) {
       const auto source=read_file(argv[3]);
       const auto assembly=oresforge::readonly_native::compile(source,oresforge::parse_arch(argv[2]));
       std::cout<<assembly;
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-actor-blocks-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::parse_runtime_source(read_file(argv[3]));
+      std::cout<<oresforge::emit_actor_blocks_asm(program,target);
       std::cout.flush();
       return 0;
     }

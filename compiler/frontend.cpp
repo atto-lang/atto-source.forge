@@ -535,6 +535,7 @@ class Parser {
       if (take("define")) { if (defined) error("duplicate define"); defined=true; }
       else if (take("pub")) { if (public_) error("duplicate pub"); public_=true; }
     }
+    if (tok_.text=="trap") error("Option/Result/trap requires verified tagged-sum lowering");
     if (tok_.text=="async") error("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
     if (tok_.text=="shared" || tok_.text=="untrusted" || tok_.text=="tcp" ||
         tok_.text=="websocket" || tok_.text=="unary" || tok_.text=="stream" ||
@@ -639,6 +640,8 @@ class Parser {
       if (tok_.text==":" || tok_.text=="->") error("duplicate callable result annotation");
     } else {
       if (!take(":")) expect("->");
+      if (tok_.text=="Option" || tok_.text=="Result")
+        error("Option/Result/trap requires verified tagged-sum lowering");
       if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
         error("tuple-v2 return requires typed ABI lowering");
       expect("int");
@@ -780,6 +783,8 @@ class Parser {
   }
   ExprPtr factor(std::size_t depth) {
     check_depth(depth);
+    if (tok_.text=="trap" || tok_.text=="Some" || tok_.text=="None" || tok_.text=="Ok" || tok_.text=="Err")
+      error("Option/Result/trap requires verified tagged-sum lowering");
     if (tok_.kind==Kind::Quoted)
       error("STRING_BACKEND_UNSUPPORTED: quoted strings and template interpolation require typed String IR/native lowering");
     if (tok_.text=="spawn")

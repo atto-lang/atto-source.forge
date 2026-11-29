@@ -26,7 +26,7 @@ def main():
         "fnc main():int{return 42;} fnc helper(nb:int):int{return 0;}",
     ]
     exe = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
-    modes = ("run","ir","run-runtime","ir-runtime","run-calls","emit-asm","emit-runtime-asm","emit-call-asm")
+    modes = ("run","ir","run-runtime","ir-runtime","run-calls","emit-asm","emit-runtime-asm","emit-call-asm","emit-actor-leaf-asm","emit-actor-blocks-asm")
     with tempfile.TemporaryDirectory() as temp:
         source=pathlib.Path(temp)/"source.atto"
         for mode in modes:
@@ -41,7 +41,7 @@ def main():
             require(p.returncode==0 and not p.stderr and bool(p.stdout.strip()),(mode,p.returncode,p.stdout,p.stderr))
             if mode.startswith("run"):
                 require(p.stdout.strip()=="42",(mode,p.stdout))
-    print("PASS: 104 negative and 8 positive compiler invocations")
+    print(f"PASS: {len(cases)*len(modes)} negative and {len(modes)} positive compiler invocations")
 
 if __name__=="__main__":
     main()
