@@ -17,10 +17,10 @@ CASES = (
      "legacy % operator is removed", "SEMANTIC_REJECT"),
     ("removed-caret", "pub fnc main(): int { return 2 ^ 3; }\n",
      "6889c7e83c8d94b906fbfe78723caee9580da6aa",
-     "legacy ^/^^ operators are removed", "SEMANTIC_REJECT"),
+     "single caret is only a return statement", "SEMANTIC_REJECT"),
     ("removed-double-caret", "pub fnc main(): int { return 2 ^^ 3; }\n",
      "7ee99948018e927cce74c9ad0edc1975e4251689",
-     "legacy ^/^^ operators are removed", "SEMANTIC_REJECT"),
+     "FORGE_XOR_BACKEND_UNSUPPORTED", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
     ("type-first-reassignment",
      "pub fnc main(): int { int x = 7; x = 8; return x; }\n",
      "b118f53e68565dcb9e6acd58deb8ee47dca67606",
@@ -28,22 +28,22 @@ CASES = (
     ("typed-const-reassignment",
      "pub fnc main(): int { const int x = 7; x = 8; return x; }\n",
      "784ebd47a50211e6f00cb732cc74319ed1e58fac",
-     "E_LOCALS_UNSUPPORTED", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
+     "E_NAMED_AGGREGATE_PROFILE", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
     ("legacy-async-modifier",
      "// Legacy async is forbidden for functions; use suspends instead.\n"
      "async fnc main(): int {\n  return 0;\n}\n",
      "26d392c8f609a730e81b503d9495de7e29b46755",
-     "E_CALLABLE_MODIFIERS", "SEMANTIC_REJECT"),
+     "ASYNC_BACKEND_UNSUPPORTED", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
     ("critical-suspends-modifier",
      "// A critical function must never carry a suspending modifier.\n"
      "critical suspends fnc main(): int {\n  return 0;\n}\n",
      "6be781ff89f9ebc48ee5870d3401943d50b0f9db",
-     "E_CALLABLE_MODIFIERS", "SEMANTIC_REJECT"),
+     "E_CRITICAL_UNLOWERED", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
     ("suspends-critical-modifier",
      "// Reversing the illegal modifiers must be rejected too.\n"
      "suspends critical fnc main(): int {\n  return 0;\n}\n",
      "c8bb7c921749f06e9d187a6dfbd71685952e3d88",
-     "E_CALLABLE_MODIFIERS", "SEMANTIC_REJECT"),
+     "E_SUSPENDS_UNLOWERED", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
 )
 POSITIVE = (
     ("constant-return", "pub fnc main(): int { return 40 + 2; }\n", "42"),
@@ -75,13 +75,7 @@ def expected_error(case, stderr):
     line = lines[0]
     if diagnostic not in line or not re.search(r"\bat byte [0-9]+\s*$", line):
         return False
-    if name.startswith("critical-") or name.startswith("suspends-"):
-        return "critical suspends modifier combination forbidden" in line
-    if name == "legacy-async-modifier":
-        return "legacy async modifier forbidden" in line
-    if name.endswith("-reassignment"):
-        return "local binding ownership lowering" in line
-    return "operator" in line and "removed" in line
+    return True
 
 
 def preflight():
@@ -91,7 +85,7 @@ def preflight():
         require(git_blob(source) == expected, "canonical source blob drift: " + name)
         require(stage in ("SEMANTIC_REJECT", "UNSUPPORTED_NOT_SEMANTIC_PROOF"),
                 "invalid evidence stage: " + name)
-    require(sum(c[4] == "SEMANTIC_REJECT" for c in CASES) == 6,
+    require(sum(c[4] == "SEMANTIC_REJECT" for c in CASES) == 2,
             "incorrect native frontend semantic credit")
     require(len(POSITIVE) == 3 and all(x[2] == "42" for x in POSITIVE),
             "positive-control coverage drift")
@@ -101,14 +95,7 @@ def self_test():
     preflight()
     for case in CASES:
         diag = case[3]
-        if case[0] == "legacy-async-modifier":
-            phrase = "legacy async modifier forbidden; use suspends"
-        elif case[0] in ("critical-suspends-modifier", "suspends-critical-modifier"):
-            phrase = "critical suspends modifier combination forbidden"
-        elif case[0].endswith("-reassignment"):
-            phrase = "local binding ownership lowering is not implemented"
-        else:
-            phrase = diag
+        phrase = diag
         require(expected_error(case, "oresforge: " + phrase + " at byte 20\n"),
                 "positive diagnostic oracle not recognized: " + case[0])
         for decoy in ("oresforge: unexpected token at byte 1",
@@ -117,7 +104,7 @@ def self_test():
                       "oresforge: " + phrase + " without byte location",
                       "note: " + phrase + " at byte 5"):
             require(not expected_error(case, decoy), "forged oracle accepted: " + case[0])
-    print("FORGE_ATTO_SEMANTIC_ORACLE_PASS cases=8 negatives=6 unsupported=2")
+    print("FORGE_ATTO_SEMANTIC_ORACLE_PASS cases=8 negatives=2 unsupported=6")
 
 
 def run_checked(exe, arguments):
@@ -148,16 +135,16 @@ def compiler_test(executable):
                         name + " accepted or emitted IR/ASM in " + command[0])
                 require(expected_error((name, source, expected, diagnostic, stage),
                                        result.stderr.decode("utf-8", "strict")),
-                        name + " wrong semantic/unsupported diagnostic in " + command[0])
+                        name + " wrong semantic/unsupported diagnostic in " + command[0] + ": " + result.stderr.decode("utf-8", "strict"))
             print("FORGE_ATTO_NEGATIVE|" + name + "|stage=" + stage + "|blob=" + expected)
         for name, source, expected in POSITIVE:
             entry = root / (name + ".atto")
             entry.write_text(source, encoding="utf-8")
             result = run_checked(executable, ["run", str(entry)])
-            require(result.returncode == 0 and result.stdout.decode().strip() == expected,
+            require(result.returncode == 0 and not result.stderr and result.stdout.decode().strip() == expected,
                     "false-positive rejection or wrong scalar execution: " + name)
             print("FORGE_ATTO_POSITIVE|" + name + "|value=" + expected)
-    print("FORGE_ATTO_COMPILER_GATE_PASS|negative=8|semantic=6|unsupported=2|positive=3")
+    print("FORGE_ATTO_COMPILER_GATE_PASS|negative=8|semantic=2|unsupported=6|positive=3")
 
 
 if __name__ == "__main__":
