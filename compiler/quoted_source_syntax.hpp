@@ -141,6 +141,7 @@ inline std::size_t interpolation(std::string_view s,std::size_t at,
   fail("unterminated template interpolation",at-2);
 }
 inline std::size_t scan_quoted(std::string_view source,std::size_t start) {
+  if(start>=source.size()) fail("expected quote",start);
   unsigned substitutions=0;
   return quoted(source,start,0,substitutions);
 }
