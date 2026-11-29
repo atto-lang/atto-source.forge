@@ -1519,3 +1519,9 @@ if(BUILD_TESTING)
   add_test(NAME forge_complex128_host_abi COMMAND oresforge_complex128_host_test)
   set_tests_properties(forge_complex128_host_abi PROPERTIES TIMEOUT 15 LABELS "host-only")
 endif()
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  add_test(NAME forge_static_generic_identity_native
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/verify-static-generic-identity.sh" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_static_generic_identity_native PROPERTIES TIMEOUT 120 LABELS "compiled-guest;restricted-generics")
+endif()
