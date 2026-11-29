@@ -194,7 +194,7 @@ class Parser {
         // Only trap is admitted by this restricted native-call frontend.
         // Other keywords keep their existing fail-closed lowering gates.
         if (word=="trap") ++at_;
-        else if (word=="take" || word=="move")
+        else if (word=="take" || word=="move" || word=="copy" || word=="share" || word=="borrow")
           throw std::runtime_error("BANG_KEYWORD_NATIVE_CALL_UNSUPPORTED: typed lowering required at byte "+std::to_string(begin));
       }
     } else if (digit(c)) {

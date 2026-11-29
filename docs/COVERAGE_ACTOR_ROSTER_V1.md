@@ -21,3 +21,5 @@ builds passed 74 oracle states, 1110 outgoing transitions per build, and
 explicit loss/replay controls. Six temporary mutated headers detected: late
 admission, duplicate receipt, unfrozen export, foreign session, wrapping sum,
 early export. Bounded model-guided tests, not an unbounded scheduler proof.
+
+Ordered incarnation lookup uses binary search; retirement of a missing ID between admitted IDs cannot modify aggregation. The model and native tests are a host-only reference, not release-gate certification.

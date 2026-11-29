@@ -79,6 +79,16 @@ int main() {
     require(r.snapshot(out)==Status::Saturated && out==Bank{max,2});
     require(!r.retire(2,map,session,Status::Complete,{1,2}));
     require(r.snapshot(out)==Status::Saturated && out==Bank{max,2});
+    // Retiring unknown IDs between existing ordered entries must not fold.
+    R gap(map,session);
+    require(gap.admit(2) && gap.admit(4));
+    require(!gap.retire(3,map,session,Status::Complete,{9,9}));
+    require(!gap.retire(1,map,session,Status::Complete,{9,9}));
+    require(!gap.retire(5,map,session,Status::Complete,{9,9}));
+    require(gap.retire(4,map,session,Status::Complete,{2,3}));
+    gap.freeze();
+    require(gap.retire(2,map,session,Status::Complete,{1,2}));
+    require(gap.snapshot(out)==Status::Complete && out==Bank{3,5});
     require(seen.size()==74 && transitions==seen.size()*15);
     std::cout << seen.size() << " roster states; " << transitions << " transitions; explicit loss and replay controls passed\n";
 }

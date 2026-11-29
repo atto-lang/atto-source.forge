@@ -38,9 +38,13 @@ public:
         bool saturated = false;
         for (auto h : hits) saturated = saturated || h == max;
         if (saturated != (status == Status::Saturated)) return false;
-        std::size_t i = 0;
-        while (i < count_ && entries_[i].id != id) ++i;
-        if (i == count_ || entries_[i].retired) return false;
+        std::size_t lo=0, hi=count_;
+        while(lo<hi) {
+            const auto mid=lo+(hi-lo)/2;
+            if(entries_[mid].id<id) lo=mid+1; else hi=mid;
+        }
+        const auto i=lo;
+        if (i == count_ || entries_[i].id != id || entries_[i].retired) return false;
         for (std::size_t j = 0; j < N; ++j)
             sum_[j] = hits[j] > max - sum_[j] ? max : sum_[j] + hits[j];
         entries_[i].retired = true;
