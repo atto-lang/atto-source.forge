@@ -17,6 +17,36 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Recovered unique boundary intentions from #248/#249. Preserve the
+    # current three-channel ABI instead of restoring obsolete tag registers.
+    ("recovered-overflow-before-divzero", "int",
+     "fnc main(a:int):int{return (9223372036854775807+a)+(1/(a-1));}",
+     ((1,0,0,65537),(0,9223372036854775806,0,0))),
+    ("recovered-none-lazy-overflow", "int",
+     "fnc main(a:int):int{return match<int> None over on Some(n):int -> 9223372036854775807+a, on None:int -> 42, end;}",
+     ((1,42,0,0),(2,42,0,0))),
+    ("recovered-none-lazy-division", "int",
+     "fnc main(a:int):int{return match<int> None over on Some(n):int -> n/a, on None:int -> 42, end;}",
+     ((0,42,0,0),(1,42,0,0))),
+    ("recovered-option-three-args", "int",
+     "fnc value(a:int,b:int,c:int):Option<int>{return Some(a/b+c);} fnc main(a:int,b:int,c:int):int{return match<int> value(a,b,c) over on Some(n):int -> n, on None:int -> 7, end;}",
+     ((84,2,0,42,0,0),(84,2,7,49,0,0),(84,0,7,0,0,65538),(9223372036854775807,1,1,0,0,65537))),
+    ("recovered-trap-no-stale-effect", "int",
+     "fnc main(a:int):int{return (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 41, end)+1;}",
+     ((0,42,0,0),(2,43,0,0))),
+    ("recovered-nested-trap", "int",
+     "fnc main(a:int):int{return match<int> trap! (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 42, end) over on Ok(m):int -> m, on Err():int -> 7, end;}",
+     ((0,42,0,0),(2,42,0,0))),
+    ("recovered-result-full-payload", "int",
+     "fnc checked(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):int{return match<int> checked(a) over on Ok(n):int -> n, on Err():int -> 7, end;}",
+     ((-9223372036854775808,-9223372036854775808,0,0),(9223372036854775807,9223372036854775807,0,0),(0,0,0,0))),
+    ("recovered-option-payload-overflow", "int",
+     "fnc value(a:int):Option<int>{return Some(9223372036854775807+a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 7, end;}",
+     ((1,0,0,65537),(0,9223372036854775807,0,0))),
+    ("recovered-trap-linebreak", "result",
+     "fnc main(a:int,b:int):Result<int,Error>{return trap!\n(a/b);}",
+     ((5,2,2,0,0),(42,0,0,65538,0),(-9223372036854775808,-1,0,65537,0))),
+
     # Same full-width multiplication operands as Rust direct-call suite #895.
     # Native named-call ABI only, not lambda syntax or closure parity.
     ("checked-mul-callable-boundaries", "int",
