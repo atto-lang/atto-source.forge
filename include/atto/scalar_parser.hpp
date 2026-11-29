@@ -1419,7 +1419,9 @@ class Parser {
       const auto close=brace?Kind::rbrace:Kind::rparen;
       if(typed_tuple&&brace){fail(ParseError::syntax);return std::nullopt;}
       bool marked=false,leading_capture=false;
-      if(!brace&&!typed_tuple&&take(Kind::colon)){
+      // Plain braces and parentheses admit an explicit colon marker.
+      // Dot braces retain their existing capture-only item grammar.
+      if(!typed_tuple&&!dotted&&take(Kind::colon)){
         if(current().kind==close)marked=true;
         else if(take(Kind::comma)){
           marked=true;
