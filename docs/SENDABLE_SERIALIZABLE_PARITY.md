@@ -1,6 +1,6 @@
 # Oreslang Sendable / Serializable v1 — five-backend parity gates
 
-**Security contract:** `contracts/v1/serde_boundary_v1.json` (identical Git blob in `.java`, `.llvm`, `.net`, `.wasm`, `.forge` working branches).
+**Security contract:** `contracts/v1/serde_boundary_v1.json` (historical shared policy; current backend copies must be independently checked).
 
 A shared contract file proves specification alignment **only**. Do not report runtime parity until exact-head compiler, ownership, data transport, CONTROL isolation and cross-wire executable tests pass.
 
@@ -21,7 +21,7 @@ For moved values, mailbox admission must be atomic: failure preserves ownership 
 | Java/GraalVM | Source actor boundary hardening; draft compiler-owned descriptor registry; legacy actor runtime and standalone MessagePack testing | Actual registered derived codecs, tagged Option/Result, exact width type IR, DATA/CONTROL integration, Native Image execution |
 | LLVM | Native i64 actor sends and ownership checks; standalone native MessagePack v2 tests | Typed schema/codec lowering for source actor send, external JSON/Protobuf, complete ownership and supervisor DATA/CONTROL |
 | .NET | Copy-on-send bounded local byte mailbox, non-public nonce-minted ActorRef, stale-generation checks | Source Sendable/Serializable lowering, external codecs, authenticated remote DATA, supervisor CONTROL and Native AOT checks |
-| Forge | Copy-on-send bounded local byte mailbox; hardening branch adds private identity to prevent same-ID mailbox spoofing | Source Sendable/Serializable lowering, typed wire codec, remote authentication, supervisor CONTROL |
+| Forge | Copy-on-send bounded local byte mailbox; opaque per-incarnation capability tokens prevent same-ID mailbox spoofing | Source Sendable/Serializable lowering, typed wire codec, remote authentication, supervisor CONTROL |
 | Wasm | Pure scalar guest, exactly zero host imports | No actor runtime or network IO. Remain fail-closed; do not synthesize actor/channel features with host imports |
 
 The Java `PortableCodecRegistry` fingerprint is explicitly not the established MessagePack v2 actor shape digest, and neither digest is an authentication MAC.
@@ -36,3 +36,5 @@ The Java `PortableCodecRegistry` fingerprint is explicitly not the established M
 - A job failing before its first step **is not a test result**. Unsupported backends must report unsupported, not passing parity.
 
 **Do not merge a parity-certification claim** until a machine-readable per-backend result includes the exact source commit, compiler/toolchain, executed test count and gaps. The shared JSON contract does not automatically certify any backend.
+
+Current Forge qualification covers trusted-local mailbox authority, metadata rewriting, memory leases, and owned byte snapshots. It does not certify typed DATA or supervisor CONTROL execution.

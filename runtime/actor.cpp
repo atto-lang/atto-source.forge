@@ -2,39 +2,80 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <memory>
+#include <deque>
+#include <vector>
 namespace oresforge::runtime {
+struct CapabilityToken final {}; // unique per mailbox incarnation
 namespace {
-// The identity need not be a secret: it prevents accidental or constructed
-// actor-ID/generation aliasing inside this native process. This is NOT
-// cryptographic remote authorization; no local ActorRef is wire-serializable.
-std::uint64_t next_mailbox_identity() {
-  static std::mutex gate;
-  static std::uint64_t next = 0;
-  std::scoped_lock lock(gate);
-  if (next == std::numeric_limits<std::uint64_t>::max())
-    throw std::overflow_error("mailbox identity exhausted");
-  return ++next;
+// Only pending mailbox-owned copies may be wiped. Already-delivered values
+// belong to the receiver. Volatile byte stores prevent dead-store elimination
+// when queue entries are released immediately afterward.
+void discard_queued(std::deque<std::vector<std::uint8_t>>& queue) noexcept {
+  for (auto& payload : queue) {
+    volatile std::uint8_t* bytes = payload.data();
+    for (std::size_t i = 0; i < payload.size(); ++i) bytes[i] = 0;
+  }
+  queue.clear();
 }
-}
-Mailbox::Mailbox(std::uint64_t id,std::size_t capacity,std::size_t bytes):
-    id_(id),capacity_(capacity),byte_capacity_(bytes),
-    mailbox_identity_(next_mailbox_identity()) {
-  if (id==0 || capacity==0 || bytes==0) throw std::invalid_argument("invalid mailbox");
+} // namespace
+// Clean pending mailbox-owned data on destruction, not just explicit close.
+// As with any C++ object, destruction requires all users to have stopped.
+Mailbox::~Mailbox() noexcept { discard_queued(queue_); }
+Mailbox::Mailbox(std::uint64_t id,std::size_t capacity,std::size_t bytes,
+                 TenantIsolationMode isolation,bool untrusted):
+    id_(id),capacity_(capacity),byte_capacity_(bytes) {
+  // Check requested physical/security boundary before creating any actor
+  // authority. The stage-0 Forge mailbox is trusted-in-process only.
+  require_tenant_isolation(isolation, untrusted);
+  // Reject invalid admission budgets before allocating a capability.
+  if (id==0 || capacity==0 || capacity>kMaxMailboxMessages ||
+      bytes==0 || bytes>kMaxMailboxBytes)
+    throw std::invalid_argument("invalid or unbounded mailbox capacity");
+  authority_=std::make_shared<CapabilityToken>();
 }
 ActorRef Mailbox::ref() const {
   std::scoped_lock lock(mutex_);
-  return ActorRef(id_,generation_,mailbox_identity_);
+  return ActorRef{id_,generation_,authority_};
+}
+bool Mailbox::authorizes(const ActorRef& owner) const {
+  std::scoped_lock lock(mutex_);
+  return !closed_ && owner.id==id_ && owner.generation==generation_ &&
+         owner.authority_==authority_;
+}
+std::unique_lock<std::mutex> Mailbox::lock_authorized(
+    const ActorRef& owner, const ActorRef& caller) const {
+  std::unique_lock<std::mutex> lock(mutex_);
+  if (closed_ || owner.id!=id_ || owner.generation!=generation_ ||
+      owner.authority_!=authority_ ||
+      caller.id!=id_ || caller.generation!=generation_ ||
+      caller.authority_!=authority_)
+    throw std::runtime_error("stale or foreign actor memory operation");
+  return lock;
+}
+bool Mailbox::try_send(ActorRef destination,std::span<const std::uint8_t> payload) {
+  std::scoped_lock lock(mutex_);
+  // Capability denial is not ordinary backpressure. Always authorize first
+  // so a foreign or retired sender learns nothing about queue capacity.
+  if (closed_ || destination.id!=id_ || destination.generation!=generation_ ||
+      destination.authority_!=authority_)
+    throw std::runtime_error("closed or stale actor");
+  if (payload.size()>kMaxMessageBytes ||
+      queue_.size()>=capacity_ || queued_bytes_>byte_capacity_ ||
+      payload.size()>byte_capacity_-queued_bytes_)
+    return false;
+  // A zero-length message still consumes a record slot.
+  if (payload.empty()) queue_.emplace_back();
+  else queue_.emplace_back(payload.begin(),payload.end());
+  queued_bytes_+=payload.size();
+  return true;
 }
 void Mailbox::send(ActorRef destination,std::span<const std::uint8_t> payload) {
-  if (payload.size()>kMaxMessageBytes) throw std::length_error("message size limit");
-  std::scoped_lock lock(mutex_);
-  if (closed_ || destination.id!=id_ || destination.generation!=generation_ ||
-      destination.mailbox_identity_!=mailbox_identity_)
-    throw std::runtime_error("closed or stale actor");
-  if (queue_.size()>=capacity_ || payload.size()>byte_capacity_-queued_bytes_)
-    throw std::length_error("mailbox capacity");
-  queue_.emplace_back(payload.begin(),payload.end());
-  queued_bytes_+=payload.size();
+  if (try_send(destination,payload)) return;
+  // Preserve legacy typed failures for existing native producers.
+  if (payload.size()>kMaxMessageBytes)
+    throw std::length_error("message size limit");
+  throw std::length_error("mailbox capacity");
 }
 std::optional<std::vector<std::uint8_t>> Mailbox::receive() {
   std::scoped_lock lock(mutex_);
@@ -47,27 +88,21 @@ std::optional<std::vector<std::uint8_t>> Mailbox::receive() {
 void Mailbox::close() {
   std::scoped_lock lock(mutex_);
   closed_=true;
-  discardPending();
+  discard_queued(queue_);
   queued_bytes_=0;
 }
 ActorRef Mailbox::restart() {
   std::scoped_lock lock(mutex_);
   if (generation_==std::numeric_limits<std::uint64_t>::max())
     throw std::overflow_error("generation exhausted");
+  // Allocate first: allocation failure leaves the old incarnation untouched.
+  auto fresh=std::make_shared<CapabilityToken>();
   ++generation_;
+  authority_=std::move(fresh);
   closed_=false;
-  discardPending();
+  discard_queued(queue_);
   queued_bytes_=0;
-  return ActorRef(id_,generation_,mailbox_identity_);
-}
-// A best-effort volatile scrub of undelivered owned mailbox buffers. Delivered
-// messages are owned by receivers; sender inputs were snapshotted on send.
-void Mailbox::discardPending() noexcept {
-  for (auto& message : queue_) {
-    volatile std::uint8_t* p = message.data();
-    for (std::size_t i = 0; i < message.size(); ++i) p[i] = 0;
-  }
-  queue_.clear();
+  return ActorRef{id_,generation_,authority_};
 }
 std::size_t Mailbox::queued() const {
   std::scoped_lock lock(mutex_);
