@@ -25,17 +25,32 @@ def model():
     assert projection(facts(CHAIN, "src/scalar_chain.atto", ROWS)) == [
         "increment/1", "increment/1#input@0", "twice/1", "twice/1#input@0", "main/0"]
     checked = 0
-    # Independent legal grammar oracle: an ASCII path with nonempty segments,
-    # no dot/dotdot component, and exact final extension.
+    # Independent Python strict UTF-8 decoder/category oracle.
+    import unicodedata
+    def oracle(unit):
+        try:
+            unit.encode("utf-8", "strict")
+        except UnicodeError:
+            return False
+        return (all(part not in ("", ".", "..") for part in unit.split("/"))
+                and all(unicodedata.category(c) != "Cc" and c not in ":\\"
+                        for c in unit))
+    def compare(unit):
+        if unit_ok(unit) != oracle(unit):
+            raise RuntimeError(("logical identity mismatch", repr(unit)))
+    for cp in range(0x110000):
+        compare("src/" + chr(cp) + ".atto")
+        checked += 1
     alphabet = "a1./-_:\\\n"
-    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
-    for n in range(6):
+    for n in range(5):
         for prefix in itertools.product(alphabet, repeat=n):
-            unit = "".join(prefix) + ".atto"
-            expected = len(unit) >= 6 and all(
-                p and p not in (".", "..") and set(p) <= allowed for p in unit.split("/"))
-            assert unit_ok(unit) == bool(expected), repr(unit)
+            compare("".join(prefix))
             checked += 1
+    for unit in ["main.ores","logical","src/日本😀",'src/a"b',"src/a b","é"*510+".atto","x"*4096]:
+        compare(unit)
+        if not unit_ok(unit):
+            raise RuntimeError(("valid key rejected", unit))
+        checked += 1
     # Construct complete synthetic native row inventories, varying all of
     # arity declaration, actual count, uniqueness, type, root, framing and order.
     streams = 0
@@ -80,6 +95,13 @@ def compiler_test(compiler):
         assert run(compiler, src, "src/scalar_chain.atto") == output
         native=subprocess.check_output([str(compiler.resolve()),"--index-facts-v1",str(src),"src/scalar_chain.atto"],timeout=30).decode()
         assert [json.loads(x) for x in native.splitlines()] == [json.loads(x) for x in output.splitlines()]
+        for unit in ["logical", "main.ores", "src/日本😀", 'src/a"b', "src/a b", "x"*4096]:
+            via_adapter=run(compiler, src, unit)
+            via_native=subprocess.check_output([str(compiler.resolve()),"--index-facts-v1",str(src),unit],timeout=30).decode()
+            a=[json.loads(x) for x in via_adapter.splitlines()]
+            b=[json.loads(x) for x in via_native.splitlines()]
+            if a != b or a[0]["unit"] != unit:
+                raise RuntimeError(("native/adapter mismatch", unit))
         assert subprocess.check_output(command, timeout=30) == before
         for bad in (b"fnc main():int{return missing();}",
                     b"use namespace demo; fnc main():int{return 0;}"):
