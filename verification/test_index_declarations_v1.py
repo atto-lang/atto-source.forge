@@ -1,0 +1,100 @@
+"""Pure adapter finite refinement plus optional real compiler qualification."""
+import argparse
+import itertools
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+from index_declarations_v1 import facts, run, unit_ok
+
+CHAIN = b"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n"
+ROWS = b"F\tincrement\t1\tint\nP\tinput\nF\ttwice\t1\tint\nP\tinput\nF\tmain\t0\tint\n"
+DIGEST = "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6"
+
+
+def projection(output):
+    rows = [json.loads(row) for row in output.splitlines()]
+    assert rows[0]["source_sha256"] == DIGEST
+    assert rows[0]["unit"] == "src/scalar_chain.atto"
+    assert all(r["coverage"] == "partial" for r in rows if r["kind"] == "function")
+    return [r["id"] for r in rows[1:]]
+
+
+def model():
+    assert projection(facts(CHAIN, "src/scalar_chain.atto", ROWS)) == [
+        "increment/1", "increment/1#input@0", "twice/1", "twice/1#input@0", "main/0"]
+    checked = 0
+    # Independent legal grammar oracle: an ASCII path with nonempty segments,
+    # no dot/dotdot component, and exact final extension.
+    alphabet = "a1./-_:\\\n"
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-")
+    for n in range(6):
+        for prefix in itertools.product(alphabet, repeat=n):
+            unit = "".join(prefix) + ".atto"
+            expected = len(unit) >= 6 and all(
+                p and p not in (".", "..") and set(p) <= allowed for p in unit.split("/"))
+            assert unit_ok(unit) == bool(expected), repr(unit)
+            checked += 1
+    # Construct complete synthetic native row inventories, varying all of
+    # arity declaration, actual count, uniqueness, type, root, framing and order.
+    streams = 0
+    admitted = 0
+    for arity, actual, duplicate, typ, root, framed, swapped in itertools.product(
+            range(4), range(4), (False, True), ("int", "bool", "void"),
+            (False, True), (False, True), (False, True)):
+        params = ["x" if duplicate else f"x{i}" for i in range(actual)]
+        block = f"F\tf\t{arity}\t{typ}\n" + "".join(f"P\t{p}\n" for p in params)
+        main = "F\tmain\t0\tint\n" if root else ""
+        rows = (main + block if swapped else block + main).encode()
+        if not framed:
+            rows = rows[:-1]
+        expected = root and framed and arity == actual and typ != "void" and (not duplicate or actual <= 1)
+        try:
+            data = facts(CHAIN, "src/scalar_chain.atto", rows)
+        except ValueError:
+            assert not expected, rows
+        else:
+            assert expected, rows
+            records = [json.loads(row) for row in data.splitlines()]
+            assert len(records) == 3 + actual
+            ids = [r["id"] for r in records[1:]]
+            assert len(ids) == len(set(ids))
+            bindings = [r for r in records if r["kind"] == "binding"]
+            assert [r["param_index"] for r in bindings] == list(range(actual))
+            assert all(r["fn"] == f"f/{arity}" for r in bindings)
+            admitted += 1
+        streams += 1
+    print(f"adapter refinement: {checked} paths, {streams} row inventories, {admitted} admitted")
+
+
+def compiler_test(compiler):
+    with tempfile.TemporaryDirectory() as d:
+        src = Path(d) / "main.atto"
+        src.write_bytes(CHAIN)
+        command = [str(compiler.resolve()), "emit-call-asm", "x86_64", str(src)]
+        before = subprocess.check_output(command, timeout=30)
+        assert before
+        output = run(compiler, src, "src/scalar_chain.atto")
+        assert projection(output) == projection(facts(CHAIN, "src/scalar_chain.atto", ROWS))
+        assert run(compiler, src, "src/scalar_chain.atto") == output
+        assert subprocess.check_output(command, timeout=30) == before
+        for bad in (b"fnc main():int{return missing();}",
+                    b"use namespace demo; fnc main():int{return 0;}"):
+            src.write_bytes(bad)
+            try:
+                run(compiler, src, "main.atto")
+            except (ValueError, subprocess.CalledProcessError):
+                pass
+            else:
+                raise AssertionError("invalid compiler source admitted")
+    print("real Forge compiler declaration projection and assembly stability: PASS")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--compiler", type=Path)
+    args = parser.parse_args()
+    model()
+    if args.compiler:
+        compiler_test(args.compiler)
