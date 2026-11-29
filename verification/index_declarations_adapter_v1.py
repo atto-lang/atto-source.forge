@@ -10,19 +10,17 @@ import tempfile
 from static_facts_v0 import exact_source
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
-COMPONENT = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 
 def unit_ok(unit):
-    return (isinstance(unit, str) and 6 <= len(unit) <= 512
-            and unit.endswith(".atto")
-            and all(p not in (".", "..") and COMPONENT.fullmatch(p)
-                    for p in unit.split("/")))
-
+    return (isinstance(unit, str) and bool(unit)
+            and all(not (ord(c) <= 31 or 127 <= ord(c) <= 159 or
+                         0xD800 <= ord(c) <= 0xDFFF or c in ':\\') for c in unit)
+            and all(p not in ("", ".", "..") for p in unit.split("/")))
 
 def facts(source, unit, rows):
     if not unit_ok(unit):
-        raise ValueError("invalid logical .atto unit")
+        raise ValueError("invalid logical unit")
     if len(source) > 1048576 or source.startswith(b"\xef\xbb\xbf") or b"\0" in source:
         raise ValueError("invalid exact-byte source")
     text = source.decode("utf-8", errors="strict")
@@ -70,7 +68,7 @@ def facts(source, unit, rows):
 
 def run(compiler, source, unit):
     if not unit_ok(unit):
-        raise ValueError("invalid logical .atto unit")
+        raise ValueError("invalid logical unit")
     data = exact_source(source)
     if len(data) > 1048576 or data.startswith(b"\xef\xbb\xbf") or b"\0" in data:
         raise ValueError("invalid exact-byte source")

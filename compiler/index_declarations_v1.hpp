@@ -1,6 +1,7 @@
 #pragma once
 #include "compiler/call_native.hpp"
 #include "compiler/index_sha256.hpp"
+#include "compiler/index_unit_v1.hpp"
 #include <algorithm>
 #include <set>
 #include <stdexcept>
@@ -17,20 +18,10 @@ inline bool identifier(std::string_view s) {
         std::all_of(s.begin(),s.end(),[](char c){return letter(c)||digit(c);});
 }
 inline bool logical_unit(std::string_view s) {
-    if(s.size()<6 || s.size()>512 || !s.ends_with(".atto")) return false;
-    while(!s.empty()){
-        const auto sep=s.find('/');
-        const auto part=s.substr(0,sep);
-        if(part.empty() || part=="." || part==".." ||
-            !std::all_of(part.begin(),part.end(),[](char c){return letter(c)||digit(c)||c=='-'||c=='.';}))
-            return false;
-        if(sep==std::string_view::npos) return true;
-        s.remove_prefix(sep+1);
-    }
-    return false;
+    return index_unit_v1::logical_unit(s);
 }
 inline std::string emit(std::string_view source, std::string_view unit) {
-    if(!logical_unit(unit)) throw std::runtime_error("invalid logical .atto unit path");
+    if(!logical_unit(unit)) throw std::runtime_error("invalid logical unit path");
     if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string_view::npos)
         throw std::runtime_error("BOM/NUL source not admitted");
     const auto m=calls::parse_index_root(source);
@@ -46,8 +37,8 @@ inline std::string emit(std::string_view source, std::string_view unit) {
     const auto digest=source_digest(source);
     const auto lines=std::count(source.begin(),source.end(),'\n')+
         (!source.empty()&&source.back()!='\n'?1:0);
-    std::string out="{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":\""+
-        std::string(unit)+"\",\"source_sha256\":\""+digest+
+    std::string out="{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":"+
+        index_unit_v1::json_unit(unit)+",\"source_sha256\":\""+digest+
         "\",\"compiler\":\"atto-source.forge\",\"compiler_version\":\"forge-native-declarations-v1\""
         ",\"compiler_git_sha\":null,\"outcome\":\"accepted\",\"diagnostic\":null,\"precision\":\"none\",\"lines\":"+
         std::to_string(lines)+"}\n";
