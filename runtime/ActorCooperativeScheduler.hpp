@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <exception>
 #include <map>
 #include <memory>
 #include <span>
@@ -199,21 +200,31 @@ class ActorCooperativeScheduler final {
     } else if (actor.stack.task_state() == ActorStackDomain::TaskState::Suspended) {
       actor.stack.request_cancel();
       ready(actor);
+    } else if (actor.stack.task_state() == ActorStackDomain::TaskState::Running) {
+      // Self-STOP must also latch cancellation before the handler can yield.
+      actor.stack.request_cancel();
     }
-    // If invoked by the same running actor, its loop returns after handler.
   }
 
   void stop_all() {
     require_owner();
     require_outside_dispatch();
-    std::vector<std::uint64_t> ids;
-    ids.reserve(live_.size());
-    for (const auto& [id, actor] : live_) ids.push_back(id);
-    for (const auto id : ids) stop_actor(id);
-    // Cooperative tasks are permitted to catch Cancelled; never spin forever.
-    const std::size_t budget = ids.size() * 2 + 1;
-    run_ready(budget);
+    // No temporary ID allocation during shutdown. Advance before STOP,
+    // which may erase an actor that has never started.
+    const std::size_t budget = live_.size()*2+1;
+    for(auto it=live_.begin();it!=live_.end();) {
+      const auto id=(it++)->first;
+      stop_actor(id);
+    }
+    // Faults are reported after sibling quiescence, rather than abandoning
+    // their suspended stacks. Native callbacks remain cooperative/trusted.
+    std::exception_ptr first_fault;
+    for(std::size_t i=0;i<budget && !live_.empty();++i) {
+      try { if(!run_one()) break; }
+      catch(...) { if(!first_fault) first_fault=std::current_exception(); }
+    }
     if (!live_.empty()) throw std::logic_error("actors did not quiesce");
+    if(first_fault) std::rethrow_exception(first_fault);
   }
 
   std::size_t live_actors() const { require_owner(); return live_.size(); }

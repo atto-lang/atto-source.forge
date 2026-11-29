@@ -193,14 +193,15 @@ class ActorStackDomain final {
     state_ = TaskState::Running;
     if (cancel_requested_) throw Cancelled{};
   }
-  // Cooperative cancellation requires the actor to be suspended; a resumed
-  // yield throws inside the actor so C++ destructors can unwind normally.
+  // Cancellation may be latched for a suspended task or by its own active
+  // resumable callback. A resumed yield throws on the actor stack.
   // Catch-all native callbacks can suppress cancellation, so callers must
   // verify Finished before releasing resources.
   void request_cancel() {
     require_owner();
-    if (state_ != TaskState::Suspended)
-      throw std::logic_error("only suspended actor tasks may be cancelled");
+    if (state_ != TaskState::Suspended &&
+        !(state_==TaskState::Running && active_==this && in_turn_ && resumable_))
+      throw std::logic_error("only suspended or own running resumable actor tasks may be cancelled");
     cancel_requested_ = true;
   }
 
