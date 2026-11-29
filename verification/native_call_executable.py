@@ -15,7 +15,194 @@ import sys
 import tempfile
 import hashlib
 
+# Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
+EFFECT_CASES = (
+    # Recovered unique boundary intentions from #248/#249. Preserve the
+    # current three-channel ABI instead of restoring obsolete tag registers.
+    ("recovered-overflow-before-divzero", "int",
+     "fnc main(a:int):int{return (9223372036854775807+a)+(1/(a-1));}",
+     ((1,0,0,65537),(0,9223372036854775806,0,0))),
+    ("recovered-none-lazy-overflow", "int",
+     "fnc main(a:int):int{return match<int> None over on Some(n):int -> 9223372036854775807+a, on None:int -> 42, end;}",
+     ((1,42,0,0),(2,42,0,0))),
+    ("recovered-none-lazy-division", "int",
+     "fnc main(a:int):int{return match<int> None over on Some(n):int -> n/a, on None:int -> 42, end;}",
+     ((0,42,0,0),(1,42,0,0))),
+    ("recovered-option-three-args", "int",
+     "fnc value(a:int,b:int,c:int):Option<int>{return Some(a/b+c);} fnc main(a:int,b:int,c:int):int{return match<int> value(a,b,c) over on Some(n):int -> n, on None:int -> 7, end;}",
+     ((84,2,0,42,0,0),(84,2,7,49,0,0),(84,0,7,0,0,65538),(9223372036854775807,1,1,0,0,65537))),
+    ("recovered-trap-no-stale-effect", "int",
+     "fnc main(a:int):int{return (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 41, end)+1;}",
+     ((0,42,0,0),(2,43,0,0))),
+    ("recovered-nested-trap", "int",
+     "fnc main(a:int):int{return match<int> trap! (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 42, end) over on Ok(m):int -> m, on Err():int -> 7, end;}",
+     ((0,42,0,0),(2,42,0,0))),
+    ("recovered-result-full-payload", "int",
+     "fnc checked(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):int{return match<int> checked(a) over on Ok(n):int -> n, on Err():int -> 7, end;}",
+     ((-9223372036854775808,-9223372036854775808,0,0),(9223372036854775807,9223372036854775807,0,0),(0,0,0,0))),
+    ("recovered-option-payload-overflow", "int",
+     "fnc value(a:int):Option<int>{return Some(9223372036854775807+a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 7, end;}",
+     ((1,0,0,65537),(0,9223372036854775807,0,0))),
+    ("recovered-trap-linebreak", "result",
+     "fnc main(a:int,b:int):Result<int,Error>{return trap!\n(a/b);}",
+     ((5,2,2,0,0),(42,0,0,65538,0),(-9223372036854775808,-1,0,65537,0))),
+
+    # Same full-width multiplication operands as Rust direct-call suite #895.
+    # Native named-call ABI only, not lambda syntax or closure parity.
+    ("checked-mul-callable-boundaries", "int",
+     "fnc mul(a:int,b:int):int{return a*b;} fnc main(a:int,b:int):int{return mul(a,b);}",
+     (
+         (0,-9223372036854775808,0,0,0),
+         (-9223372036854775808,0,0,0,0),
+         (-1,-9223372036854775808,0,0,65537),
+         (-9223372036854775808,-1,0,0,65537),
+         (-9223372036854775808,1,-9223372036854775808,0,0),
+         (1,-9223372036854775808,-9223372036854775808,0,0),
+         (9223372036854775807,-1,-9223372036854775807,0,0),
+         (9223372036854775807,2,0,0,65537),
+         (3037000499,3037000499,9223372030926249001,0,0),
+         (3037000500,3037000500,0,0,65537),
+         (-3037000500,3037000500,0,0,65537),
+         (-3037000499,3037000499,-9223372030926249001,0,0),
+         (4294967296,4294967296,0,0,65537),
+         (-4294967296,4294967296,0,0,65537),
+         (7,-6,-42,0,0),
+         (-7,-6,42,0,0),
+     )),
+    ("allocation-early-return", "int", "pub fnc main(int used,int cap):int{if used<0 || cap<0 then return 0; fi if used>=cap then return 0; fi return cap-used;}",
+     ((-1,9223372036854775807,0,0,0),(0,-1,0,0,0),(0,9223372036854775807,9223372036854775807,0,0),(3,8,5,0,0),(8,8,0,0,0))),
+    ("early-return-lazy-fault", "int", "fnc main(int x):int{if x eq 0 then return 42; fi if x eq 1 then return 7; fi return 1/(x-2);}",
+     ((0,42,0,0),(1,7,0,0),(2,0,0,65538),(3,1,0,0))),
+    ("named-fault-order", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b:42/x,a=9223372036854775807+y);}",
+     ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
+    ("private-eight-effect", "int", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):int{return sum(1,2,3,4,5,6,7,42/x);}",
+     ((2,49,0,0),(0,0,0,65538))),
+    ("private-eight-result", "result", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):Result<int,Error>{return trap! sum(1,2,3,4,5,6,7,x);}",
+     ((14,42,0,0),(9223372036854775807,0,65537,0))),
+    ("bool-option", "option", "fnc fits(int x):bool{return x>=-128 && x<=127;} fnc main(int x):Option<int>{return if fits(x) then Some(x) else None fi;}",
+     ((-129,0,0,0),(-128,-128,1,0),(0,0,1,0),(127,127,1,0),(128,0,0,0))),
+    ("bool-effect-trap", "result", "fnc test(int x):bool{return 42/x eq 21;} fnc main(int x):Result<int,Error>{return trap! (test(x) ? 42 : 7);}",
+     ((2,42,0,0),(3,7,0,0),(0,0,65538,0))),
+    ("bool-effect-option", "option", "fnc test(int x):bool{return 42/x eq 21;} fnc main(int x):Option<int>{return if test(x) then Some(x) else None fi;}",
+     ((2,2,1,0),(3,0,0,0),(0,0,0,65538))),
+    ("bool-guard", "int", "fnc good(int x):bool{return x>0;} fnc main(int x):int{guard good(x) {guard x eq 0 {return 9;} return 7;} return 42;}",
+     ((-1,9,0,0),(0,7,0,0),(1,42,0,0))),
+    ("option-payload-effect", "option", "fnc main(a:int):Option<int>{return Some(a+1);}",
+     ((0,1,1,0),(9223372036854775807,0,0,65537))),
+    ("option-predicate-effect", "option", "fnc main(a:int):Option<int>{return if a+1 eq 0 then None else Some(a) fi;}",
+     ((-1,0,0,0),(0,0,1,0),(9223372036854775807,0,0,65537))),
+    ("option-helper-effect", "option", "fnc f(a:int,b:int):Option<int>{return Some(a/b);} fnc main(a:int,b:int):Option<int>{return f(a,b);}",
+     ((42,2,21,1,0),(42,0,0,0,65538))),
+    ("ok-payload-effect", "result", "fnc main(a:int):Result<int,Error>{return Ok(a+1);}",
+     ((0,1,0,0),(9223372036854775807,0,0,65537))),
+    ("result-forward-effect", "result", "fnc f(a:int,b:int):Result<int,Error>{return Ok(a/b);} fnc main(a:int,b:int):Result<int,Error>{return f(a,b);}",
+     ((42,2,21,0,0),(42,0,0,0,65538))),
+    ("trap-catches-forward-effect", "result", "fnc f(a:int,b:int):Result<int,Error>{return Ok(a/b);} fnc main(a:int,b:int):Result<int,Error>{return trap! f(a,b);}",
+     ((42,2,21,0,0),(42,0,0,65538,0))),
+    ("trap-preserves-existing-err", "result", "fnc f(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{return trap! f(a,b);}",
+     ((42,2,21,0,0),(42,0,0,65538,0))),
+    ("question-does-not-catch-effect", "result", "fnc f(a:int,b:int):Result<int,Error>{return Ok(a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=f(a,b)?; return Ok(q);}",
+     ((42,2,21,0,0),(42,0,0,0,65538))),
+    ("question-propagates-err", "result", "fnc f(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=f(a,b)?; return Ok(q);}",
+     ((42,2,21,0,0),(42,0,0,65538,0))),
+    ("argument-effect", "result", "fnc f(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):Result<int,Error>{val q=f(a+1)?; return Ok(q);}",
+     ((0,1,0,0),(9223372036854775807,0,0,65537))),
+    ("trap-argument-effect", "result", "fnc f(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):Result<int,Error>{return trap! f(a+1);}",
+     ((0,1,0,0),(9223372036854775807,0,65537,0))),
+    ("effect-four-arguments", "int", "fnc main(a:int,b:int,c:int,d:int):int{return a+b*c/d;}",
+     ((1,6,7,2,22,0,0),(1,6,7,0,0,0,65538))),
+)
+OPTION_CASES = (
+    ("option-some", "fnc main(a:int):Option<int>{return Some(a);}",
+     ((0,0,1),(-9223372036854775808,-9223372036854775808,1),(9223372036854775807,9223372036854775807,1))),
+    ("option-none", "fnc main():Option<int>{return None;}", ((0,0),)),
+    ("option-choice", "fnc main(a:int):Option<int>{return if a eq 0 then None else Some(a) fi;}",
+     ((0,0,0),(-7,-7,1),(42,42,1))),
+    ("option-forward", "fnc main(a:int):Option<int>{return find(a);} fnc find(a:int):Option<int>{return if a neq 5 then Some(a) else None fi;}",
+     ((0,0,1),(5,0,0),(-5,-5,1))),
+    ("option-multiframe", "fnc find(a:int):Option<int>{return Some(a);} fnc wrap(a:int):Option<int>{return find(a);} fnc main(a:int):Option<int>{return if a<0 then None else wrap(a) fi;}",
+     ((-1,0,0),(0,0,1),(42,42,1))),
+)
+OPTION_INVALID = (
+    ("option-int", "fnc main():Option<int>{return 42;}", "Option return requires"),
+    ("option-bool", "fnc main():Option<int>{return Some(true);}", "Boolean is not an int"),
+    ("option-int-condition", "fnc main():Option<int>{return if 1 then None else Some(0) fi;}", "condition_not_bool"),
+    ("option-to-int", "fnc find():Option<int>{return None;} fnc main():int{return find();}", "scalar Option call type mismatch"),
+    ("option-from-int", "fnc find():int{return 0;} fnc main():Option<int>{return find();}", "scalar Option call type mismatch"),
+    ("option-trap-nesting", "fnc find():Option<int>{return None;} fnc main():Result<int,Error>{return trap! find();}", "scalar Option call type mismatch"),
+    ("option-none-call", "fnc main():Option<int>{return None();}", "unexpected token"),
+    ("option-nested", "fnc main():Option<Option<int>>{return None;}", "unexpected token"),
+)
+RESULT_CASES = (
+    ("result-ok", "fnc main(a:int):Result<int,Error>{return Ok(a);}", ((0,0,0),(-7,-7,0),(42,42,0))),
+    ("result-ok-propagate", "fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?; return Ok(q);}",
+     ((84,2,42,0),(1,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("result-ok-flat", "fnc f(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):Result<int,Error>{return trap! f(a);}", ((0,0,0),(42,42,0))),
+
+    ("result-helper-propagate", "fnc divide(int a,int b):Result<int,Error>{return trap! (a/b);} fnc main(int a,int b):Result<int,Error>{val q=divide(a,b)?; return trap! (q*2);}",
+     ((84,2,84,0),(-5,2,-4,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537),(9223372036854775807,1,0,65537))),
+    ("result-forward-call", "fnc main(a:int,b:int):Result<int,Error>{return divide(a,b);} fnc divide(a:int,b:int):Result<int,Error>{return trap (a/b);}",
+     ((5,2,2,0),(1,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("result-flat-helper", "fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{return trap! divide(a,b);}",
+     ((5,2,2,0),(1,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("result-local-multiple-use", "fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?; return trap! (q+q);}",
+     ((6,3,4,0),(1,0,0,65538),(9223372036854775807,1,0,65537))),
+    ("result-skip-continuation", "fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?; return trap! (9223372036854775807+1);}",
+     ((1,0,0,65538),(1,1,0,65537))),
+    ("result-multiple-frames", "fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc twice(a:int,b:int):Result<int,Error>{val q=divide(a,b)?; return trap! (q*2);} fnc main(a:int,b:int):Result<int,Error>{val q=twice(a,b)?; return trap! (q+1);}",
+     ((6,3,5,0),(1,0,0,65538),(-9223372036854775808,-1,0,65537))),
+
+    ("trap-bang", "fnc main(a:int,b:int):Result<int,Error>{return trap! (a/b);}",
+     ((5,2,2,0),(-5,2,-2,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("trap-bare", "fnc main(a:int,b:int):Result<int,Error>{^ trap (a/b);}",
+     ((5,2,2,0),(0,1,0,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("trap-bang-tab", "fnc main(a:int,b:int):Result<int,Error>{return trap!\t(a/b);}",
+     ((7,2,3,0),(-7,3,-2,0),(42,0,0,65538))),
+    ("trap-flat", "fnc main(a:int,b:int):Result<int,Error>{return trap! trap (a/b);}",
+     ((5,2,2,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
+    ("trap-call", "fnc q(a:int,b:int):int{return a/b;} fnc wrap(a:int,b:int):int{return q(a,b)+1;} fnc main(a:int,b:int):Result<int,Error>{return trap! wrap(a,b);}",
+     ((84,2,43,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537),(9223372036854775807,1,0,65537))),
+    ("trap-lazy", "fnc main(a:int):Result<int,Error>{return trap! (a eq 0 ? 42 : 84/a);}",
+     ((0,42,0),(2,42,0),(-2,-42,0))),
+    ("trap-order", "fnc main(a:int):Result<int,Error>{return trap! ((1/a)+(9223372036854775807+1));}",
+     ((0,0,65538),(1,0,65537))),
+)
+RESULT_INVALID = (
+    ("bang-adjacent-paren", "fnc main():Result<int,Error>{return trap!(7/2);}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("bang-adjacent-number", "fnc main():Result<int,Error>{return trap!42;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("bang-adjacent-keyword", "fnc main():Result<int,Error>{return trap!trap 42;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("bang-adjacent-comment", "fnc main():Result<int,Error>{return trap!//comment\n42;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("copy-double-bang-adjacent", "fnc main():int{return copy!!42;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("ok-bool", "fnc main():Result<int,Error>{return Ok(false);}", "Boolean is not an int"),
+    ("err-numeric", "fnc main():Result<int,Error>{return Err(65538);}", "Err requires typed Error payload lowering"),
+
+    ("trap-bool", "fnc main():Result<int,Error>{return trap! true;}", "Boolean is not an int"),
+    ("trap-int-return", "fnc main():int{return trap! 42;}", "reserved predicate word"),
+    ("result-unwrapped", "fnc main():Result<int,Error>{return 42;}", "requires explicit trap"),
+    ("result-to-int", "fnc f():Result<int,Error>{return trap! 42;} fnc main():int{return f();}", "scalar Result call type mismatch"),
+    ("result-bind-int", "fnc f():int{return 42;} fnc main():Result<int,Error>{val q=f()?; return trap! q;}", "scalar Result call type mismatch"),
+    ("result-bind-noncall", "fnc main():Result<int,Error>{val q=42?; return trap! q;}", "postfix ? requires a Result callable"),
+    ("result-unbound-local", "fnc f(a:int):Result<int,Error>{return trap! a;} fnc main():Result<int,Error>{val q=f(q)?; return trap! q;}", "unknown parameter"),
+    ("result-shadow-param", "fnc f():Result<int,Error>{return trap! 1;} fnc main(q:int):Result<int,Error>{val q=f()?; return trap! q;}", "Result binding shadows a parameter"),
+    ("result-recursive", "fnc main():Result<int,Error>{return trap! main();}", "calls to scalar Result entry are unsupported"),
+    ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
+)
 POSITIVE = (
+    ("named-reversed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}", ((42,),)),
+    ("named-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(2,b=4);}", ((24,),)),
+    ("named-eight", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main():int{return f(h:8,g=7,f:6,e=5,d:4,c=3,b:2,a=1);}", ((204,),)),
+    ("named-nested", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:f(b:2,a=1),a:f(b=3,a:4));}", ((442,),)),
+    ("integer-and-runtime", "fnc main(a:int,b:int):int{return a & b;}", ((15,42,10),(-1,42,42),(0,-1,0),(-9223372036854775808,-1,-9223372036854775808))),
+    ("integer-and-precedence", "fnc main(a:int):int{return (a+1 & 7) ^^ 4;}", ((42,7),(2,7),(7,4))),
+    ("integer-and-alignment", "fnc aligned(a:int):bool{if a <= 0 then return false; fi return (a & (a-1)) eq 0;} fnc main(a:int):int{return aligned(a) ? 42 : 7;}", ((8,42),(3,7),(0,7),(-1,7),(4611686018427387904,42))),
+    ("private-five", "fnc weighted(a:int,b:int,c:int,d:int,e:int):int{return a+2*b+3*c+4*d+5*e;} fnc main():int{return weighted(1,2,3,4,5);}", ((55,),)),
+    ("private-seven", "fnc weighted(a:int,b:int,c:int,d:int,e:int,f:int,g:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g;} fnc main():int{return weighted(1,2,3,4,5,6,7);}", ((140,),)),
+    ("private-eight", "fnc weighted(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main(x:int):int{return weighted(1,2,3,4,5,6,7,x);}", ((8,204),(0,140),(-8,76))),
+    ("private-nested", "fnc weighted(a:int,b:int,c:int,d:int,e:int):int{return a+2*b+3*c+4*d+5*e;} fnc main():int{return weighted(1,2,3,4,weighted(1,2,3,4,5));}", ((305,),)),
+    ("shared-rs-quotient", (Path(__file__).resolve().parent.parent /
+      "contracts/numeric-parity-v1/214-checked-literal-quotient.atto").read_text(encoding="utf8").removesuffix("\n"), ((42,),)),
+    ("shared-rs-quotient-endpoints", (Path(__file__).resolve().parent.parent /
+      "contracts/numeric-parity-v1/215-checked-literal-quotient-endpoints.atto").read_text(encoding="utf8").removesuffix("\n"), ((42,),)),
     ("signed-division", "fnc main(a:int,b:int):int{return a/b;}",
      ((5,2,2),(-5,2,-2),(5,-2,-2),(-5,-2,2),(9007199254740993,1,9007199254740993),
       (-9223372036854775808,1,-9223372036854775808),(9223372036854775807,3,3074457345618258602))),
@@ -77,7 +264,15 @@ POSITIVE = (
     ("guard-brace-failure", "// False guard executes terminal failure block.\npub fnc main(): int {\n  guard false { return 0; }\n  return 42;\n}", ((0,),)),
     ("guard-keyword-continue", "// Same semantic behavior as brace-continue.atto.\npub fnc main(): int {\n  guard true else\n    return 0;\n  end\n  return 42;\n}", ((42,),)),
     ("guard-keyword-failure", "// False guard executes terminal failure block.\npub fnc main(): int {\n  guard false else\n    return 0;\n  end\n  return 42;\n}", ((0,),)),
-    ("guard-canonical-scalar", "// Canonical AttoLang guard v1: successful guest exit status must be 42.\nfnc bounded(int x): int {\n  guard x > 0 { return 1; }\n  guard x < 10, x neq 5 { return 2; }\n  return 42;\n}\n\npub fnc main(): int {\n  return bounded(3);\n}", ((42,),)),
+    ("guard-canonical-scalar", (Path(__file__).resolve().parent.parent /
+      "contracts/guard-v1/canonical-scalar.atto").read_text(encoding="utf8").removesuffix("\n"), ((42,),)),
+    ("guard-nested-keyword", "fnc main(x:int):int{guard x>0 else guard x eq 0 {^ 9;} ^ 7; end ^ 42;}",
+     ((-1,9),(0,7),(1,42))),
+    ("guard-nested-brace", "fnc main(x:int):int{guard x>0 {guard x eq 0 else ^ 9; end return 7;} return 42;}",
+     ((-1,9),(0,7),(1,42))),
+    ("guard-nested-lazy", "fnc main(x:int):int{guard x eq 1 {guard 9223372036854775807+x eq 0 {return 9;} return 7;} return 42;}",
+     ((1,42),(0,9))),
+    ("guard-nested-error-path-order", "fnc main(x:int):int{guard x eq 1 {guard x neq 0, 1/x eq 0 {return 9;} return 7;} return 42;}", ((1,42),(0,9),(-1,9),(2,7))),
     ("guard-runtime", "fnc main(int a):int{guard a>0 {^ 1;} guard a<10, a neq 5 else return 2; end return 42;}",
      ((0,1),(3,42),(5,2),(11,2),(-1,1))),
     ("guard-lazy-checks", "fnc main(a:int):int{guard a eq 0, 9223372036854775807+a eq 0 {return 7;} return 42;}",
@@ -92,39 +287,6 @@ POSITIVE = (
      ((0,7),(1,42),(2,7))),
     ("user-xor-call", "fnc Xor(a:int,b:int):int{return a+b;} fnc main():int{return Xor(19,23);}",
      ((42,),)),
-    ("option-payload", "fnc value(int x):Option<int>{return Some(x);}"
-     " fnc main(x:int):int{return match<int> value(x) over on Some(n):int -> n, on None:int -> 7, end;}",
-     ((42,42),(0,0),(-9223372036854775808,-9223372036854775808),(9223372036854775807,9223372036854775807))),
-    ("option-none", "fnc value():Option<int>{return None;}"
-     " fnc main():int{return match<int> value() over on Some(n):int -> n, on None:int -> 42, end;}",
-     ((42,),)),
-    ("option-forward", "fnc main(x:int):int{return match<int> forward(x) over on None:int -> 7, on Some(n):int -> n+1, end;}"
-     " fnc forward(x:int):Option<int>{return value(x);} fnc value(x:int):Option<int>{return Some(x);}",
-     ((41,42),(0,1),(-1,0))),
-    ("option-lazy-none", "fnc main(a:int):int{return match<int> None over on Some(n):int -> 9223372036854775807+a, on None:int -> 42, end;}",
-     ((1,42),(2,42))),
-    ("option-lazy-some", "fnc main(a:int):int{return match<int> Some(a) over on Some(n):int -> n, on None:int -> 9223372036854775807+a, end;}",
-     ((1,1),(2,2))),
-    ("option-nested", "fnc main(a:int):int{return match<int> Some(a) over on Some(n):int -> (match<int> Some(n+1) over on Some(m):int -> m+n, on None:int -> 0, end), on None:int -> 7, end;}",
-     ((20,41),(0,1))),
-    ("option-divide-payload", "fnc value(a:int,b:int):Option<int>{return Some(a/b);} fnc main(a:int,b:int):int{return match<int> value(a,b) over on Some(n):int -> n, on None:int -> 7, end;}",
-     ((84,2,42),(-5,2,-2),(0,2,0))),
-    ("option-tag-survives-return", "fnc value(a:int,b:int,c:int):Option<int>{return Some(a/b+c);} fnc main(a:int,b:int,c:int):int{return match<int> value(a,b,c) over on Some(n):int -> n, on None:int -> 7, end;}",
-     ((84,2,0,42),(84,2,7,49))),
-    ("option-lazy-divide", "fnc main(a:int):int{return match<int> None over on Some(n):int -> n/a, on None:int -> 42, end;}",
-     ((0,42),(1,42))),
-    ("trap-scalar", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((2,42),(0,7),(-2,-42))),
-    ("trap-callee", "fnc div(a:int):int{return 84/a;} fnc main(a:int):int{return match<int> trap div(a) over on Err():int -> 7, on Ok(n):int -> n, end;}", ((2,42),(0,7))),
-    ("trap-overflow", "fnc main(a:int):int{return match<int> trap! (9223372036854775807+a) over on Ok(n):int -> n, on Err():int -> 42, end;}", ((0,9223372036854775807),(1,42))),
-    ("trap-ok-passthrough", "fnc main(a:int):int{return match<int> trap Ok(a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((42,42),(0,0))),
-    ("trap-no-stale-status", "fnc main(a:int):int{return (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 41, end)+1;}", ((0,42),(2,43))),
-    ("trap-nested", "fnc main(a:int):int{return match<int> trap! (match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 42, end) over on Ok(m):int -> m, on Err():int -> 7, end;}", ((0,42),(2,42))),
-    ("result-return", "fnc check(a:int):Result<int,Error>{return trap! (84/a);} fnc main(a:int):int{return match<int> check(a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((2,42),(0,7),(-2,-42))),
-    ("result-forward", "fnc main(a:int):int{return match<int> outer(a) over on Err():int -> 7, on Ok(n):int -> n, end;} fnc outer(a:int):Result<int,Error>{return check(a);} fnc check(a:int):Result<int,Error>{return trap! (84/a);}", ((2,42),(0,7))),
-    ("result-passthrough", "fnc check(a:int):Result<int,Error>{return trap! (84/a);} fnc main(a:int):int{return match<int> trap! check(a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((2,42),(0,7))),
-    ("result-outer-catches", "fnc check(a:int):Result<int,Error>{return Ok(84/a);} fnc main(a:int):int{return match<int> trap! check(a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((2,42),(0,7))),
-    ("result-nested-passthrough", "fnc checked(a:int):Result<int,Error>{return trap! (84/a);} fnc wrapped(a:int):Result<int,Error>{return trap! checked(a);} fnc main(a:int):int{return match<int> wrapped(a) over on Ok(n):int -> n, on Err():int -> 42, end;}", ((2,42),(0,42))),
-    ("result-full-payload", "fnc checked(a:int):Result<int,Error>{return Ok(a);} fnc main(a:int):int{return match<int> checked(a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((-9223372036854775808,-9223372036854775808),(9223372036854775807,9223372036854775807),(0,0))),
     ("integer-xor-runtime", "fnc main(a:int,b:int):int{return a ^^ b;}",
      ((11,4,15),(-1,0,-1),(-1,-1,0),(-9223372036854775808,-1,9223372036854775807),(9223372036854775807,-9223372036854775808,-1))),
     ("integer-xor-precedence", "fnc main(a:int,b:int):int{return a+1 ^^ b*2;}",
@@ -133,9 +295,26 @@ POSITIVE = (
      ((11,4,8),(7,7,7))),
     ("integer-xor-caret", "fnc main(a:int,b:int):int{^ (a ^^ b) eq 15 ? 42 : 7;}",
      ((11,4,42),(1,2,7))),
+    ("option-match-endpoints", "fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 7, end;} fnc value(a:int):Option<int>{return Some(a);}", ((0,0),(-9223372036854775808,-9223372036854775808),(9223372036854775807,9223372036854775807))),
+    ("option-match-reversed", "fnc main():int{return match<int> None over on None:int -> 42, on Some(n):int -> 0, end;}", ((42,),)),
+    ("option-match-lazy", "fnc main(a:int):int{return match<int> Some(a) over on Some(n):int -> n, on None:int -> 1/0, end;}", ((42,42),(0,0))),
+    ("option-match-nested", "fnc main(a:int):int{return match<int> Some(a) over on Some(n):int -> match<int> Some(2) over on Some(m):int -> n+m, on None:int -> 0, end, on None:int -> 0, end;}", ((40,42),(0,2))),
+    ("option-match-tag-after-div", "fnc value(a:int):Option<int>{return Some(84/a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 0, end;}", ((2,42),(-2,-42))),
+    ("result-match-local-trap", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 7, end;}", ((2,42),(0,7),(-2,-42))),
+    ("result-match-flat-forward", "fnc main(a:int):int{return match<int> trap value(a) over on Err():int -> 7, on Ok(n):int -> n, end;} fnc value(a:int):Result<int,Error>{return trap! (84/a);}", ((2,42),(0,7))),
+    ("result-match-direct-call", "fnc main(a:int):int{return match<int> value(a) over on Ok(n):int -> n, on Err():int -> 7, end;} fnc value(a:int):Result<int,Error>{return trap! (84/a);}", ((2,42),(0,7))),
+    ("result-match-trap-ok", "fnc main(a:int):int{return match<int> trap! Ok(a) over on Ok(n):int -> n, on Err(_):int -> 7, end;}", ((42,42),(-9223372036854775808,-9223372036854775808))),
+    ("result-match-trap-ok-fault", "fnc main(a:int):int{return match<int> trap! Ok(84/a) over on Ok(n):int -> n, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
+    ("result-match-wildcards", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(_):int -> 42, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
+    ("result-match-lazy", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> n, on Err():int -> 1/0, end;}", ((42,42),(0,0))),
+    ("result-match-nested", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> match<int> trap! (2/0) over on Ok(m):int -> m, on Err():int -> n+2, end, on Err():int -> 0, end;}", ((40,42),(0,2))),
     ("no-args", "fnc main():int{return 42;}", ((42,),)),
 )
 # Exact shared Git blobs, including the final newline added by build().
+SHARED_FIXTURE_BLOBS = {
+    "shared-rs-quotient": "957a6b87cbef0fc942d3dccdfc8ae0e23f7e2400",
+    "shared-rs-quotient-endpoints": "09baea8bbd05b4a3ff9e35433214a035d4b74f65",
+}
 GUARD_FIXTURE_BLOBS = {
     "guard-brace-continue": "fa9dd0394a3ef08f0ecb4ff010e94cc72a859126",
     "guard-brace-failure": "f4cdcada6b147c77a1f0f6ae6469a31ee44f2603",
@@ -144,13 +323,15 @@ GUARD_FIXTURE_BLOBS = {
     "guard-canonical-scalar": "e2344e360ac643e25df7ca14eb01432929cecbe5",
 }
 TRAPS = (
+    ("guard-nested-selected-overflow", "fnc main(x:int):int{guard x eq 1 {guard 9223372036854775807+x eq 0 {return 9;} return 7;} return 42;}", (2,), "i64 add overflow"),
+    ("guard-nested-selected-divzero", "fnc main(x:int):int{guard x neq 0 {guard 1/x eq 0 {return 9;} return 7;} return 42;}", (0,), "i64 division by zero"),
+    ("option-match-propagates-effect", "fnc value(a:int):Option<int>{return Some(84/a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 42, end;}", (0,), "i64 division by zero"),
+    ("result-match-arm-effect", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(n):int -> n, on Err():int -> 1/a, end;}", (0,), "i64 division by zero"),
+    ("result-match-uncaptured-subject", "fnc main(a:int):int{return match<int> Ok(84/a) over on Ok(n):int -> n, on Err():int -> 42, end;}", (0,), "i64 division by zero"),
     ("division-zero", "fnc main(a:int,b:int):int{return a/b;}", (42,0), "i64 division by zero"),
     ("division-overflow", "fnc main(a:int,b:int):int{return a/b;}", (-9223372036854775808,-1), "i64 division overflow"),
     ("division-propagates", "fnc q(a:int,b:int):int{return a/b;} fnc wrap(a:int,b:int):int{return q(a,b)+9223372036854775807;} fnc main(a:int,b:int):int{return wrap(a,b);}", (42,0), "i64 division by zero"),
     ("division-left-error-first", "fnc main(a:int):int{return (1/a)+(9223372036854775807+1);}", (0,), "i64 division by zero"),
-    ("option-payload-division-error", "fnc value(a:int):Option<int>{return Some(42/a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 7, end;}", (0,), "i64 division by zero"),
-    ("option-payload-overflow", "fnc value(a:int):Option<int>{return Some(9223372036854775807+a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 7, end;}", (1,), "i64 add overflow"),
-    ("result-untrapped-fault", "fnc checked(a:int):Result<int,Error>{return Ok(84/a);} fnc main(a:int):int{return match<int> checked(a) over on Ok(n):int -> n, on Err():int -> 42, end;}", (0,), "i64 division by zero"),
     ("overflow-add", "fnc plus(n:int):int{return n+1;}"
      " fnc main(n:int):int{return plus(n);}",
      (9223372036854775807,), "i64 add overflow"),
@@ -169,16 +350,39 @@ TRAPS = (
      (1,), "i64 add overflow"),
     ("bool-xor-left-before-right", "fnc main(a:int):int{return Xor(9223372036854775807+a eq 0,9223372036854775807*a*2 eq 0) ? 42 : 7;}",
      (1,), "i64 add overflow"),
-    ("trap-depth-bypass", "fnc forever(a:int):int{return forever(a);} fnc main(a:int):int{return match<int> trap! forever(a) over on Ok(n):int -> n, on Err():int -> 42, end;}", (1,), "call depth exceeded"),
     ("unbounded-recursion", "fnc always(n:int):int{return always(n);}"
      " fnc main(n:int):int{return always(n);}",
      (1,), "call depth exceeded"),
 )
 INVALID = (
-    ("trap-bang-whitespace-0", "fnc main():int{return match<int> trap!(84/2) over on Ok(n):int -> n, on Err():int -> 7, end;}", "E_BANG_KEYWORD_WHITESPACE"),
-    ("trap-bang-whitespace-1", "fnc main():int{return match<int> trap!42 over on Ok(n):int -> n, on Err():int -> 7, end;}", "E_BANG_KEYWORD_WHITESPACE"),
-    ("trap-bang-whitespace-2", "fnc main():int{return match<int> trap!/*gap*/ (84/2) over on Ok(n):int -> n, on Err():int -> 7, end;}", "E_BANG_KEYWORD_WHITESPACE"),
-    ("trap-bang-whitespace-3", "fnc main():int{return match<int> trap!! (84/2) over on Ok(n):int -> n, on Err():int -> 7, end;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("early-return-int-condition", "fnc main():int{if 1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("early-return-missing-continuation", "fnc main():int{if true then return 42; fi}", "unexpected token"),
+    ("early-return-bool-arm", "fnc main():int{if true then return false; fi return 0;}", "Boolean is not an int"),
+    ("early-return-missing-fi", "fnc main():int{if true then return 42; return 0;}", "unexpected token"),
+    ("named-duplicate", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,a=2);}", "duplicate argument binding"),
+    ("named-unknown", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(z:2,a=4);}", "unknown named argument"),
+    ("named-positional-after", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,2);}", "positional argument cannot follow"),
+    ("named-pair", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:=4,b=2);}", "Pair expressions are unsupported"),
+    ("named-shadow", "fnc f(a:int,b:int):int{return a*10+b;} fnc main(f:int):int{return f(a:4,b=2);}", "named callable target shadowed"),
+    ("integer-and-bool", "fnc main():int{return 1 & false;}", "Boolean is not an int"),
+    ("integer-and-equality-precedence", "fnc main():int{return 12 & 10 eq 8;}", "Boolean is not an int"),
+    ("integer-and-double-separated", "fnc main():int{return 12 & & 10;}", "expected callable expression"),
+    ("wide-entry", "fnc main(a:int,b:int,c:int,d:int,e:int):int{return e;}", "function parameter budget exceeded"),
+    ("wide-helper", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int,i:int):int{return i;} fnc main():int{return 42;}", "function parameter budget exceeded"),
+    ("wide-call", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return h;} fnc main():int{return f(1,2,3,4,5,6,7,8,9);}", "call argument budget exceeded"),
+    ("result-match-duplicate", "fnc main():int{return match<int> Ok(42) over on Ok(n):int -> n, on Ok(m):int -> m, end;}", "duplicate Result match arm"),
+    ("result-match-wildcard-scope", "fnc main():int{return match<int> Ok(42) over on Ok(_):int -> _, on Err(_):int -> 0, end;}", "unknown parameter"),
+    ("result-match-error-binding", "fnc main():int{return match<int> Ok(42) over on Ok(n):int -> n, on Err(e):int -> 0, end;}", "Err binding requires nominal Error payload lowering"),
+    ("result-match-scope", "fnc main():int{return match<int> Ok(42) over on Ok(n):int -> n, on Err():int -> n, end;}", "unknown parameter"),
+    ("result-match-wrong-family", "fnc main():int{return match<int> Some(42) over on Ok(n):int -> n, on Err():int -> 0, end;}", "Result match requires Result subject"),
+    ("option-match-duplicate", "fnc main():int{return match<int> Some(42) over on Some(n):int -> n, on Some(m):int -> m, end;}", "duplicate Option match arm"),
+    ("option-match-scope", "fnc main():int{return match<int> None over on Some(n):int -> n, on None:int -> n, end;}", "unknown parameter"),
+    ("option-match-not-callable", "fnc main():int{return match<int> Some(42) over on Some(n):int -> n(), on None:int -> 0, end;}", "Option payload is not callable"),
+    ("option-match-bool-arm", "fnc main():int{return match<int> Some(42) over on Some(n):int -> true, on None:int -> 0, end;}", "Boolean is not an int"),
+    ("option-match-scalar-subject", "fnc main():int{return match<int> f() over on Some(n):int -> n, on None:int -> 0, end;} fnc f():int{return 42;}", "scalar Option call type mismatch"),
+    ("nested-guard-fallthrough", "fnc main():int{guard true {guard false {return 7;}} return 42;}", "unexpected token"),
+    ("nested-guard-bool-return", "fnc main():int{guard true {guard false {return true;} return 7;} return 42;}", "Boolean is not an int"),
+    ("nested-guard-failure-no-return", "fnc main():int{guard true else guard false {} return 7; end return 42;}", "guard_failure_requires_return"),
     ("division-bool-left", "fnc main():int{return true/2;}", "Boolean is not an int"),
     ("division-bool-right", "fnc main():int{return 2/false;}", "Boolean is not an int"),
     ("logical-int-left", "fnc main():int{return 1 && true ? 42 : 7;}", "condition_not_bool"),
@@ -204,21 +408,6 @@ INVALID = (
     ("integer-xor-equality-precedence", "fnc main():int{return 11 ^^ 4 eq 15 ? 42 : 7;}", "Boolean is not an int"),
     ("integer-xor-spaced", "fnc main():int{return 11 ^ ^ 4;}", "single caret is only a return statement"),
     ("integer-xor-infix-caret", "fnc main():int{return 11 ^ 4;}", "single caret is only a return statement"),
-    ("option-bool-payload", "fnc value():Option<int>{return Some(true);} fnc main():int{return 42;}", "Boolean is not an int"),
-    ("option-entry", "fnc main():Option<int>{return None;}", "native entry must return int"),
-    ("option-as-int", "fnc value():Option<int>{return None;} fnc main():int{return value();}", "callable Option result type mismatch"),
-    ("int-as-option", "fnc value():int{return 42;} fnc main():int{return match<int> value() over on Some(n):int -> n, on None:int -> 7, end;}", "callable Option result type mismatch"),
-    ("option-duplicate", "fnc main():int{return match<int> None over on None:int -> 1, on None:int -> 2, end;}", "duplicate Option match arm"),
-    ("option-payload-outside-arm", "fnc main():int{return match<int> Some(42) over on Some(n):int -> n, on None:int -> n, end;}", "unknown parameter"),
-    ("option-payload-not-callable", "fnc main():int{return match<int> Some(42) over on Some(n):int -> n(), on None:int -> 0, end;}", "Option payload is not callable"),
-    ("trap-error-binding", "fnc main():int{return match<int> trap! (1/0) over on Ok(n):int -> n, on Err(e):int -> 42, end;}", "guest Error object binding is unsupported"),
-    ("trap-option-rejection", "fnc v():Option<int>{return None;} fnc main():int{return match<int> trap v() over on Ok(n):int -> n, on Err():int -> 42, end;}", "callable Option result type mismatch"),
-    ("trap-bool-rejection", "fnc main():int{return match<int> trap true over on Ok(n):int -> n, on Err():int -> 42, end;}", "Boolean is not an int"),
-    ("result-scalar-confusion", "fnc checked():Result<int,Error>{return Ok(42);} fnc main():int{return checked();}", "callable Result type mismatch"),
-    ("result-option-confusion", "fnc checked():Result<int,Error>{return Ok(42);} fnc main():int{return match<int> checked() over on Some(n):int -> n, on None:int -> 0, end;}", "callable Option result type mismatch"),
-    ("scalar-result-confusion", "fnc checked():int{return 42;} fnc main():int{return match<int> checked() over on Ok(n):int -> n, on Err():int -> 0, end;}", "callable Result type mismatch"),
-    ("result-entry", "fnc main():Result<int,Error>{return Ok(42);}", "native entry must return int"),
-    ("result-error-type", "fnc checked():Result<int,string>{return Ok(42);} fnc main():int{return 42;}", "unexpected token"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
     ("bare-record-arm", "fnc main():int{return true ? {status:42} : 7;}", "E_VALUE_ARM"),
@@ -251,10 +440,13 @@ DRIVER = r"""#include <errno.h>
 #include <string.h>
 extern int64_t oresforge_entry(PARAMS);
 struct result_pair { int64_t value; uint64_t status; };
+struct outcome { int64_t value; uint64_t tag; uint64_t effect; };
+extern void oresforge_entry_effect(EFFECT_PARAMS);
 extern struct result_pair oresforge_entry_checked(PARAMS);
 int main(int argc,char **argv) {
  int checked = argc>1 && strcmp(argv[1],"--checked")==0;
- if (checked) { --argc; ++argv; }
+ int effect = argc>1 && strcmp(argv[1],"--effect")==0;
+ if (checked || effect) { --argc; ++argv; }
  if (argc!=COUNT+1)return 2;
  int64_t v[4]={0,0,0,0};
  (void)v; /* zero-argument native entries do not consume the array */
@@ -263,6 +455,17 @@ int main(int argc,char **argv) {
   const long long val=strtoll(argv[i+1],&end,10);
   if(errno||!*argv[i+1]||*end)return 3;
   v[i]=(int64_t)val;
+ }
+ if (effect) {
+  struct outcome result={-1,UINT64_MAX,UINT64_MAX};
+  oresforge_entry_effect(EFFECT_ARGS);
+  for (int iteration=0; iteration<8; ++iteration) {
+   struct outcome again={-1,UINT64_MAX,UINT64_MAX};
+   oresforge_entry_effect(REPEAT_ARGS);
+   if (again.value!=result.value || again.tag!=result.tag || again.effect!=result.effect) return 6;
+  }
+  if(printf("%" PRId64 " %" PRIu64 " %" PRIu64 "\n",result.value,result.tag,result.effect)<0)return 4;
+  return fflush(stdout)==0?0:5;
  }
  if (checked) {
   const struct result_pair result=oresforge_entry_checked(ARGS);
@@ -292,7 +495,7 @@ def execute(args,cwd,timeout=10):
 def require(value,message):
     if not value:raise RuntimeError(message)
 
-def build(compiler,cc,root,label,source,param_count):
+def build(compiler,cc,root,label,source,param_count,result_entry=False,option_entry=False):
     file=root/"entry.atto"
     file.write_text(source+"\n",encoding="utf8")
     emit=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
@@ -301,18 +504,89 @@ def build(compiler,cc,root,label,source,param_count):
     asm=emit.stdout.decode("ascii")
     require("  call .Lores_fn_" in asm or "call ." not in asm,
             "native call syntax invalid in "+label)
-    require(".Lores_depth:" in asm and ".Lores_overflow:" in asm and
+    require(".Lores_depth:" in asm and ".Lores_return_effect:" in asm and ".Lores_return_variant:" in asm and
             len(asm)<5000000,"no bounded native call frame "+label)
     (root/"entry.s").write_text(asm,encoding="ascii")
     signature=", ".join("int64_t" for _ in range(param_count)) or "void"
     arguments=", ".join("v[%d]"%i for i in range(param_count))
-    driver=DRIVER.replace("PARAMS",signature).replace("COUNT",str(param_count)).replace("ARGS",arguments)
+    driver=DRIVER
+    if result_entry or option_entry:
+        symbol="oresforge_entry_option" if option_entry else "oresforge_entry_result"
+        other="oresforge_entry_result" if option_entry else "oresforge_entry_option"
+        require(".globl "+symbol+"\n" in asm and
+                ".globl "+other+"\n" not in asm and
+                ".globl oresforge_entry\n" not in asm and
+                ".globl oresforge_entry_checked\n" not in asm,
+                "tagged entry must not expose an incompatible ABI "+label)
+        driver=driver.replace("extern int64_t oresforge_entry(PARAMS);","")
+        driver=driver.replace("oresforge_entry_checked",symbol)
+        driver=driver.replace("const int64_t result=oresforge_entry(ARGS);","const int64_t result=0;")
+    effect_params="struct outcome *"+(", "+signature if param_count else "")
+    suffix=", "+arguments if param_count else ""
+    driver=driver.replace("EFFECT_PARAMS",effect_params).replace("EFFECT_ARGS","&result"+suffix).replace("REPEAT_ARGS","&again"+suffix)
+    driver=driver.replace("PARAMS",signature).replace("COUNT",str(param_count)).replace("ARGS",arguments)
     (root/"driver.c").write_text(driver,encoding="ascii")
     executable=root/"native"
     link=execute([cc,"-std=c11","-Wall","-Wextra","-Werror",
                   str(root/"driver.c"),str(root/"entry.s"),"-o",str(executable)],root)
     require(link.returncode==0,"link failed "+label+": "+link.stderr.decode(errors="replace"))
     return file,executable,asm
+
+def verify_shared_debit(compiler, cc, root):
+    corpus = (Path(__file__).resolve().parent.parent /
+              "contracts/atto-xo-checked-debit-v1/cases.tsv").read_bytes()
+    blob = hashlib.sha1(b"blob " + str(len(corpus)).encode("ascii") +
+                        b"\0" + corpus).hexdigest()
+    require(blob == "6831dbd0c18eeaa2078fa5f3e324d0f88b40771e",
+            "shared debit corpus drift")
+    cases = {
+        "normal": ("42", None),
+        "control": ("43", None),
+        "max-valid": ("42", None),
+        "fee-overflow": ("overflow", b"i64 add overflow"),
+        "notional-overflow": ("overflow", b"i64 mul overflow"),
+        "overflow-cancel": ("overflow", b"i64 add overflow"),
+        "overflow-dead-result": ("overflow", b"i64 mul overflow"),
+    }
+    seen = set()
+    values = overflows = 0
+    for line in corpus.decode("utf8").splitlines():
+        fields = line.split("|")
+        require(len(fields) == 8, "malformed debit corpus row")
+        label, expected, _, _, _, _, _, source = fields
+        require(label in cases and label not in seen, "unexpected debit case " + label)
+        seen.add(label)
+        outcome, diagnostic = cases[label]
+        require(expected == outcome, "debit oracle drift " + label)
+        file, exe, asm = build(compiler, cc, root, label, source, 0)
+        require(file.read_bytes() == (source + "\n").encode("utf8"),
+                "guest bytes changed " + label)
+        require("  call .Lores_fn_" in asm, "missing real debit call " + label)
+        host = execute([compiler, "run-calls", str(file)], root)
+        native = execute([str(exe)], root)
+        checked = execute([str(exe), "--checked"], root)
+        if diagnostic is None:
+            value = (outcome + "\n").encode("ascii")
+            require((host.returncode, host.stdout, host.stderr) == (0, value, b""),
+                    "debit interpreter value mismatch " + label)
+            require((native.returncode, native.stdout, native.stderr) == (0, value, b""),
+                    "debit native value mismatch " + label)
+            require((checked.returncode, checked.stdout, checked.stderr) ==
+                    (0, (outcome + " 0\n").encode("ascii"), b""),
+                    "debit checked value mismatch " + label)
+            values += 1
+        else:
+            require(host.returncode == 1 and host.stdout == b"" and diagnostic in host.stderr,
+                    "debit interpreter overflow mismatch " + label)
+            require(native.returncode == -signal.SIGILL and native.stdout == b""
+                    and native.stderr == b"", "debit native trap mismatch " + label)
+            require((checked.returncode, checked.stdout, checked.stderr) ==
+                    (0, b"0 65537\n", b""), "debit checked fault mismatch " + label)
+            overflows += 1
+    require(seen == set(cases) and (values, overflows) == (3, 4),
+            "incomplete shared debit execution")
+    print("ATTO_XO_DEBIT_NATIVE_PASS values=3 overflow=4")
+    return values, overflows
 
 def main():
     a=argparse.ArgumentParser()
@@ -326,15 +600,97 @@ def main():
     positives=negatives=0
     with tempfile.TemporaryDirectory(prefix="oresforge-native-calls-") as tmp:
         root=Path(tmp)
+        debit_values, debit_overflows = verify_shared_debit(compiler, cc, root)
+        positives += debit_values
+        negatives += debit_overflows
+        for label,kind,source,cases in EFFECT_CASES:
+            count=len(cases[0])-3
+            require(0<=count<=4 and all(len(row)==count+3 for row in cases),
+                    "malformed effect vector arity "+label)
+            file,exe,_=build(compiler,cc,root,label,source,count,
+                             result_entry=kind=="result",option_entry=kind=="option")
+            for row in cases:
+                inp=row[:-3]
+                expected=(" ".join(map(str,row[-3:]))+"\n").encode()
+                host=execute([compiler,"run-effect-calls",str(file),*map(str,inp)],root)
+                native=execute([str(exe),"--effect",*map(str,inp)],root)
+                require((host.returncode,host.stdout,host.stderr)==(0,expected,b""),
+                        "effect host mismatch "+label+"/"+repr(inp))
+                require((native.returncode,native.stdout,native.stderr)==(0,expected,b""),
+                        "effect native mismatch "+label+"/"+repr(inp))
+                if row[-1]!=0 and kind!="int":
+                    legacy=execute([str(exe),"--checked",*map(str,inp)],root)
+                    require(legacy.returncode==-signal.SIGILL and not legacy.stdout,
+                            "escaping effect must not become a tagged return "+label)
+                positives+=1
+        for label,source,cases in OPTION_CASES:
+            count=len(cases[0])-2
+            file,exe,_=build(compiler,cc,root,label,source,count,option_entry=True)
+            for row in cases:
+                inp=row[:-2]
+                expected=(str(row[-2])+" "+str(row[-1])+"\n").encode()
+                host=execute([compiler,"run-option-calls",str(file),*map(str,inp)],root)
+                native=execute([str(exe),"--checked",*map(str,inp)],root)
+                require((host.returncode,host.stdout,host.stderr)==(0,expected,b""),
+                        "scalar Option host mismatch "+label)
+                require((native.returncode,native.stdout,native.stderr)==(0,expected,b""),
+                        "scalar Option native mismatch "+label)
+                for mode in ("run-calls","run-result-calls"):
+                    wrong=execute([compiler,mode,str(file),*map(str,inp)],root)
+                    require(wrong.returncode==1 and not wrong.stdout,
+                            "Option must not leak through wrong typed host API")
+                positives+=1
+        for label,source,diagnostic in OPTION_INVALID:
+            file=root/"option-invalid.atto"
+            file.write_text(source+"\n",encoding="utf8")
+            failure=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
+            require(failure.returncode==1 and not failure.stdout and diagnostic.encode() in failure.stderr,
+                    "invalid Option emitted assembly "+label+": "+failure.stderr.decode(errors="replace"))
+            negatives+=1
+        for label,source,cases in RESULT_CASES:
+            count=len(cases[0])-2
+            file,exe,_=build(compiler,cc,root,label,source,count,result_entry=True)
+            for row in cases:
+                inp=row[:-2]
+                expected=(str(row[-2])+" "+str(row[-1])+"\n").encode()
+                host=execute([compiler,"run-result-calls",str(file),*map(str,inp)],root)
+                native=execute([str(exe),"--checked",*map(str,inp)],root)
+                require((host.returncode,host.stdout,host.stderr)==(0,expected,b""),
+                        "scalar trap host mismatch "+label)
+                require((native.returncode,native.stdout,native.stderr)==(0,expected,b""),
+                        "scalar trap native mismatch "+label)
+                wrong=execute([compiler,"run-calls",str(file),*map(str,inp)],root)
+                require(wrong.returncode==1 and not wrong.stdout and b"requires run-result-calls" in wrong.stderr,
+                        "Result must not leak through scalar host API")
+                positives+=1
+        file,exe,_=build(compiler,cc,root,"trap-depth",
+            "fnc recurse(n:int):int{return recurse(n);} fnc main(n:int):Result<int,Error>{return trap! recurse(n);}",
+            1,result_entry=True)
+        host=execute([compiler,"run-result-calls",str(file),"1"],root)
+        native=execute([str(exe),"--checked","1"],root)
+        require(host.returncode==1 and not host.stdout and b"call depth exceeded" in host.stderr,
+                "trap must not swallow host depth fault")
+        require(native.returncode==-signal.SIGILL and not native.stdout,
+                "trap must not swallow native depth fault")
+        negatives+=1
+        for label,source,diagnostic in RESULT_INVALID:
+            file=root/"result-invalid.atto"
+            file.write_text(source+"\n",encoding="utf8")
+            failure=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
+            require(failure.returncode==1 and not failure.stdout and diagnostic.encode() in failure.stderr,
+                    "invalid Result emitted assembly "+label+": "+failure.stderr.decode(errors="replace"))
+            negatives+=1
         for label,source,cases in POSITIVE:
             number=len(cases[0])-1
             file,exe,asm=build(compiler,cc,root,label,source,number)
-            if label in GUARD_FIXTURE_BLOBS:
+            if label in GUARD_FIXTURE_BLOBS or label in SHARED_FIXTURE_BLOBS:
                 data=file.read_bytes()
                 blob=hashlib.sha1(b"blob "+str(len(data)).encode("ascii")+b"\0"+data).hexdigest()
-                require(blob==GUARD_FIXTURE_BLOBS[label],"shared guard fixture drift "+label)
+                require(blob==({**GUARD_FIXTURE_BLOBS, **SHARED_FIXTURE_BLOBS})[label],"shared fixture drift "+label)
             if label in ("factorial","fibonacci","mutual","nested"):
                 require(asm.count("  call .Lores_fn_")>=1,"missing real native call "+label)
+            if label.startswith("integer-and-"):
+                require("  andq " in asm,"missing native integer and instruction "+label)
             if label.startswith("integer-xor-"):
                 require("  xorq " in asm,"missing native integer xor instruction "+label)
             if label in ("factorial","lazy"):

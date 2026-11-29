@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -17,7 +18,15 @@ struct Program {
   std::size_t parameter_count = 0;
 };
 void verify(const Program&);
+// Checked shared scalar semantics for trusted execution engines.
+std::int64_t evaluate_scalar_binary(Op,std::int64_t,std::int64_t);
 std::int64_t interpret(const Program&);
 std::int64_t interpret(const Program&,std::span<const std::int64_t> args);
+// Host diagnostic hook for bounded straight-line IR (not suspend-safe actor execution).
+std::int64_t interpret_metered(const Program&,std::span<const std::int64_t> args,
+    const std::function<void(std::uint64_t,bool)>& on_checkpoint);
+// Trusted pre-instruction hook; includes terminal Return, unlike diagnostic metering.
+std::int64_t interpret_precharged(const Program&,std::span<const std::int64_t>,
+    const std::function<void()>& before_instruction);
 std::string dump_ir(const Program&);
 }
