@@ -2,6 +2,7 @@
 #include "compiler/readonly_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/index_declarations_v1.hpp"
 #include "compiler/source_input.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
@@ -32,19 +33,9 @@ int main(int argc,char** argv) {
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
-    if (argc == 3 && std::string(argv[1]) == "ir-alloc") {
-      const auto model = oresforge::alloc_experiment::parse(read_file(argv[2]));
-      std::cout << oresforge::alloc_experiment::dump_ir(model);
-      std::cout.flush();
-      return 0;
-    }
-    if (alloc_asm) {
-      const auto arch = oresforge::parse_arch(argv[2]);
-      if (arch != oresforge::Arch::X86_64)
-        throw std::runtime_error("allocation native profile supports only x86_64");
-      const auto model = oresforge::alloc_experiment::parse(read_file(argv[3]));
-      std::cout << oresforge::alloc_experiment::emit_x86_64(
-          model, optimization.escape == "safe");
+    if(argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
+      const auto facts=oresforge::index_facts::emit(read_file(argv[2]),argv[3]);
+      std::cout<<facts;
       std::cout.flush();
       return 0;
     }
@@ -54,8 +45,10 @@ int main(int argc,char** argv) {
       const auto source=read_file(argv[2]);
       if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string::npos)
         throw std::runtime_error("invalid exact-byte source");
-      const auto program=oresforge::calls::parse_root_declarations(source);
-      oresforge::calls::verify(program);
+      const auto program=oresforge::calls::parse_index_root(source);
+      const auto& main=program.functions.at(static_cast<std::size_t>(program.entry));
+      if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_option || main.returns_scalar_result)
+        throw std::runtime_error("index profile requires main(): int");
       const auto identifier=[](std::string_view text) {
         const auto first=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';};
         if(text.empty()||text.size()>128||!first(text.front()))return false;
@@ -74,6 +67,22 @@ int main(int argc,char** argv) {
         }
       }
       std::cout<<rows.str();
+      std::cout.flush();
+      return 0;
+    }
+    if (argc == 3 && std::string(argv[1]) == "ir-alloc") {
+      const auto model = oresforge::alloc_experiment::parse(read_file(argv[2]));
+      std::cout << oresforge::alloc_experiment::dump_ir(model);
+      std::cout.flush();
+      return 0;
+    }
+    if (alloc_asm) {
+      const auto arch = oresforge::parse_arch(argv[2]);
+      if (arch != oresforge::Arch::X86_64)
+        throw std::runtime_error("allocation native profile supports only x86_64");
+      const auto model = oresforge::alloc_experiment::parse(read_file(argv[3]));
+      std::cout << oresforge::alloc_experiment::emit_x86_64(
+          model, optimization.escape == "safe");
       std::cout.flush();
       return 0;
     }
@@ -164,6 +173,13 @@ int main(int argc,char** argv) {
       const auto source=read_file(argv[3]);
       const auto assembly=oresforge::readonly_native::compile(source,oresforge::parse_arch(argv[2]));
       std::cout<<assembly;
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-actor-blocks-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::parse_runtime_source(read_file(argv[3]));
+      std::cout<<oresforge::emit_actor_blocks_asm(program,target);
       std::cout.flush();
       return 0;
     }

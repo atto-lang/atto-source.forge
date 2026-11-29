@@ -125,6 +125,51 @@ int main() {
   assert(task.task_state()==ActorStackDomain::TaskState::Finished);
   task.stop();
 
+  // An old cancelled continuation cannot affect a replacement stack domain
+  // of the same logical actor ID. Host-only; no guest continuation ABI claim.
+  {
+    const auto before = process_budget.reserved();
+    ActorStackDomain old_domain(902,128*1024,2048);
+    ActorHeapHandle old_handle;
+    int old_phases=0, old_drops=0, new_phases=0, new_drops=0;
+    assert(old_domain.start_task([&](ActorStackDomain& d) {
+      struct Guard {int& n; ~Guard(){++n;}} guard{old_drops};
+      old_handle=d.allocate(1);
+      ++old_phases;
+      d.yield();
+      ++old_phases;
+    })==ActorStackDomain::TaskState::Suspended);
+    old_domain.request_cancel();
+    bool old_cancelled=false;
+    try { (void)old_domain.resume_task(); }
+    catch(const ActorStackDomain::Cancelled&) {old_cancelled=true;}
+    assert(old_cancelled && old_phases==1 && old_drops==1);
+    old_domain.stop();
+    assert(process_budget.reserved()==before);
+    ActorStackDomain replacement(902,128*1024,2048);
+    assert(replacement.start_task([&](ActorStackDomain& d) {
+      struct Guard {int& n; ~Guard(){++n;}} guard{new_drops};
+      const auto current=d.allocate(1);
+      const std::uint8_t value=42;
+      d.write(current,0,&value,1);
+      std::uint8_t observed=0;
+      rejected([&]{d.read(old_handle,0,&observed,1);});
+      ++new_phases;
+      d.yield();
+      d.read(current,0,&observed,1);
+      assert(observed==42);
+      ++new_phases;
+    })==ActorStackDomain::TaskState::Suspended);
+    rejected([&]{old_domain.resume_task();});
+    rejected([&]{old_domain.request_cancel();});
+    assert(old_phases==1 && old_drops==1 && new_phases==1 && new_drops==0);
+    assert(replacement.task_state()==ActorStackDomain::TaskState::Suspended);
+    assert(replacement.resume_task()==ActorStackDomain::TaskState::Finished);
+    assert(new_phases==2 && new_drops==1);
+    replacement.stop();
+    assert(process_budget.reserved()==before);
+  }
+
   // Direct turn callbacks cannot misuse the suspension-only entrypoint.
   ActorStackDomain one_shot(901,128*1024,1024);
   one_shot.run_turn([&](auto& d){rejected([&]{d.yield();});});

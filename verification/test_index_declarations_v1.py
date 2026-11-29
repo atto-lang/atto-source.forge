@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from index_declarations_v1 import facts, run, unit_ok
+from index_declarations_adapter_v1 import facts, run, unit_ok
 
 CHAIN = b"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n"
 ROWS = b"F\tincrement\t1\tint\nP\tinput\nF\ttwice\t1\tint\nP\tinput\nF\tmain\t0\tint\n"
@@ -78,6 +78,8 @@ def compiler_test(compiler):
         output = run(compiler, src, "src/scalar_chain.atto")
         assert projection(output) == projection(facts(CHAIN, "src/scalar_chain.atto", ROWS))
         assert run(compiler, src, "src/scalar_chain.atto") == output
+        native=subprocess.check_output([str(compiler.resolve()),"--index-facts-v1",str(src),"src/scalar_chain.atto"],timeout=30).decode()
+        assert [json.loads(x) for x in native.splitlines()] == [json.loads(x) for x in output.splitlines()]
         assert subprocess.check_output(command, timeout=30) == before
         for bad in (b"fnc main():int{return missing();}",
                     b"use namespace demo; fnc main():int{return 0;}"):

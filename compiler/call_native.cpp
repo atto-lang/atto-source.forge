@@ -78,10 +78,10 @@ std::size_t source_for_formal(const Node& node,std::size_t formal) {
 class Parser {
  public:
   explicit Parser(std::string_view text) : text_(text) { next(); }
-  Module parse(bool root_only = false) {
+  Module parse(bool index_root=false) {
     bool has_namespace=false;
     if(take("use")) {
-      if(root_only) fail("index declaration profile requires root namespace");
+      if(index_root) fail("index profile does not retain namespace identity");
       expect("namespace"); (void)identifier(); expect(";");
       has_namespace=true;
     }
@@ -195,7 +195,7 @@ class Parser {
         // Only trap is admitted by this restricted native-call frontend.
         // Other keywords keep their existing fail-closed lowering gates.
         if (word=="trap") ++at_;
-        else if (word=="take" || word=="move")
+        else if (word=="take" || word=="move" || word=="copy" || word=="share" || word=="borrow")
           throw std::runtime_error("BANG_KEYWORD_NATIVE_CALL_UNSUPPORTED: typed lowering required at byte "+std::to_string(begin));
       }
     } else if (digit(c)) {
@@ -1111,11 +1111,13 @@ Module parse(std::string_view source) {
   oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source).parse();
 }
-Module parse_root_declarations(std::string_view source) {
-  if (source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
+Module parse_index_root(std::string_view source) {
+  if(source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
   oresforge::source::validate_utf8(source);
   oresforge::source::reject_unlowered_topic_publish(source);
-  return Parser(source).parse(true);
+  auto module=Parser(source).parse(true);
+  verify(module);
+  return module;
 }
 void verify(const Module& m) {
   if(m.entry<0 || static_cast<std::size_t>(m.entry)>=m.functions.size())

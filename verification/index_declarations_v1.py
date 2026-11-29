@@ -1,97 +1,62 @@
-"""Host facts-v1 adapter for checked Forge native-call declaration rows."""
-import argparse
+"""Real Forge compiler CLI and independent source-digest reference."""
 import hashlib
 import json
-from pathlib import Path
-import re
+import pathlib
 import subprocess
+import sys
 import tempfile
 
-from static_facts_v0 import exact_source
+compiler = str(pathlib.Path(sys.argv[1]).resolve())
+chain = b"fnc increment(int input): int { return input + 1; }\nfnc twice(int input): int { return input + input; }\nfnc main(): int { return twice(increment(10)); }\n"
+digest = "0f1e58f6498709a43f27e086211ab9cf9290ea8b01ec2c7678326669c1472ea6"
+if not hashlib.sha256(chain).hexdigest() == digest: raise RuntimeError('canonical source digest drift')
 
-NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,127}", re.ASCII)
-COMPONENT = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+def run(*args):
+    return subprocess.run([compiler,*map(str,args)],capture_output=True,timeout=30)
 
-
-def unit_ok(unit):
-    return (isinstance(unit, str) and 6 <= len(unit) <= 512
-            and unit.endswith(".atto")
-            and all(p not in (".", "..") and COMPONENT.fullmatch(p)
-                    for p in unit.split("/")))
-
-
-def facts(source, unit, rows):
-    if not unit_ok(unit):
-        raise ValueError("invalid logical .atto unit")
-    if len(source) > 1048576 or source.startswith(b"\xef\xbb\xbf") or b"\0" in source:
-        raise ValueError("invalid exact-byte source")
-    text = source.decode("utf-8", errors="strict")
-    if len(rows) > 1048576 or not rows.endswith(b"\n"):
-        raise ValueError("invalid declaration stream size or framing")
-    lines = iter(rows[:-1].decode("ascii", errors="strict").split("\n"))
-    records = [dict(kind="unit", schema="atto-index-facts-v1", unit=unit,
-                    source_sha256=hashlib.sha256(source).hexdigest(),
-                    compiler="atto-source.forge", compiler_version="forge-declarations-v1",
-                    compiler_git_sha=None, outcome="accepted", diagnostic=None,
-                    precision="none", lines=len(text.splitlines()))]
-    seen = set()
-    for row in lines:
-        f = row.split("\t")
-        if (len(f) != 4 or f[0] != "F" or not NAME.fullmatch(f[1])
-                or not re.fullmatch(r"0|[1-9][0-9]{0,2}", f[2])
-                or f[3] not in ("int", "bool")):
-            raise ValueError("invalid compiler declaration row")
-        _, name, arity, ret = f
-        arity = int(arity)
-        if arity > 128 or name in seen or len(seen) >= 512:
-            raise ValueError("ambiguous or oversized function inventory")
-        seen.add(name)
-        identity = f"{name}/{arity}"
-        records.append(dict(kind="function", id=identity, qname=name, arity=arity,
-                            owner="top", ret=ret, suspends=False, line=0, col=0,
-                            end_line=0, coverage="partial",
-                            gaps=["body-not-exported", "spans-not-exported"], rejected=None))
-        params = set()
-        for i in range(arity):
-            p = next(lines, "").split("\t")
-            if len(p) != 2 or p[0] != "P" or not NAME.fullmatch(p[1]) or p[1] in params:
-                raise ValueError("invalid compiler parameter row")
-            param = p[1]
-            params.add(param)
-            records.append({"kind": "binding", "id": f"{identity}#{param}@0",
-                            "fn": identity, "name": param, "type": "int", "mutable": False,
-                            "role": "param", "param_index": i, "line": 0, "col": 0})
-    if "main" not in seen:
-        raise ValueError("missing compiler entry")
-    return "".join(json.dumps(r, separators=(",", ":")) + "\n" for r in records)
-
-
-def run(compiler, source, unit):
-    if not unit_ok(unit):
-        raise ValueError("invalid logical .atto unit")
-    data = exact_source(source)
-    if len(data) > 1048576 or data.startswith(b"\xef\xbb\xbf") or b"\0" in data:
-        raise ValueError("invalid exact-byte source")
-    data.decode("utf-8", errors="strict")
-    with tempfile.TemporaryDirectory(prefix="forge-index-v1-") as directory:
-        staged = Path(directory) / "unit.atto"
-        staged.write_bytes(data)
-        staged.chmod(0o400)
-        result = subprocess.run([str(compiler.resolve(strict=True)), "index-declaration-rows-v1",
-                                 str(staged)], capture_output=True, timeout=30, check=True)
-        if staged.read_bytes() != data:
-            raise ValueError("compiler changed staged source")
-        return facts(data, unit, result.stdout)
-
-
-def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--compiler", type=Path, required=True)
-    p.add_argument("--source", type=Path, required=True)
-    p.add_argument("--unit", required=True)
-    args = p.parse_args()
-    print(run(args.compiler, args.source, args.unit), end="")
-
-
-if __name__ == "__main__":
-    main()
+with tempfile.TemporaryDirectory() as tmp:
+    source = pathlib.Path(tmp)/"main.atto"
+    source.write_bytes(chain)
+    ordinary = run("emit-call-asm","x86_64",source)
+    assert ordinary.returncode == 0 and ordinary.stdout, ordinary.stderr
+    indexed = run("--index-facts-v1",source,"src/scalar_chain.atto")
+    assert indexed.returncode == 0, indexed.stderr
+    head,*records = [json.loads(line) for line in indexed.stdout.splitlines()]
+    assert head["schema"] == "atto-index-facts-v1" and head["compiler"] == "atto-source.forge"
+    assert head["unit"] == "src/scalar_chain.atto" and head["source_sha256"] == digest
+    assert head["outcome"] == "accepted" and head["precision"] == "none"
+    fs = [x for x in records if x["kind"] == "function"]
+    ps = [x for x in records if x["kind"] == "binding"]
+    assert len(records) == 5
+    assert [(x["id"],x["qname"],x["arity"],x["owner"],x["ret"],x["suspends"]) for x in fs] == [
+        ("increment/1","increment",1,"top","int",False),
+        ("twice/1","twice",1,"top","int",False),("main/0","main",0,"top","int",False)]
+    assert all(x["coverage"] == "partial" and x["gaps"] and x["rejected"] is None for x in fs)
+    assert [(x["id"],x["fn"],x["name"],x["type"],x["param_index"],x["mutable"],x["role"]) for x in ps] == [
+        ("increment/1#input@0","increment/1","input","int",0,False,"param"),
+        ("twice/1#input@0","twice/1","input","int",0,False,"param")]
+    assert indexed.stdout == run("--index-facts-v1",source,"src/scalar_chain.atto").stdout
+    assert ordinary.stdout == run("emit-call-asm","x86_64",source).stdout
+    for unit in ["../main.atto","/main.atto","src//main.atto","src/a:b.atto","a\\b.atto","main.ores"]:
+        rejected=run("--index-facts-v1",source,unit)
+        assert rejected.returncode != 0 and not rejected.stdout, unit
+    for bad in [
+        b"fnc hidden(): int { return missing; } fnc main(): int { return 0; }",
+        b"use namespace demo; fnc main(): int { return 0; }",
+        b"fnc main(int x): int { return x; }",
+        b"fnc main(): int { return missing(1); }",
+        b"fnc f(int x): int { return x; } fnc f(int y): int { return y; } fnc main(): int { return 0; }",
+        b"\xef\xbb\xbf"+chain,chain+b"\x00",chain+b"\xff"
+    ]:
+        source.write_bytes(bad)
+        rejected=run("--index-facts-v1",source,"main.atto")
+        assert rejected.returncode != 0 and not rejected.stdout, bad
+    # Hash block/padding boundaries using independently generated comments
+    # on a compiler-accepted scalar program; no source metadata guessed.
+    for n in list(range(131))+[255,256,257,511,512,513,1024,4096,65536]:
+        raw=b"//"+b"x"*n+b"\n"+chain
+        source.write_bytes(raw)
+        out=run("--index-facts-v1",source,"main.atto")
+        assert out.returncode == 0, (n,out.stderr)
+        assert json.loads(out.stdout.splitlines()[0])["source_sha256"] == hashlib.sha256(raw).hexdigest()
+print("FORGE_INDEX_DECLARATIONS_V1_PARTIAL_PASS")
