@@ -824,6 +824,16 @@ if(BUILD_TESTING)
   set_tests_properties(oresforge_select_continuation_allocations_host PROPERTIES
     TIMEOUT 60 LABELS "host-only;continuation;allocation")
 
+  add_executable(oresforge_select_continuation_admission_host
+    verification/native_select_continuation_admission_test.cpp)
+  target_include_directories(oresforge_select_continuation_admission_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_select_continuation_admission_host PRIVATE cxx_std_20)
+  target_compile_options(oresforge_select_continuation_admission_host PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  target_link_libraries(oresforge_select_continuation_admission_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_select_continuation_admission_host COMMAND oresforge_select_continuation_admission_host)
+  set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+
   set_tests_properties(oresforge_actor_private_frames_host PROPERTIES
     TIMEOUT 30 LABELS "host-only;actor-logical-frames")
 
