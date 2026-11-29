@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string_view>
 #include <stdexcept>
 #include <thread>
 #include <vector>
@@ -328,6 +329,47 @@ int main() {
     rejected([&]{bounded.spawn(max,128*1024,2048,[](auto&,auto,auto&){});});
     rejected([&]{bounded.spawn(1,128*1024,2048,[](auto&,auto,auto&){});});
     assert(process_budget.reserved()==before);
+  }
+  // Self-STOP must latch cancellation even before the handler first yields.
+  {
+    ActorCooperativeScheduler self_stop(1);
+    int phases=0,drops=0;
+    auto ref=self_stop.spawn(500,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      ++phases;
+      self_stop.stop_actor(500);
+      d.yield();
+      ++phases;
+    });
+    self_stop.send(ref,one);
+    assert(self_stop.run_one() && phases==1 && drops==0);
+    assert(self_stop.queued_turns()==1);
+    rejected([&]{self_stop.send(ref,one);});
+    assert(self_stop.run_one() && phases==1 && drops==1);
+    assert(self_stop.live_actors()==0 && self_stop.queued_turns()==0);
+  }
+  // A fault during cancellation must not abandon a sibling's live stack.
+  {
+    ActorCooperativeScheduler shutdown(3);
+    int drops=0;
+    auto bad=shutdown.spawn(501,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      try { d.yield(); } catch(const ActorStackDomain::Cancelled&) {
+        throw std::runtime_error("shutdown handler fault");
+      }
+    });
+    auto good=shutdown.spawn(502,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      d.yield();
+    });
+    auto idle=shutdown.spawn(503,128*1024,2048,[](auto&,auto,auto&){});
+    shutdown.send(bad,one); shutdown.send(good,one); shutdown.send(idle,one);
+    assert(shutdown.run_ready(2)==2);
+    bool fault=false;
+    try { shutdown.stop_all(); }
+    catch(const std::runtime_error& e) { fault=std::string_view(e.what())=="shutdown handler fault"; }
+    assert(fault && drops==2 && shutdown.live_actors()==0 && shutdown.queued_turns()==0);
+    shutdown.stop_all();
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);

@@ -100,3 +100,5 @@ The integration branch starts from Forge `main` `336d5b9f63e01681375c5e02a9dc0d6
 The native local fixture uses a test copy of the public aggregate-ledger interface. **Full current-main CMake/CTest and exact GitHub CI are not certified.** Job steps have been reported absent on Forge source-org runs. A workflow with zero steps is NOT_EXECUTED, never PASS. No private source is mirrored without approved carrier authorization.
 
 Current integration: explicit yields inside a handler retain runnable status even with an empty mailbox. Physical stack domains share the private aggregate ledger and use a saturating incarnation issuer. Numeric host actor IDs must now increase strictly; one high-water mark replaces the retired-ID history. This is a restricted host API, not general logical identity reuse.
+
+Shutdown hardening: self-STOP latches cancellation during its own resumable handler before the next yield. Bulk STOP iterates without a temporary identity vector; a callback fault during cancellation is reported after sibling stacks quiesce. Bounded cooperative dispatch cannot force a malicious or nonyielding native callback to stop.
