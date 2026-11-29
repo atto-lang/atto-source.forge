@@ -1335,6 +1335,8 @@ class Parser {
     if(type=="Record"||type=="Tuple")return true;
     if(tokens_[pos_+2].kind!=Kind::equals)return false;
     if(tokens_[pos_+3].kind==Kind::lbrace)return true;
+    if(tokens_[pos_+3].kind==Kind::dot&&pos_+4<tokens_.size()&&
+       tokens_[pos_+4].kind==Kind::lbrace)return true;
     if(tokens_[pos_+3].kind!=Kind::lparen)return false;
     if(pos_+4<tokens_.size()&&tokens_[pos_+4].kind==Kind::rparen)return true;
     unsigned depth=0;
@@ -1347,6 +1349,34 @@ class Parser {
     }
     return false;
   }
+  // Look through only closed literal integer const declarations. Ordinary
+  // scalar programs keep their original parser, and no failure retries it.
+  [[nodiscard]] bool local_product_profile_ahead() {
+    const auto saved=pos_;
+    bool found=false;
+    while(pos_+3<tokens_.size()&&current().kind==Kind::name&&text()=="const"){
+      if(local_product_ahead()){found=true;break;}
+      auto i=pos_+1;
+      if(tokens_[i].kind!=Kind::name)break;
+      if(source_.substr(tokens_[i].offset,tokens_[i].length)=="int")++i;
+      if(i+3>=tokens_.size()||tokens_[i].kind!=Kind::name||tokens_[i+1].kind!=Kind::equals)break;
+      i+=2;
+      if(tokens_[i].kind==Kind::minus)++i;
+      if(i+1>=tokens_.size()||tokens_[i].kind!=Kind::integer||tokens_[i+1].kind!=Kind::semicolon)break;
+      pos_=i+2;
+    }
+    pos_=saved;
+    return found;
+  }
+  [[nodiscard]] std::optional<std::size_t> record_const_read(std::string_view key) {
+    for(const auto& b:bindings_)if(b.first==key){
+      if(b.second>=out_.nodes.size()||out_.nodes[b.second].op!=Op::literal||boolean_slot(b.second)){
+        fail(ParseError::syntax);return std::nullopt;
+      }
+      return b.second;
+    }
+    fail(ParseError::unbound_local);return std::nullopt;
+  }
   [[nodiscard]] std::optional<std::size_t> record_body() {
     while(current().kind==Kind::name&&text()=="const"){
       if(local_pair_ahead()){
@@ -1357,6 +1387,7 @@ class Parser {
       if(record_locals_.size()+pair_locals_.size()+tuple_locals_.size()+bindings_.size()>=16){fail(ParseError::node_limit);return std::nullopt;}
       const bool typed_record=name("Record");
       const bool typed_tuple=!typed_record&&name("Tuple");
+      const bool typed_int=!typed_record&&!typed_tuple&&name("int");
       if(current().kind!=Kind::name||!record_label(text())){fail(ParseError::syntax);return std::nullopt;}
       const auto local=text();++pos_;
       for(const auto& old:record_locals_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
@@ -1364,15 +1395,45 @@ class Parser {
       for(const auto& old:tuple_locals_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
       for(const auto& old:bindings_)if(old.first==local){fail(ParseError::duplicate_local);return std::nullopt;}
       if(!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
+      if(!typed_record&&!typed_tuple&&(current().kind==Kind::integer||current().kind==Kind::minus)){
+        const bool negative=take(Kind::minus);
+        if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+        const auto digits=text();++pos_;
+        auto value=negative?parse_source_decimal(std::string("-")+std::string(digits)):parse_source_decimal(digits);
+        if(!value){fail(ParseError::literal_out_of_range);return std::nullopt;}
+        auto node=append(Node{Op::literal,0,0,*value});
+        if(!node||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+        bindings_.emplace_back(local,*node);
+        continue;
+      }
+      if(typed_int){fail(ParseError::syntax);return std::nullopt;}
+      const bool dotted=current().kind==Kind::dot;
+      if(dotted){
+        if(pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::lbrace||
+           current().offset+current().length!=tokens_[pos_+1].offset){
+          fail(ParseError::syntax);return std::nullopt;
+        }
+        ++pos_;
+      }
       const bool brace=take(Kind::lbrace);
       if(!brace&&!take(Kind::lparen)){fail(ParseError::syntax);return std::nullopt;}
       const auto close=brace?Kind::rbrace:Kind::rparen;
       if(typed_tuple&&brace){fail(ParseError::syntax);return std::nullopt;}
+      bool marked=false,leading_capture=false;
+      // Plain braces and parentheses admit an explicit colon marker.
+      // Dot braces retain their existing capture-only item grammar.
+      if(!typed_tuple&&!dotted&&take(Kind::colon)){
+        if(current().kind==close)marked=true;
+        else if(take(Kind::comma)){
+          marked=true;
+          if(current().kind==close){fail(ParseError::syntax);return std::nullopt;}
+        }else leading_capture=true;
+      }
       // Empty parentheses default to Tuple; explicit Record owns its own
       // empty shape. Inferred positional i64 literals are bounded to the
       // same scalar leaf grammar as named fields. A comma-free single leaf
       // is scalar unless the explicit Tuple context selects one slot.
-      if(!brace&&!typed_record&&(typed_tuple||current().kind==close||
+      if(!brace&&!typed_record&&!marked&&!leading_capture&&(typed_tuple||current().kind==close||
           current().kind==Kind::integer||current().kind==Kind::minus)){
         std::vector<std::size_t> slots;
         bool saw_comma=false;
@@ -1395,16 +1456,34 @@ class Parser {
         else tuple_locals_.emplace_back(local,std::move(slots));
         continue;
       }
-      if(current().kind==close&&!typed_record){fail(ParseError::syntax);return std::nullopt;}
-      bool ordinary=false;
+      if(current().kind==close&&!typed_record&&!dotted&&!marked){fail(ParseError::syntax);return std::nullopt;}
+      bool ordinary=marked;
       RecordFields fields;
       if(current().kind!=close) do{
+        const bool capture=leading_capture||take(Kind::colon);
+        leading_capture=false;
         if(fields.size()>=16||current().kind!=Kind::name||!record_label(text())){fail(ParseError::syntax);return std::nullopt;}
         const auto field=text();++pos_;
         for(const auto& old:fields)if(old.first==field){fail(ParseError::duplicate_local);return std::nullopt;}
-        if(!take(Kind::colon_assign)){
+        const bool bare=marked&&(current().kind==Kind::comma||current().kind==close);
+        if(capture||bare){
+          auto node=record_const_read(field);if(!node)return std::nullopt;
+          ordinary=true;
+          fields.emplace_back(field,*node);
+          if(!take(Kind::comma)||current().kind==close)break;
+          continue;
+        }
+        if(take(Kind::colon_assign)){
+          if(dotted){fail(ParseError::syntax);return std::nullopt;}
+        }else{
           if(!take(Kind::colon)&&!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
           ordinary=true;
+          if(current().kind==Kind::name){
+            auto node=record_const_read(text());if(!node)return std::nullopt;
+            ++pos_;fields.emplace_back(field,*node);
+            if(!take(Kind::comma)||current().kind==close)break;
+            continue;
+          }
         }
         const bool negative=take(Kind::minus);
         if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
@@ -2691,7 +2770,7 @@ public:
         return std::move(out_);
       }
     }
-    if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&current().kind==Kind::name&&text()=="const"&&local_product_ahead()){
+    if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&current().kind==Kind::name&&text()=="const"&&local_product_profile_ahead()){
       auto result=record_body();
       if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
       out_.root=*result;return std::move(out_);
