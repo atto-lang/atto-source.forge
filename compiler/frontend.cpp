@@ -223,6 +223,7 @@ class Parser {
       // Reject with a stable diagnostic rather than emitting an unrelated
       // scalar result from a source that depends on external modules.
       if (tok_.text=="import") error("source imports require verified module graph lowering");
+      if (tok_.text=="operator") error("user-defined operator overloading is forbidden");
       // Scalar bootstrap lacks nominal enum declarations and compiler-owned
       // prebound virtual method slots. Never attempt arity-only fallback.
       if (tok_.text=="enum") error("nominal enum overloads require compiler-bound dispatch");
@@ -330,6 +331,8 @@ class Parser {
   }
   std::string identifier() {
     if (tok_.kind!=Kind::Word) error("expected identifier");
+    if (tok_.text=="true" || tok_.text=="false")
+      error("typed bool lowering unavailable; no implicit bool-to-int conversion");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: guard is reserved until checked CFG and ownership lowering");
     std::string name(tok_.text);

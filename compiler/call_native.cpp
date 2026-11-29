@@ -214,6 +214,8 @@ class Parser {
     // misreporting them as malformed scalar function definitions.
     if (token_.text=="import")
       fail("source imports require verified module graph lowering");
+    if (token_.text=="operator")
+      fail("user-defined operator overloading is forbidden");
   }
   std::string_view peek_next() {
     const auto save_at=at_;
@@ -1106,6 +1108,11 @@ void verify(const Module& m) {
   std::size_t total=0;
   for (std::size_t fi=0;fi<m.functions.size();++fi) {
     const auto& fn=m.functions[fi];
+    if(fn.name=="operator" || reserved_predicate_word(fn.name))
+      throw std::runtime_error("reserved callable function name");
+    for (const auto& p:fn.parameters)
+      if (p=="operator" || reserved_predicate_word(p))
+        throw std::runtime_error("reserved callable parameter name");
     if(fn.name.empty() || !names.emplace(fn.name,fi).second)
       throw std::runtime_error("duplicate or invalid function");
     if(fn.parameters.size()>(fi==static_cast<std::size_t>(m.entry)?kEntryArgs:kInternalArgs))throw std::runtime_error("function parameter budget exceeded");
