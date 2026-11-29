@@ -40,6 +40,64 @@ verify_guest(pair-stored-mixed "0" "42\n" "")
 # Actual guest, not just parser acceptance: Greek case, Han and supplementary scalar names.
 verify_guest(unicode_identifiers "0" "42\n" "")
 
+# Root-only Copy-int transfer: execute the real generated native guests.
+# Keep the source value live after transfer and preserve lexical slot updates.
+set(arrow_cases
+  "let int b=21|let int a<-b|return a+b"
+  "let int a=0|let int b=21|set a<-b|return a+b"
+  "let int a<-42|return a"
+  "let int a=0|set a<-42|return a")
+set(arrow_id 0)
+foreach(body IN LISTS arrow_cases)
+  math(EXPR arrow_id "${arrow_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/arrow-${arrow_id}.atto")
+  set(cpp "${OUT_DIR}/arrow-${arrow_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}"
+    RESULT_VARIABLE rc ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0" OR NOT EXISTS "${cpp}")
+    message(FATAL_ERROR "arrow ${arrow_id}: compiler failed: ${rc}: ${err}")
+  endif()
+  foreach(opt O0 O2)
+    set(binary "${OUT_DIR}/arrow-${arrow_id}-${opt}")
+    file(REMOVE "${binary}")
+    execute_process(COMMAND "${CXX}" -std=c++20 -Wall -Wextra -Werror "-${opt}"
+      ${guest_flags} "-I${ROOT}/include" "${cpp}" -o "${binary}"
+      RESULT_VARIABLE rc ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0")
+      message(FATAL_ERROR "arrow ${arrow_id} ${opt}: C++ failed: ${err}")
+    endif()
+    execute_process(COMMAND "${binary}" RESULT_VARIABLE rc OUTPUT_VARIABLE out
+      ERROR_VARIABLE err TIMEOUT 10)
+    if(NOT "${rc}" STREQUAL "0" OR NOT "${out}" STREQUAL "42\n" OR NOT "${err}" STREQUAL "")
+      message(FATAL_ERROR "arrow ${arrow_id} ${opt}: wrong guest result ${rc} [${out}] [${err}]")
+    endif()
+  endforeach()
+endforeach()
+# Denials must not leave a newly emitted C++ artifact.
+set(arrow_bad_cases
+  "const int a<-42|return a"
+  "let int a=0|set! a<-42|return a"
+  "let int a=42|set a<-a|return a"
+  "let int a<-21+21|return a"
+  "let int a< -42|return a"
+  "let int a=0|set missing<-42|return a")
+foreach(body IN LISTS arrow_bad_cases)
+  math(EXPR arrow_id "${arrow_id}+1")
+  string(REPLACE "|" ";" body "${body}")
+  set(source "${OUT_DIR}/arrow-bad-${arrow_id}.atto")
+  set(cpp "${OUT_DIR}/arrow-bad-${arrow_id}.cpp")
+  file(REMOVE "${cpp}")
+  file(WRITE "${source}" "fnc main():int {${body};}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}" RESULT_VARIABLE rc)
+  if(NOT "${rc}" STREQUAL "2" OR EXISTS "${cpp}")
+    message(FATAL_ERROR "arrow denial ${arrow_id}: unexpected status/artifact ${rc}")
+  endif()
+endforeach()
+message(STATUS "FORGE_ARROW_NATIVE_GUEST_PASS positive=8 negative=6")
+
 # Contextual Product local slice: execute the real compiler and generated
 # native binary at both O0 and O2. No separate reference evaluator.
 set(product_cases
