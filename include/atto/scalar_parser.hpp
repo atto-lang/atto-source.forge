@@ -31,7 +31,7 @@ struct Node {
   std::vector<LoopExit> exits{};
 };
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -44,6 +44,7 @@ enum class ParseError {
     case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
+    case ParseError::unsafe_unsupported: return "UNSAFE_BACKEND_UNSUPPORTED";
     case ParseError::spawn_options_unsupported: return "E_SPAWN_OPTIONS_UNSUPPORTED";
     case ParseError::stdout_profile_unsupported: return "E_STDOUT_PROFILE_UNSUPPORTED";
     case ParseError::io_direction_unsupported: return "E_IO_DIRECTION_UNSUPPORTED";
@@ -2112,7 +2113,7 @@ class Parser {
     while(current().kind==Kind::name&&text()=="fnc"&&pos_+1<tokens_.size()){
       const auto& next=tokens_[pos_+1];
       const auto spelling=source_.substr(next.offset,next.length);
-      if(spelling=="main")break;
+      if(spelling=="main"||next.kind==Kind::lt)break; // angle entry is checked by the entry parser
       // Keep existing type-first entrypoint spellings on the legacy path.
       if((spelling=="int"||spelling=="infer")&&pos_+2<tokens_.size()&&tokens_[pos_+2].kind==Kind::left_arrow)break;
       if((strict_&&refinements_.empty())||helpers_.size()>=16)return false;
@@ -2795,7 +2796,8 @@ public:
           ? ParseError::ownership_bang_unsupported
           : lexed.error == LexError::suspension_unsupported
               ? ParseError::suspension_unsupported : lexed.error == LexError::source_bidi
-                  ? ParseError::source_bidi : ParseError::lexical;
+                  ? ParseError::source_bidi : lexed.error == LexError::unsafe_unsupported
+                      ? ParseError::unsafe_unsupported : ParseError::lexical;
       out_.error_offset = lexed.error_offset;
       return;
     }
@@ -2860,7 +2862,12 @@ public:
     const bool fnc = name("fnc");
     if(public_entry&&fnc&&!refinements_.empty()&&current().kind==Kind::name&&text()!="main"&&text()!="int"&&text()!="infer"){fail(ParseError::refinement_export);return std::move(out_);}
     bool signature_ok = false;
-    if (scalar_return_type()) {
+    const bool angle_return = fnc && take(Kind::lt);
+    if (angle_return) {
+      // This entry ABI is i64 only; unsupported types fail before lowering.
+      signature_ok = name("int") && take(Kind::gt) && name("main") &&
+          take(Kind::lparen) && take(Kind::rparen);
+    } else if (scalar_return_type()) {
       // Prefix int/infer return type, with or without fnc.
       signature_ok = take(Kind::left_arrow) && name("main") &&
           take(Kind::lparen) && take(Kind::rparen);
@@ -2878,7 +2885,7 @@ public:
       fail(ParseError::syntax);
       return std::move(out_);
     }
-    if (!strict_ && helpers_.empty() && refinements_.empty() && public_entry && fnc &&
+    if (!angle_return && !strict_ && helpers_.empty() && refinements_.empty() && public_entry && fnc &&
         pos_ == 8 && current().kind == Kind::name && text() == "let") {
       bool slot_token = false;
       for (std::size_t i = pos_; i < tokens_.size(); ++i)
@@ -2891,7 +2898,7 @@ public:
     }
     // Only the isolated no-declaration local pointer program is eligible.
     // Never divert normal bindings, refinements, helpers or strict verification.
-    if (!strict_ && helpers_.empty() && refinements_.empty() &&
+    if (!angle_return && !strict_ && helpers_.empty() && refinements_.empty() &&
         (pos_ == 7 || pos_ == 8) && current().kind == Kind::name && text() == "let") {
       bool pointer_token = false;
       for (std::size_t i = pos_; i < tokens_.size(); ++i)

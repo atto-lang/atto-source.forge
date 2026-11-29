@@ -184,6 +184,7 @@ class Parser {
           source_.substr(at_,3)!="\xE2\x80\xA2")
         error("invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
+      if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");
       // Require whitespace after the complete contextual bang keyword.
       if ((tok_.text=="trap" || tok_.text=="throw" || tok_.text=="raise" ||
            tok_.text=="panic" || tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
