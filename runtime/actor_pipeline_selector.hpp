@@ -47,15 +47,19 @@ inline bool valid_pipe_utf8(std::string_view value,
   }
   return true;
 }
-inline std::size_t pipeline_key_slot(std::string_view key, std::size_t count) {
-  if (count==0 || count>4096 || !valid_pipe_utf8(key,4096,true,false))
-    throw std::invalid_argument("invalid route key or downstream count");
+inline std::uint64_t pipe_route_hash64(std::string_view key) {
+  if (!valid_pipe_utf8(key,4096,true,false))
+    throw std::invalid_argument("invalid route key");
   std::uint64_t hash=UINT64_C(14695981039346656037);
   for (const unsigned char b : key) {
     hash^=b;
     hash*=UINT64_C(1099511628211);
   }
-  return static_cast<std::size_t>(hash % count);
+  return hash;
+}
+inline std::size_t pipeline_key_slot(std::string_view key, std::size_t count) {
+  if (!count || count>4096) throw std::invalid_argument("invalid downstream count");
+  return static_cast<std::size_t>(pipe_route_hash64(key)%count);
 }
 class ActorPipelineSelector final {
  public:
