@@ -94,11 +94,14 @@ struct ObjectGeneration {
 class LinkedObjectSession {
   using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
   Assembler assemble_;
+  bool building_=false;
   std::map<std::string,std::vector<std::uint8_t>> prior_;
 public:
   explicit LinkedObjectSession(Assembler assembler):assemble_(std::move(assembler)){
     if(!assemble_)throw std::invalid_argument("assembler required");
   }
+  LinkedObjectSession(const LinkedObjectSession&)=delete;
+  LinkedObjectSession& operator=(const LinkedObjectSession&)=delete;
   ObjectGeneration build(std::string_view source,bool cold=false);
 };
 std::string emit_actor_conditional_asm(const Module& program, Arch arch);
