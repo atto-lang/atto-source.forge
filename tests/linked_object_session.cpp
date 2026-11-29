@@ -1,5 +1,7 @@
 #include "compiler/call_native.hpp"
 #include <filesystem>
+#include <array>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -41,7 +43,15 @@ int main(){
  LinkedObjectSession s([&](std::string_view part){++calls;if(fail)throw std::runtime_error("test assembler failure");return assemble(part);});
  const std::string f="fnc f(x:int):int{return x+39;}",g="fnc g():int{return f(1)+1;}",m="fnc main():int{return g()+1;}";
  auto a=s.build(f+g+m);require(a.compiled==4&&a.reused==0&&a.retained,"cold");guest(a,42);
- auto b=s.build(m+g+f);require(b.compiled==0&&b.reused==4&&b.objects==a.objects&&calls==4,"reorder");guest(b,42);
+ std::array<std::string,3> decls{f,g,m};
+ std::array<int,3> order{0,1,2};
+ std::size_t permutations=0;
+ do{
+   auto b=s.build(decls[static_cast<std::size_t>(order[0])]+decls[static_cast<std::size_t>(order[1])]+decls[static_cast<std::size_t>(order[2])]);
+   require(b.compiled==0&&b.reused==4&&b.objects==a.objects&&calls==4,"reorder");
+   guest(b,42);++permutations;
+ }while(std::next_permutation(order.begin(),order.end()));
+ require(permutations==6,"permutations");
  auto edit="fnc f(x:int):int{return x+40;}"+g+m;
  auto c=s.build(edit);require(c.compiled==1&&c.reused==3,"edit");guest(c,43);
  auto d=s.build("fnc unused(a:int):int{return a;}"+edit);require(d.compiled==1&&d.reused==4,"insert");guest(d,43);
@@ -58,5 +68,18 @@ int main(){
  auto swapped=s.build("fnc f(b:int,a:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}");
  require(swapped.compiled==2&&swapped.reused==1,"named binding");guest(swapped,42);
  auto overflow=s.build("fnc f(a:int):int{return a+1;} fnc main():int{return f(9223372036854775807);}");guest(overflow,0,65537);
+ auto stack=s.build("fnc f(a:int,b:int,c:int,d:int,e:int,h:int,i:int,j:int):int{return a+b+c+d+e+h+i+j;} fnc main():int{return f(1,2,3,4,5,6,7,14);}");
+ guest(stack,42);
+ auto unused=s.build("fnc f(a:int,b:int,c:int,d:int,e:int,h:int,i:int,j:int):int{return a+b+c+d+e+h+i+j;} fnc main():int{return f(1,2,3,4,5,6,7,14);} fnc spare(x:int):int{return x;}");
+ require(unused.compiled==1&&unused.reused==3,"stack insertion");guest(unused,42);
+ LinkedObjectSession* self=nullptr;bool attempted=false;
+ LinkedObjectSession nested([&](std::string_view part){
+   if(!attempted){attempted=true;try{(void)self->build(f+g+m);throw std::logic_error("accepted reentry");}
+   catch(const std::runtime_error& err){require(std::string_view(err.what()).find("reentrant")!=std::string_view::npos,"wrong reentry error");}}
+   return assemble(part);
+ });self=&nested;
+ auto n=nested.build(f+g+m);require(attempted&&n.compiled==4,"reentry control");guest(n,42);
+ require(nested.build(f+g+m).reused==4,"reentry recovery");
+ std::cout<<"FORGE_LINKED_HARDEN|permutations=6|stack_args=8|reentry=rejected\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }
