@@ -1356,3 +1356,10 @@ if(BUILD_TESTING)
     COMMAND oresforge_demand_mailbox_port_tests)
   set_tests_properties(forge_demand_mailbox_port_host PROPERTIES TIMEOUT 20)
 endif()
+
+# Regressions for the merged source-owned scalar export admission path.
+if(BUILD_TESTING)
+  add_executable(oresforge_scalar_export_entrypoint tests/scalar_export_entrypoint.cpp)
+  target_link_libraries(oresforge_scalar_export_entrypoint PRIVATE oresforge_core)
+  add_test(NAME oresforge_scalar_export_entrypoint COMMAND oresforge_scalar_export_entrypoint)
+endif()
