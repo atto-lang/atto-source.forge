@@ -114,7 +114,9 @@ class ActorCooperativeScheduler final {
             while (!actor.stopping) {
               auto message = actor.mailbox.receive();
               if (message) {
+                actor.in_handler=true;
                 actor.handler(domain, *message, processed);
+                actor.in_handler=false;
                 ++processed;
               }
               // A graceful close drains all previously accepted messages.
@@ -153,7 +155,7 @@ class ActorCooperativeScheduler final {
         actor.stack.stop();
         purge_ready(actor.id);
         live_.erase(it);
-      } else if (actor.stopping || actor.draining || actor.mailbox.queued() != 0) {
+      } else if (actor.stopping || actor.draining || actor.in_handler || actor.mailbox.queued() != 0) {
         ready(actor);
       }
       return true;
@@ -219,8 +221,8 @@ class ActorCooperativeScheduler final {
     if (!live_.empty()) throw std::logic_error("actors did not quiesce");
   }
 
-  std::size_t live_actors() const noexcept { return live_.size(); }
-  std::size_t queued_turns() const noexcept { return ready_count_; }
+  std::size_t live_actors() const { require_owner(); return live_.size(); }
+  std::size_t queued_turns() const { require_owner(); return ready_count_; }
 
  private:
   struct Actor {
@@ -232,7 +234,7 @@ class ActorCooperativeScheduler final {
     ActorStackDomain stack;
     Mailbox mailbox;
     Handler handler;
-    bool queued=false, started=false, stopping=false;
+    bool queued=false, started=false, stopping=false, in_handler=false;
     bool accepting=true, draining=false;
   };
   const std::thread::id owner_;

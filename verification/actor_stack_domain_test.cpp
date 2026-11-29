@@ -44,6 +44,13 @@ void verify_guard_page_fault() {
   assert(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
 }
 #endif
+// Address-taken locals may reside on ASan's fake stack. Test physical
+// containment with the machine stack pointer; keep instrumented accesses.
+static std::uintptr_t physical_stack_pointer() {
+  std::uintptr_t sp;
+  asm volatile("mov %%rsp, %0" : "=r"(sp));
+  return sp;
+}
 int main() {
   ActorStackDomain a(1, 128*1024, 4096), b(2, 128*1024, 4096);
   int host_local = 0;
@@ -52,11 +59,9 @@ int main() {
   must_fail([&]{ a.allocate(8); });
   a.run_turn([&](ActorStackDomain& actor){
     int local=41;
-    a_addr=reinterpret_cast<std::uintptr_t>(&local);
-#if !ORESFORGE_ACTOR_ASAN
-    assert(actor.contains_stack_address(&local));
-    assert(!b.contains_stack_address(&local));
-#endif
+    a_addr=physical_stack_pointer();
+    assert(actor.contains_stack_address(reinterpret_cast<void*>(a_addr)));
+    assert(!b.contains_stack_address(reinterpret_cast<void*>(a_addr)));
     a_handle=actor.allocate(sizeof(local));
     actor.write(a_handle, 0, &local, sizeof(local));
     must_fail([&]{ b.allocate(1); });
@@ -65,11 +70,9 @@ int main() {
   });
   b.run_turn([&](ActorStackDomain& actor){
     int local=13;
-    b_addr=reinterpret_cast<std::uintptr_t>(&local);
-#if !ORESFORGE_ACTOR_ASAN
-    assert(actor.contains_stack_address(&local));
-    assert(!a.contains_stack_address(&local));
-#endif
+    b_addr=physical_stack_pointer();
+    assert(actor.contains_stack_address(reinterpret_cast<void*>(b_addr)));
+    assert(!a.contains_stack_address(reinterpret_cast<void*>(b_addr)));
     b_handle=actor.allocate(sizeof(local));
     actor.write(b_handle, 0, &local, sizeof(local));
     must_fail([&]{ actor.read(a_handle,0,&local,sizeof(local)); });
@@ -85,14 +88,16 @@ int main() {
     must_fail([&]{ actor.allocate(5000); });
   });
   must_fail([&]{ a.run_turn([](auto&){throw std::runtime_error("actor failure");}); });
+  // Ordinary unwinding must preserve the sibling's private heap.
+  b.run_turn([&](ActorStackDomain& actor) {
+    int local=0;
+    assert(actor.contains_stack_address(reinterpret_cast<void*>(physical_stack_pointer())));
+    actor.read(b_handle, 0, &local, sizeof(local));
+    assert(local==13);
+  });
   // An exception unwinds on the actor's own stack; later turns still work.
   a.run_turn([&](ActorStackDomain& actor){
-    int n=1;
-#if !ORESFORGE_ACTOR_ASAN
-    assert(actor.contains_stack_address(&n));
-#else
-    (void)actor; (void)n; // ASan may substitute a fake stack address.
-#endif
+    assert(actor.contains_stack_address(reinterpret_cast<void*>(physical_stack_pointer())));
   });
   std::thread outsider([&]{must_fail([&]{a.run_turn([](auto&){});});});
   outsider.join();

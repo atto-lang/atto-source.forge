@@ -98,3 +98,5 @@ native pointers, or fiber correctness is certified by a sanitizer pass.
 The integration branch starts from Forge `main` `336d5b9f63e01681375c5e02a9dc0d66ae47d9b8` rather than reusing the stale #215 base. It preserves the existing `ActorIncarnationMemoryV1` files, generated-frame and actor arena tests, and all unrelated `CMakeLists.txt` registrations; only the cooperative scheduler test target is appended.
 
 The native local fixture uses a test copy of the public aggregate-ledger interface. **Full current-main CMake/CTest and exact GitHub CI are not certified.** Job steps have been reported absent on Forge source-org runs. A workflow with zero steps is NOT_EXECUTED, never PASS. No private source is mirrored without approved carrier authorization.
+
+Current integration: explicit yields inside a handler retain runnable status even with an empty mailbox. Physical stack domains share the private aggregate ledger and use a saturating incarnation issuer. Numeric actor IDs in this first integration still have an unbounded retirement history; a separate hardening patch replaces it.

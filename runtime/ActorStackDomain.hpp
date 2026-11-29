@@ -23,12 +23,23 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-#if defined(__SANITIZE_ADDRESS__) || (defined(__has_feature) && __has_feature(address_sanitizer))
+// Keep compiler-specific feature operators inside their own preprocessor
+// branch: GCC must not parse Clang's function-like __has_feature operator.
+#if defined(__SANITIZE_ADDRESS__)
 #define ORESFORGE_ACTOR_ASAN 1
-extern "C" void __sanitizer_start_switch_fiber(void**, const void*, std::size_t);
-extern "C" void __sanitizer_finish_switch_fiber(void*, const void**, std::size_t*);
+#elif defined(__clang__)
+#if __has_feature(address_sanitizer)
+#define ORESFORGE_ACTOR_ASAN 1
 #else
 #define ORESFORGE_ACTOR_ASAN 0
+#endif
+#else
+#define ORESFORGE_ACTOR_ASAN 0
+#endif
+
+#if ORESFORGE_ACTOR_ASAN
+extern "C" void __sanitizer_start_switch_fiber(void**, const void*, std::size_t);
+extern "C" void __sanitizer_finish_switch_fiber(void*, const void**, std::size_t*);
 #endif
 
 namespace oresforge::runtime {
@@ -96,10 +107,7 @@ class ActorStackDomain final {
       heap_ = std::make_unique<std::byte[]>(heap_bytes);
       std::memset(heap_.get(), 0, heap_bytes);
       heap_size_ = heap_bytes;
-      const auto next = next_incarnation_.fetch_add(1, std::memory_order_relaxed);
-      if (next == 0 || next == std::numeric_limits<std::uint64_t>::max())
-        throw std::overflow_error("actor incarnation exhausted");
-      incarnation_ = next;
+      incarnation_ = issue_incarnation();
     } catch (...) {
       ::munmap(region_, map_size_);
       region_ = nullptr;
@@ -115,7 +123,7 @@ class ActorStackDomain final {
   ~ActorStackDomain() noexcept {
     // Destroying a live stack from its own execution context would unmap
     // return addresses. Concurrent destruction also requires owner fencing.
-    if (active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
+    if (std::this_thread::get_id()!=owner_thread_ || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
     scrub_and_unmap();
   }
 
@@ -125,7 +133,7 @@ class ActorStackDomain final {
   bool contains_stack_address(const void* addr) const noexcept {
     const auto p = reinterpret_cast<std::uintptr_t>(addr);
     const auto b = reinterpret_cast<std::uintptr_t>(stack_base_);
-    return p >= b && p - b < stack_size_;
+    return region_ && p >= b && p - b < stack_size_;
   }
 
   enum class TaskState { Idle, Running, Suspended, Finished };
@@ -235,6 +243,15 @@ class ActorStackDomain final {
  private:
   struct Slot {std::size_t offset = 0, size = 0; std::uint64_t version = 0; bool live = false;};
   static inline std::atomic<std::uint64_t> next_incarnation_{1};
+  static std::uint64_t issue_incarnation() {
+    auto next=next_incarnation_.load(std::memory_order_relaxed);
+    for (;;) {
+      if (!next || next==std::numeric_limits<std::uint64_t>::max())
+        throw std::overflow_error("actor incarnation exhausted");
+      if (next_incarnation_.compare_exchange_weak(next,next+1,std::memory_order_relaxed))
+        return next;
+    }
+  }
   static inline thread_local ActorStackDomain* active_ = nullptr;
   std::uint64_t actor_id_, incarnation_ = 0;
   const std::thread::id owner_thread_;

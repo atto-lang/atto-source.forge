@@ -25,11 +25,16 @@ int main() {
     assert(process_budget.reserved() == baseline_reserved);
   }
   assert(process_budget.reserved() == baseline_reserved);
-  const auto unreserved = process_budget.limit() - baseline_reserved;
-  if (unreserved > 1) {
-    process_budget.reserve(unreserved - 1);
-    rejected([&]{ ActorStackDomain denied(801, 128*1024, 4096); });
-    process_budget.refund(unreserved - 1);
+  // Exhaust through actual charged domains, never expose raw ledger mutators.
+  {
+    std::vector<std::unique_ptr<ActorStackDomain>> held;
+    for (std::uint64_t id=1000;;++id) {
+      try { held.push_back(std::make_unique<ActorStackDomain>(id,8*1024*1024,16*1024*1024)); }
+      catch(const std::length_error&) { break; }
+    }
+    assert(!held.empty());
+    const auto remaining=process_budget.limit()-process_budget.reserved();
+    assert(remaining<24*1024*1024+2*static_cast<std::size_t>(::sysconf(_SC_PAGESIZE)));
   }
   assert(process_budget.reserved() == baseline_reserved);
   ActorCooperativeScheduler s(2);
@@ -270,6 +275,33 @@ int main() {
     rejected([&]{invalid_mailbox.spawn(100,128*1024,2048,
       [](auto&,auto,auto&) {},0,10);});
     assert(process_budget.reserved()==before);
+  }
+  // Explicit handler yield with no pending mail must keep the continuation ready.
+  {
+    ActorCooperativeScheduler yielded(1);
+    int phases=0, drops=0;
+    auto ref=yielded.spawn(400,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      ++phases; d.yield(); ++phases;
+    });
+    yielded.send(ref,one);
+    assert(yielded.run_ready(1)==1 && phases==1 && drops==0);
+    assert(yielded.queued_turns()==1);
+    assert(yielded.run_ready(1)==1 && phases==2 && drops==1);
+    assert(yielded.queued_turns()==0);
+    yielded.stop_all();
+  }
+  // STOP cancels a yielded handler and unwinds before releasing its stack.
+  {
+    ActorCooperativeScheduler yielded(1);
+    int phases=0, drops=0;
+    auto ref=yielded.spawn(401,128*1024,2048,[&](auto& d,auto,auto&){
+      struct Guard {int& n; ~Guard(){++n;}} guard{drops};
+      ++phases; d.yield(); ++phases;
+    });
+    yielded.send(ref,one); assert(yielded.run_one());
+    yielded.stop_actor(401); assert(yielded.run_one());
+    assert(phases==1 && drops==1 && yielded.live_actors()==0);
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);
