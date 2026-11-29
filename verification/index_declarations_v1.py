@@ -37,7 +37,11 @@ with tempfile.TemporaryDirectory() as tmp:
         ("twice/1#input@0","twice/1","input","int",0,False,"param")]
     assert indexed.stdout == run("--index-facts-v1",source,"src/scalar_chain.atto").stdout
     assert ordinary.stdout == run("emit-call-asm","x86_64",source).stdout
-    for unit in ["../main.atto","/main.atto","src//main.atto","src/a:b.atto","a\\b.atto","main.ores"]:
+    for unit in ["main.ores", "logical", "src/日本😀", 'src/a"b', "src/a b", "é"*510+".atto", "x"*4096]:
+        accepted=run("--index-facts-v1",source,unit)
+        if accepted.returncode != 0 or json.loads(accepted.stdout.splitlines()[0])["unit"] != unit:
+            raise RuntimeError(("lossless logical unit",unit,accepted.stderr))
+    for unit in ["../main.atto","/main.atto","src//main.atto","src/a:b.atto","a\\b.atto","","src/.","src/..","src/\u0085"]:
         rejected=run("--index-facts-v1",source,unit)
         assert rejected.returncode != 0 and not rejected.stdout, unit
     for bad in [
