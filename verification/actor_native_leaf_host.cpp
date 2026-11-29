@@ -1,4 +1,4 @@
-#include "runtime/ActorStackDomain.hpp"
+#include "runtime/ActorNativeLeaf.hpp"
 #include <cassert>
 #include <cstdint>
 #include <iostream>
@@ -8,8 +8,9 @@ extern "C" int oresforge_actor_leaf(ActorStackDomain*,std::int64_t*,
     std::int64_t,std::int64_t,std::int64_t,std::int64_t);
 static std::uint64_t admitted=0;
 extern "C" int oresforge_actor_admit_work(ActorStackDomain* d,std::uint64_t work) noexcept {
-  try { (void)d->charge_work(work); admitted+=work; return 0; }
-  catch(...) { return 1; } // no C++ exception crosses the assembly ABI
+  auto status=oresforge::runtime::admit_native_leaf_work(d,work);
+  if(status==oresforge::runtime::ActorLeafStatus::Success) admitted+=work;
+  return static_cast<int>(status);
 }
 int main() {
   ActorStackDomain domain(1,128*1024,4096,1024);

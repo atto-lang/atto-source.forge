@@ -32,7 +32,7 @@ with tempfile.TemporaryDirectory() as td:
     for body,arch,diagnostic in [
         ("fnc main(a:int):int{return a/2;}","x86_64","division unsupported"),
         ("fnc main():int{return 42;}","arm64","requires x86_64"),
-        ("fnc main(a:int):int{return "+ "+".join(["a"]*80)+";}","x86_64","128-work"),
+        ("fnc main(a:int):int{return "+ "+".join(["a"]+[str(i) for i in range(1,81)])+";}","x86_64","128-work"),
     ]:
         source.write_text(body)
         denied=run([compiler,"emit-actor-leaf-asm",arch,str(source)])
