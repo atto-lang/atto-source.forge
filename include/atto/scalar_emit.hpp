@@ -119,7 +119,10 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
       const auto& fields=plan.owners[i].fields;
       for(std::size_t j=0;j<fields.size();++j){
         const auto& field=fields[j].second;
-        code+="  "+(field.kind==layout::Kind::nominal?type_name(field.owner):ty(field.scalar.size))+" f"+std::to_string(j)+";\n";
+        // Natural size alignment, never the C ABI's: i386 SysV aligns int64_t to
+        // 4, which broke the planned layout (and its static_asserts) on i686.
+        code+="  "+(field.kind==layout::Kind::nominal?type_name(field.owner)
+                    :"alignas("+std::to_string(field.scalar.size)+") "+ty(field.scalar.size))+" f"+std::to_string(j)+";\n";
       }
       const auto& lay=shape->layouts[i];
       code+="};\nstatic_assert(sizeof("+name+")=="+std::to_string(lay.storage.size)+" && alignof("+name+")=="+std::to_string(lay.storage.align)+");\n";
@@ -171,7 +174,7 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
 #include <memory>
 #include <limits>
 struct Point {
-  std::int64_t x,y;
+  alignas(8) std::int64_t x,y; // natural size alignment on every host (i386: 4)
   Point(std::int64_t a,std::int64_t b) noexcept:x(a),y(b){}
 };
 static_assert(sizeof(Point)==16 && alignof(Point)==8);
