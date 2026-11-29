@@ -52,5 +52,40 @@ int main() {
     pending.stop_all();
     check(pending.coverage_snapshot(out)==Status::Complete && out==LifecycleHits{1,1,1,0,1});
     check(ActorMemoryAggregateBudgetV1::process().reserved()==before);
+    // Cancellation that faults during cleanup must still retire all siblings.
+    CoverageActorCooperativeScheduler<3> shutdown(3,{},Digest{1},Digest{4});
+    int cleanup=0;
+    auto bad=shutdown.spawn(1,128*1024,2048,[&](auto& d,auto,auto&){
+        struct Guard {int& n; ~Guard(){++n;}} guard{cleanup};
+        try { d.yield(); } catch (const ActorStackDomain::Cancelled&) {
+            throw std::runtime_error("cleanup fault");
+        }
+    });
+    auto good=shutdown.spawn(2,128*1024,2048,[&](auto& d,auto,auto&){
+        struct Guard {int& n; ~Guard(){++n;}} guard{cleanup};
+        d.yield();
+    });
+    shutdown.spawn(3,128*1024,2048,noop);
+    shutdown.send(bad,one); shutdown.send(good,one);
+    check(shutdown.run_ready(2)==2 && cleanup==0);
+    shutdown.freeze_coverage();
+    std::thread foreign([&]{
+        denied([&]{shutdown.freeze_coverage();});
+        LifecycleHits foreign_out{71,72,73,74,75};
+        denied([&]{(void)shutdown.coverage_snapshot(foreign_out);});
+        check(foreign_out==LifecycleHits{71,72,73,74,75});
+    });
+    foreign.join();
+    denied([&]{shutdown.stop_all();});
+    check(cleanup==2 && shutdown.live_actors()==0);
+    check(shutdown.coverage_snapshot(out)==Status::Complete && out==LifecycleHits{2,0,1,1,3});
+    check(ActorMemoryAggregateBudgetV1::process().reserved()==before);
+    // Legacy disabled specialization retains ordinary scheduler behavior.
+    ActorCooperativeScheduler ordinary(1);
+    int ordinary_calls=0;
+    auto ref=ordinary.spawn(1,128*1024,2048,[&](auto&,auto,auto&){++ordinary_calls;});
+    ordinary.send(ref,one); ordinary.close_actor(1);
+    check(ordinary.run_one() && ordinary_calls==1 && ordinary.live_actors()==0);
+    check(ActorMemoryAggregateBudgetV1::process().reserved()==before);
     std::cout<<"scheduler coverage lifecycle: graceful, cancel, fault, never-started, failed spawn, freeze and quota passed\n";
 }

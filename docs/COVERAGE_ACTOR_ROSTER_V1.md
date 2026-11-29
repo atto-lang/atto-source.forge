@@ -38,3 +38,17 @@ dispatch; no snapshot while live actors remain. IDs remain run-local monotonic.
 The policy test ran locally in five C++20 compiler/sanitizer configurations;
 full actual scheduler CTest is source-authored but NOT_EXECUTED. No guest
 coverage map, AOT artifact equivalence, or zero-disabled-binary-overhead claim.
+
+### Local exact-file execution evidence
+
+Reconstructed the exact public scheduler and transitive source dependencies
+from GitHub connector reads, checking every Git blob SHA. The actual stackful
+scheduler test (not a substitute scheduler) passed GCC/Clang O0/O2 and
+Clang ASan+UBSan; ASan reports its known makecontext/swapcontext limitation.
+Extended tests verify cancellation faults still retire siblings, foreign
+carrier rejection, ordinary coverage-disabled dispatch, and quota refund.
+The current test blob 37a7d755725195a293a473761781355c2a619808 passed all five
+builds. Mutation script detects all seven actual compile-and-execute mutants;
+compile failures and timeouts are not counted. SMT transaction model has six
+UNSAT properties and two SAT controls. Full CMake build, guest AOT lowering,
+semantic cleanup coverage and source workflow execution remain unverified.

@@ -48,6 +48,8 @@ jobs:
           timeout 30 /tmp/scheduler-coverage-san
           clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. verification/coverage_scheduler_lifecycle_policy_test.cpp -o /tmp/scheduler-policy-san
           timeout 30 /tmp/scheduler-policy-san
+      - name: Actual scheduler mutation controls
+        run: python3 verification/coverage_scheduler_mutations.py
       - name: Abstract transaction proof and negative controls
         run: |
           set -euo pipefail
