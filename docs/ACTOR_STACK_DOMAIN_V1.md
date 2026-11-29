@@ -85,3 +85,5 @@ CMake does not register this test there.
 **Runner/privacy:** this PR does not copy private source to another GitHub
 organization or authorize carrier mirroring. Source-owned testing is required;
 carrier execution additionally requires independent approved export policy.
+
+The cooperative scheduler adds same-carrier resumable host tasks and charges physical stack/heap bytes to the existing private process-wide ledger. See [scheduler contract](ACTOR_COOPERATIVE_SCHEDULER_V1.md). This does not establish compiled actor or tenant isolation.

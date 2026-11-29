@@ -750,6 +750,15 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   add_test(NAME forge_actor_stack_domain_host_v1 COMMAND oresforge_actor_stack_domain)
   set_tests_properties(forge_actor_stack_domain_host_v1 PROPERTIES
     TIMEOUT 30 LABELS "host-only;native-actor-stack")
+  add_executable(oresforge_cooperative_actor_scheduler verification/actor_cooperative_scheduler_test.cpp)
+  target_include_directories(oresforge_cooperative_actor_scheduler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_cooperative_actor_scheduler PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_cooperative_actor_scheduler PRIVATE oresforge_core Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_cooperative_actor_scheduler PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_cooperative_actor_scheduler_host_v1 COMMAND oresforge_cooperative_actor_scheduler)
+  set_tests_properties(forge_cooperative_actor_scheduler_host_v1 PROPERTIES TIMEOUT 90 LABELS "host-only;native-actor-continuations")
 endif()
 
 
