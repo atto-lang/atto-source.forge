@@ -45,6 +45,23 @@ int main() {
     }
     (void)oresforge::parse_source("fnc unsafe_tools():int{return 42;} fnc main():int{return unsafe_tools();}");
     (void)oresforge::calls::parse("fnc unsafe_tools():int{return 42;} fnc main():int{return unsafe_tools();}");
+    for (const std::string source : {"async fnc main():int{return 42;}",
+        "pub async fnc main():int{return 42;}", "define async fnc main():int{return 42;}",
+        "define pub async fnc main():int{return 42;}"}) {
+      for (int frontend=0; frontend<3; ++frontend) {
+        bool denied=false;
+        try {
+          if(frontend==0) (void)oresforge::parse_source(source);
+          else if(frontend==1) (void)oresforge::parse_runtime_source(source);
+          else (void)oresforge::calls::parse(source);
+        } catch(const std::runtime_error& e) {
+          denied=std::string_view(e.what()).find("ASYNC_BACKEND_UNSUPPORTED")!=std::string_view::npos;
+        }
+        if(!denied) throw std::runtime_error("async admission lost: "+source);
+      }
+    }
+    (void)oresforge::parse_source("fnc main():int{return 42;} // async");
+    (void)oresforge::calls::parse("fnc main():int{return 42;} // async");
     for (char control : {'\x1b', '\x7f'}) {
       denied(std::string("fnc main():int{/*") + control + "*/return 42;}");
       denied(std::string("fnc main():int{return 42;}//") + control);

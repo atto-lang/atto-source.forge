@@ -238,6 +238,7 @@ class Parser {
       else if (take("pub")) {if(public_)fail("duplicate pub");public_=true;}
     }
     // A scalar call graph cannot grant a protected region or actor identity.
+    if (token_.text=="async") fail("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
     if (take("state")) {
       if (token_.text=="container" || token_.text=="on")
         fail("STATE_CONTAINER_BACKEND_UNSUPPORTED: protected heap region and critical guard lowering required");

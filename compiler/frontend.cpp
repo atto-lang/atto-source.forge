@@ -506,6 +506,7 @@ class Parser {
       if (take("define")) { if (defined) error("duplicate define"); defined=true; }
       else if (take("pub")) { if (public_) error("duplicate pub"); public_=true; }
     }
+    if (tok_.text=="async") error("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
     if (tok_.text=="state") {
       next();
       if (tok_.text=="container" || tok_.text=="on")
