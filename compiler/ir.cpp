@@ -41,6 +41,9 @@ std::int64_t checked(Op op, std::int64_t a, std::int64_t b) {
   }
 }
 }
+std::int64_t evaluate_scalar_binary(Op op,std::int64_t a,std::int64_t b) {
+  return checked(op,a,b);
+}
 void verify(const Program& p) {
   if (p.parameter_count > 4) throw std::runtime_error("runtime entry parameter budget exceeded");
   if (p.instructions.empty()) throw std::runtime_error("empty IR");
