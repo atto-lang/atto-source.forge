@@ -76,10 +76,11 @@ class ActorStackDomain final {
     const auto page = ::sysconf(_SC_PAGESIZE);
     if (page <= 0) throw std::runtime_error("page size unavailable");
     page_size_ = static_cast<std::size_t>(page);
-    if (stack_bytes > kMaxStackBytes - (page_size_ - 1))
+    if (stack_bytes > std::numeric_limits<std::size_t>::max() - (page_size_ - 1))
       throw std::invalid_argument("actor stack rounding overflow");
     stack_size_ = ((stack_bytes + page_size_ - 1) / page_size_) * page_size_;
-    if (stack_size_ > std::numeric_limits<std::size_t>::max() - 2 * page_size_)
+    if (stack_size_ > kMaxStackBytes || page_size_ > std::numeric_limits<std::size_t>::max()/2 ||
+        stack_size_ > std::numeric_limits<std::size_t>::max() - 2 * page_size_)
       throw std::invalid_argument("actor stack address overflow");
     map_size_ = stack_size_ + 2 * page_size_;
     if (heap_bytes > std::numeric_limits<std::size_t>::max() - map_size_)
