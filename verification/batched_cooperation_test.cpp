@@ -81,6 +81,25 @@ int main() {
     REQUIRE(replay == 1);
   }
   {
+    for(auto interval : {128u,512u}) {
+      BatchedCooperation meter(interval);
+      std::uint64_t total=0, polls=0;
+      for(unsigned turn=0;turn<10000;++turn) {
+        meter.begin_dispatch();
+        REQUIRE(meter.completed()==0 && meter.phase()==total%interval);
+        for(unsigned i=0;i<127;++i) {
+          ++total;
+          bool due=meter.commit_batch(1,[&](auto n,bool overdue){
+            REQUIRE(n==i+1 && !overdue); ++polls;
+          });
+          REQUIRE(due==(total%interval==0));
+        }
+        REQUIRE(meter.completed()==127);
+      }
+      REQUIRE(polls==total/interval);
+    }
+  }
+  {
     // Deterministic differential oracle over irregular batch sizes.
     for (std::uint32_t interval : {128u, 512u}) {
       BatchedCooperation meter(interval);

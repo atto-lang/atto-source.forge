@@ -14,7 +14,10 @@ public:
     return b > std::numeric_limits<std::uint64_t>::max() - a
       ? std::numeric_limits<std::uint64_t>::max() : a + b;
   }
-  void begin_dispatch() noexcept { completed_batches_ = 0; remaining_ = kPollInterval; }
+  void begin_dispatch() noexcept {
+    completed_batches_ = 0;
+    dispatch_start_phase_ = kPollInterval - remaining_;
+  }
   // The hot path only decrements a 32-bit counter and branches. No clock,
   // scheduler or 64-bit saturating addition runs until the 128th backedge.
   bool completed_backedge_needs_slow_poll() noexcept {
@@ -24,11 +27,16 @@ public:
     return true;
   }
   std::uint64_t completed_backedges() const noexcept {
-    return saturating_add(completed_batches_, kPollInterval - remaining_);
+    const auto phase = kPollInterval - remaining_;
+    // Before the first boundary, phase is at least the starting phase.
+    // After it, subtract the carried prefix before adding the new phase.
+    if (completed_batches_ == 0) return phase - dispatch_start_phase_;
+    return saturating_add(completed_batches_ - dispatch_start_phase_, phase);
   }
   bool fairness_expired() const noexcept { return completed_backedges() >= kFairnessLimit; }
 private:
   std::uint64_t completed_batches_ = 0;
   std::uint32_t remaining_ = kPollInterval;
+  std::uint32_t dispatch_start_phase_ = 0;
 };
 }

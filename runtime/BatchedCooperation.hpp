@@ -20,8 +20,7 @@ public:
     void begin_dispatch() {
         if (servicing_checkpoint_)
             throw std::logic_error("reentrant cooperation dispatch reset");
-        completed_ = 0;
-        phase_ = 0;
+        completed_ = 0; // task-owned polling phase survives redispatch
     }
     std::uint64_t completed() const noexcept { return completed_; }
     std::uint32_t phase() const noexcept { return phase_; }
