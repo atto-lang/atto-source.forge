@@ -273,12 +273,18 @@ class Parser {
     if (token_.text!=")") {
       do {
         const bool type_first=take("int");
+        if (type_first && token_.text=="?")
+          fail("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         const std::string param=identifier();
+        if (token_.text=="?")
+          fail("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
         if (param=="int"||param=="if"||param=="then"||param=="else"||
             param=="return"||param=="fnc"||
             std::find(current_->parameters.begin(),current_->parameters.end(),param)
             !=current_->parameters.end())fail("invalid or duplicate parameter");
         if(!type_first) { expect(":");expect("int"); }
+        if (token_.text=="?") fail("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
+        if (token_.text=="=") fail("E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION: defaults require omittable name-level '?'");
         current_->parameters.push_back(param);
         if(current_->parameters.size()>(name=="main"?kEntryArgs:kInternalArgs))fail("function parameter budget exceeded");
         if (!take(","))break;
