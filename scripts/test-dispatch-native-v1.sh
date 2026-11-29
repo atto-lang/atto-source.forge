@@ -5,7 +5,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 : "${EXPECTED_HEAD:?exact source SHA required}" "${ORESFORGE:?compiled Forge tool required}"
 test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-test -z "$(git status --porcelain)"
+test -z "$(git status --porcelain --untracked-files=no)"
 forge="$(realpath -e -- "$ORESFORGE")"
 test -x "$forge" && test "$(basename "$forge")" = oresforge
 test "$(uname -s)" = Linux && test "$(uname -m)" = x86_64

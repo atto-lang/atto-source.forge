@@ -29,6 +29,8 @@ Java/LLVM semantic parity.
 
 ## Tests and limitations
 
+**Negative containment baseline:** overflowing a native actor stack currently faults the process if run in-process. A forked child guard-page SIGSEGV is only evidence of process isolation, not actor-only containment. Ordinary callback exceptions and logical checked-frame terminal overflow must be distinguished from physical stack faults. `ActorCheckedFrameBudget` is a host-only reference with non-recycling incarnation authority; compiler insertion before each activation and scheduler observation of terminal PANIC remain required. The portable checked-frame test exercises LIFO, stale and foreign receipt denial, quota exhaustion and terminal latching.
+
 `verification/actor_stack_domain_test.cpp` covers actual callback stack
 addresses, distinct actor stacks, per-actor persisted heap state, foreign
 handle and nested dispatch rejection, out-of-bounds access, stale handle
@@ -83,3 +85,5 @@ CMake does not register this test there.
 **Runner/privacy:** this PR does not copy private source to another GitHub
 organization or authorize carrier mirroring. Source-owned testing is required;
 carrier execution additionally requires independent approved export policy.
+
+The cooperative scheduler adds same-carrier resumable host tasks and charges physical stack/heap bytes to the existing private process-wide ledger. See [scheduler contract](ACTOR_COOPERATIVE_SCHEDULER_V1.md). This does not establish compiled actor or tenant isolation.
