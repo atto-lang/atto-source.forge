@@ -771,7 +771,7 @@ class Parser {
       if(generic && tok_.kind==Kind::Word){
         const auto saved=tok_; const auto saved_at=at_;
         const auto label=identifier();
-        if(take(":")){
+        if(take(":") || take("=")){
           if(label!=found->second.parameters[0]) error("E_GENERIC_BINDER: unknown value label");
         }else{tok_=saved; at_=saved_at;}
       }

@@ -15,7 +15,7 @@ int main(void) { return printf("%" PRId64 "\n",oresforge_entry())<0; }
 EOF
 pre='fnc identity<T>(T value): T { return value; }'
 count=0
-for expr in 'identity<int>(42)' 'identity<T=int>(42)' 'identity<T=int>(value:42)' 'identity(42)' 'identity<T=int>(20)+identity<int>(22)'; do
+for expr in 'identity<int>(42)' 'identity<T=int>(42)' 'identity<T=int>(value:42)' 'identity<T=int>(value=42)' 'identity(42)' 'identity<T=int>(20)+identity<int>(22)'; do
   printf '%s\npub fnc main(): int { return %s; }\n' "$pre" "$expr" > main.atto
   test "$("$compiler" run main.atto)" = 42
   "$compiler" ir main.atto > main.ir
@@ -26,7 +26,7 @@ for expr in 'identity<int>(42)' 'identity<T=int>(42)' 'identity<T=int>(value:42)
   printf 'FORGE_GUEST_PASS %s\n' "$expr"
   count=$((count+1))
 done
-for expr in 'identity<U=int>(42)' 'identity<T=3>(42)' 'identity<T=bool>(true)' 'identity<T=int,T=int>(42)' 'identity[T=int](42)' 'identity<T=int](42)' 'identity<T=int>(true)' 'identity<T=int>(other:42)' 'identity<T=int>(value:42,value:42)'; do
+for expr in 'identity<U=int>(42)' 'identity<T=3>(42)' 'identity<T=bool>(true)' 'identity<T=int,T=int>(42)' 'identity[T=int](42)' 'identity<T=int](42)' 'identity<T=int>(true)' 'identity<T=int>(other:42)' 'identity<T=int>(other=42)' 'identity<T=int>(value:42,value:42)'; do
   printf '%s\npub fnc main(): int { return %s; }\n' "$pre" "$expr" > main.atto
   for mode in run ir emit-asm; do
     args=("$mode"); if [[ "$mode" == emit-asm ]]; then args+=(x86_64); fi
@@ -37,7 +37,7 @@ for expr in 'identity<U=int>(42)' 'identity<T=3>(42)' 'identity<T=bool>(true)' '
   printf 'FORGE_REJECT_PASS %s\n' "$expr"
   count=$((count+1))
 done
-test "$count" -eq 14
+test "$count" -eq 16
 printf 'FORGE_GENERIC_VERIFIED %s cases\n' "$count"
 
 # Closed static predicates: both arms are checked, only selected arm lowers.
