@@ -6,6 +6,7 @@ on:
       - 'runtime/MonotonicDomainV1.hpp'
       - 'verification/actor_arena_scratch_boundary_test.cpp'
       - 'verification/actor_arena_slot_reuse_test.cpp'
+      - 'verification/actor_arena_domain_isolation_test.cpp'
       - 'verification/formal/forge-scratch-bounds-v1.smt2'
       - '.github/workflows/forge-scratch-boundary.yml'
 permissions:
@@ -40,6 +41,10 @@ jobs:
           "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_slot_reuse_test.cpp -o /tmp/forge-slot-reuse
           /tmp/forge-slot-reuse | tee /tmp/forge-slot-log
           grep -Fx 'FORGE_SLOT_REUSE replacements=4096 stale=8192 observations=266240' /tmp/forge-slot-log
+          git hash-object verification/actor_arena_domain_isolation_test.cpp
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. verification/actor_arena_domain_isolation_test.cpp -o /tmp/forge-domain-isolation
+          /tmp/forge-domain-isolation | tee /tmp/forge-domain-log
+          grep -Fx 'FORGE_DOMAIN_ISOLATION rounds=128 foreign=1024 stale=508' /tmp/forge-domain-log
   smt:
     runs-on: ubuntu-24.04
     steps:
