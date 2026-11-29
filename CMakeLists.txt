@@ -841,6 +841,16 @@ if(BUILD_TESTING)
   add_test(NAME oresforge_select_continuation_admission_host COMMAND oresforge_select_continuation_admission_host)
   set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 
+  add_executable(oresforge_continuation_heap_retirement_host
+    verification/native_continuation_heap_retirement_test.cpp)
+  target_include_directories(oresforge_continuation_heap_retirement_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared" "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_continuation_heap_retirement_host PRIVATE cxx_std_20)
+  target_compile_definitions(oresforge_continuation_heap_retirement_host PRIVATE ATTO_FORGE_HEAP=1)
+  target_link_libraries(oresforge_continuation_heap_retirement_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_continuation_heap_retirement_host COMMAND oresforge_continuation_heap_retirement_host)
+  set_tests_properties(oresforge_continuation_heap_retirement_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;heap-retirement")
+
   set_tests_properties(oresforge_actor_private_frames_host PROPERTIES
     TIMEOUT 30 LABELS "host-only;actor-logical-frames")
 
