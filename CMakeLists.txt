@@ -540,6 +540,9 @@ if(BUILD_TESTING)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
       "$<TARGET_FILE:oresforge>")
   set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
+  add_test(NAME forge_execution_domain_all_modes_admission
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/execution_domain_all_modes.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_execution_domain_all_modes_admission PROPERTIES TIMEOUT 90)
   # Source admission only: reject unsupported Option/Result/reactive guest forms.
   add_test(NAME elm_composition_source_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/elm_composition_admission.py"
