@@ -143,7 +143,7 @@ int main() {
            "no implicit bool-to-int conversion");
     reject_callable("fnc operator(a:int):int{return a;} fnc main():int{return 7;}",
                     "user-defined operator overloading is forbidden");
-    reject_callable("fnc main():int{return true;}", "callable int return cannot be Boolean");
+    reject_callable("fnc main():int{return true;}", "Boolean is not an int in the Forge callable subset");
     auto forged_operator=oresforge::calls::parse("fnc main():int{return 42;}");
     forged_operator.functions[0].name="operator";
     bool denied=false;
