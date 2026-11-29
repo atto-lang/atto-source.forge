@@ -118,6 +118,20 @@ int main(int argc, char** argv) {
     else if (!strcmp(argv[1], "readonly-write")) {
         OresActorLoan r = ores_actor_i64_heap_field_borrow(h,t,0);
         ores_actor_i64_heap_loan_write(h,t,r,99);
+    } else if (!strcmp(argv[1], "shared-conflict")) {
+        OresActorLoan r = ores_actor_i64_heap_field_borrow(h,t,0);
+        (void)r;
+        (void)ores_actor_i64_heap_field_borrow_mut(h,t,0);
+    } else if (!strcmp(argv[1], "exclusive-conflict")) {
+        OresActorLoan w = ores_actor_i64_heap_field_borrow_mut(h,t,0);
+        (void)w;
+        (void)ores_actor_i64_heap_field_borrow(h,t,0);
+    } else if (!strcmp(argv[1], "stale-loan")) {
+        OresActorLoan r = ores_actor_i64_heap_field_borrow(h,t,0);
+        ores_actor_i64_heap_release(h,r);
+        OresActorLoan w = ores_actor_i64_heap_field_borrow_mut(h,t,0);
+        (void)w;
+        (void)ores_actor_i64_heap_loan_read(h,t,r);
     } else if (!strcmp(argv[1], "ok")) {
         OresActorLoan r = ores_actor_i64_heap_field_borrow(h,t,0);
         if (ores_actor_i64_heap_loan_read(h,t,r)!=40) return 3;
@@ -138,8 +152,9 @@ int main(int argc, char** argv) {
     run([a.cc, '-std=c11', *flags, '-I.', str(probe), str(heap), '-o', str(binary)])
     run([str(binary), 'ok'])
     for mode in ('field-read','field-write','slot-read','slot-write','slot-borrow',
-                 'slot-borrow-mut','slot-drop','readonly-write'):
+                 'slot-borrow-mut','slot-drop','readonly-write','shared-conflict',
+                 'exclusive-conflict','stale-loan'):
         result = subprocess.run([str(binary), mode], capture_output=True, timeout=10)
         if result.returncode != -6 or result.stdout or b'ERROR: AddressSanitizer' in result.stderr or b'runtime error:' in result.stderr:
             raise RuntimeError('expected native invariant abort: ' + mode)
-    print('FORGE_STAGE0_NATIVE: 5 standalone guests, 14 alias emission controls, 22 source denials, 9 heap authority controls PASS')
+    print('FORGE_STAGE0_NATIVE: 5 standalone guests, 14 alias emission controls, 22 source denials, 12 heap authority controls PASS')
