@@ -37,6 +37,7 @@ int main() {
     check(s.coverage_snapshot(out)==Status::Pending && out==LifecycleHits{71,72,73,74,75});
     s.freeze_coverage(); s.freeze_coverage();
     denied([&]{s.spawn(6,128*1024,2048,noop);});
+    check(!s.coverage_failed());
     check(s.coverage_snapshot(out)==Status::Complete && out==LifecycleHits{3,1,1,1,5});
     check(s.coverage_snapshot(out)==Status::Complete && out==LifecycleHits{3,1,1,1,5});
     check(ActorMemoryAggregateBudgetV1::process().reserved()==before);
@@ -78,7 +79,10 @@ int main() {
     foreign.join();
     denied([&]{shutdown.stop_all();});
     check(cleanup==2 && shutdown.live_actors()==0);
-    check(shutdown.coverage_snapshot(out)==Status::Complete && out==LifecycleHits{2,0,1,1,3});
+    check(shutdown.coverage_failed());
+    out={71,72,73,74,75};
+    check(shutdown.coverage_snapshot(out)==Status::Pending && out==LifecycleHits{71,72,73,74,75});
+    check(shutdown.coverage_snapshot(out)==Status::Pending && out==LifecycleHits{71,72,73,74,75});
     check(ActorMemoryAggregateBudgetV1::process().reserved()==before);
     // Legacy disabled specialization retains ordinary scheduler behavior.
     ActorCooperativeScheduler ordinary(1);

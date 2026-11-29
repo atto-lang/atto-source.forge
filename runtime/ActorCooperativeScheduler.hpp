@@ -71,6 +71,10 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     return coverage_.snapshot(out);
   }
 
+  bool coverage_failed() const requires (CoverageCapacity != 0) {
+    require_owner(); require_outside_dispatch(); return coverage_.failed();
+  }
+
   // Strictly increasing positive host IDs; no retired-ID tombstones.
   // Failed construction never consumes an ID; exhaustion fails closed.
   ActorRef spawn(std::uint64_t id, std::size_t stack_bytes, std::size_t heap_bytes,
@@ -169,8 +173,13 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
         if (actor.stack.task_state() == ActorStackDomain::TaskState::Suspended ||
             actor.stack.task_state() == ActorStackDomain::TaskState::Running)
           std::terminate(); // Cannot release a live native continuation.
-        if constexpr (CoverageCapacity != 0)
+        if constexpr (CoverageCapacity != 0) {
           Coverage::template hit<coverage_v1::Event::Fault>(actor.coverage_bank);
+          // A host fault while STOP is unwinding cannot establish that all
+          // cleanup succeeded. Still retire siblings and retain diagnostics,
+          // but never qualify this coverage session as complete.
+          if (actor.stopping) coverage_.invalidate();
+        }
         retire_actor(it);
         throw;
       }

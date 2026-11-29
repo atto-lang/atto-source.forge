@@ -52,3 +52,15 @@ builds. Mutation script detects all seven actual compile-and-execute mutants;
 compile failures and timeouts are not counted. SMT transaction model has six
 UNSAT properties and two SAT controls. Full CMake build, guest AOT lowering,
 semantic cleanup coverage and source workflow execution remain unverified.
+
+### Shutdown fault fail-closed refinement
+
+A fault while STOP unwinds now poisons the coverage session permanently.
+All siblings still retire; no complete snapshot is returned, and the explicit
+coverage_failed() owner-only query distinguishes poisoned from merely pending.
+An ordinary handler fault is a counted event, not a successful semantic test;
+this host census never certifies guest cleanup or run-passed status.
+Current scheduler/test/policy blobs were re-executed with GCC/Clang O0/O2
+and ASan+UBSan, 5/5 actual scheduler builds and 5/5 policy builds. ASan
+warns about makecontext/swapcontext support. All eight compiled mutants
+(including a shutdown fault that incorrectly qualifies) were detected.

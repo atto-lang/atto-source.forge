@@ -30,6 +30,11 @@ int main() {
     Policy::hit<Event::Enter>(bank); Policy::hit<Event::Enter>(bank);
     p.retire(1,bank); p.freeze();
     check(p.snapshot(out)==Status::Saturated && out==LifecycleHits{UINT32_MAX,0,0,0,1});
+    Policy failed(map,session); Policy::Bank clean{};
+    check(failed.admit(1)); failed.invalidate(); failed.retire(1,clean); failed.freeze();
+    out={71,72,73,74,75};
+    check(failed.failed() && !failed.admit(2));
+    check(failed.snapshot(out)==Status::Pending && out==LifecycleHits{71,72,73,74,75});
     Policy invalid(map,session); invalid.retire(99,bank);
     check(!invalid.admit(1)); invalid.freeze();
     check(invalid.snapshot(out)==Status::Pending);

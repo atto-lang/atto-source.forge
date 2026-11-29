@@ -20,6 +20,7 @@ MUTANTS = (
     ('lost_return', SCHED, 'Coverage::template hit<coverage_v1::Event::Return>(actor.coverage_bank);', '(void)actor;'),
     ('lost_cancel', SCHED, 'Coverage::template hit<coverage_v1::Event::Cancel>(actor.coverage_bank);', '(void)actor;'),
     ('lost_fault', SCHED, 'Coverage::template hit<coverage_v1::Event::Fault>(actor.coverage_bank);', '(void)actor;'),
+    ('shutdown_fault_qualifies', SCHED, 'if (actor.stopping) coverage_.invalidate();', '(void)actor;'),
 )
 
 

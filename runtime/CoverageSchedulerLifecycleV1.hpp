@@ -30,6 +30,9 @@ public:
         for (auto value : bank) if (value == UINT32_MAX) status = Status::Saturated;
         if (!roster_.retire(id, map_, session_, status, bank)) poisoned_ = true;
     }
+    // A fault during shutdown is not evidence of successful cleanup.
+    void invalidate() noexcept { poisoned_ = true; }
+    bool failed() const noexcept { return poisoned_; }
     void freeze() noexcept { roster_.freeze(); }
     Status snapshot(LifecycleHits& out) const noexcept {
         return poisoned_ ? Status::Pending : roster_.snapshot(out);
