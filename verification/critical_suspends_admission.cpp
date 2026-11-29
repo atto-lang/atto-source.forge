@@ -31,9 +31,13 @@ int main() {
     deny([&]{(void)oresforge::calls::parse(source);},d);
   }
   for (const std::string_view source : {
-      "fnc main():int{/* critical suspends */ return 42;}",
+      "fnc main():int{/* critical /* suspends */ outer */ return 42;}",
       "fnc critical_helper():int{return 42;} fnc main():int{return critical_helper();}",
       "fnc suspends_helper():int{return 42;} fnc main():int{return suspends_helper();}"}) {
     (void)oresforge::parse_source(source); (void)oresforge::calls::parse(source);
   }
+  deny([]{(void)oresforge::calls::parse("fnc main():int{/* unterminated");},"unterminated block comment");
+  std::string deep="fnc main():int{";
+  for(int n=0;n<129;++n) deep+="/*";
+  deny([&]{(void)oresforge::calls::parse(deep);},"block comment nesting too deep");
 }
