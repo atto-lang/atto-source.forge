@@ -46,6 +46,11 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME forge_coverage_actor_roster_v1_host_only COMMAND oresforge_coverage_actor_roster_v1)
   set_tests_properties(forge_coverage_actor_roster_v1_host_only PROPERTIES TIMEOUT 20)
+  add_executable(oresforge_coverage_lifecycle_policy verification/coverage_scheduler_lifecycle_policy_test.cpp)
+  target_include_directories(oresforge_coverage_lifecycle_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_lifecycle_policy PRIVATE cxx_std_20)
+  add_test(NAME forge_coverage_lifecycle_policy_host_only COMMAND oresforge_coverage_lifecycle_policy)
+  set_tests_properties(forge_coverage_lifecycle_policy_host_only PROPERTIES TIMEOUT 20)
 endif()
 # Graph-local host verification only; not a guest or compiler-lowering test.
 if(BUILD_TESTING)
@@ -690,6 +695,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_native_scalar_abi_allocation
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_scalar_abi_allocation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_scalar_abi_allocation PROPERTIES TIMEOUT 180 LABELS "native;allocation;abi")
     # Unsupported counted select must fail through every real CLI mode.
     add_test(NAME oresforge_mixed_counted_select_admission
       COMMAND "${Python3_EXECUTABLE}"
@@ -861,6 +870,12 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   endif()
   add_test(NAME forge_cooperative_actor_scheduler_host_v1 COMMAND oresforge_cooperative_actor_scheduler)
   set_tests_properties(forge_cooperative_actor_scheduler_host_v1 PROPERTIES TIMEOUT 90 LABELS "host-only;native-actor-continuations")
+  add_executable(oresforge_coverage_scheduler_lifecycle verification/coverage_scheduler_lifecycle_test.cpp)
+  target_include_directories(oresforge_coverage_scheduler_lifecycle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_scheduler_lifecycle PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_coverage_scheduler_lifecycle PRIVATE oresforge_core Threads::Threads)
+  add_test(NAME forge_coverage_scheduler_lifecycle_host_only COMMAND oresforge_coverage_scheduler_lifecycle)
+  set_tests_properties(forge_coverage_scheduler_lifecycle_host_only PROPERTIES TIMEOUT 30)
 endif()
 
 
