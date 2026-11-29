@@ -63,5 +63,5 @@ jobs:
           z3 -version
           git hash-object verification/formal/forge-scratch-bounds-v1.smt2
           z3 verification/formal/forge-scratch-bounds-v1.smt2 | tee /tmp/actual
-          printf '%s\n' strict-progress unsat bounded-end unsat denial-preserves-cursor unsat prior-prefix-disjoint unsat exhaustion-denies unsat exact-fit-witness sat weakened-addition-guard-witness sat > /tmp/expected
+          printf '%s\n' strict-progress-32 unsat bounded-end-32 unsat denial-preserves-cursor-32 unsat consecutive-allocations-disjoint-32 unsat exhaustion-denies-32 unsat exact-fit-witness-32 sat weakened-addition-guard-witness-32 sat rewound-cursor-overlap-witness-32 sat strict-progress-64 unsat bounded-end-64 unsat denial-preserves-cursor-64 unsat consecutive-allocations-disjoint-64 unsat exhaustion-denies-64 unsat exact-fit-witness-64 sat weakened-addition-guard-witness-64 sat rewound-cursor-overlap-witness-64 sat > /tmp/expected
           diff -u /tmp/expected /tmp/actual
