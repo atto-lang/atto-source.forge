@@ -1761,6 +1761,15 @@ if(BUILD_TESTING)
 endif()
 
 
+# Current scalar collection admission and historical #36 fixture recovery.
+add_test(NAME scalar_collection_admission_recovery
+  COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>" "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/collection-admission-recovery"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/collection_admission_recovery.cmake")
+set_tests_properties(scalar_collection_admission_recovery PROPERTIES TIMEOUT 90)
+
+
 # Bounded typed pattern host reference; not guest compilation or parity.
 add_executable(typed_pattern_fragment_test tests/typed_pattern_fragment.cpp)
 target_link_libraries(typed_pattern_fragment_test PRIVATE atto_forge_checked_i64)

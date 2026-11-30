@@ -8,6 +8,20 @@ static std::string program(const std::string& expr) {
   return "pub fnc main(): int { return " + expr + "; }";
 }
 int main() {
+  // Explicit sequence syntax, ordinary calls, prefix fault ordering.
+  for(const auto* e:{"seq! (1,2,42)","(> 3,4,42)","seq! (42)",
+      "seq! (1,seq! (2,42))","seq! (1,2)+40","(> 3,(> 4,5),42)",
+      "seq 1,(> 2,3),42","seq! 1,2,42"}){
+    const auto value=evaluate_source(program(e));
+    if(!value.ok()||value.value!=42)return 1;
+  }
+  if(evaluate_source(program("seq! (1/0,9223372036854775807+1,42)")).error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source(program("(> 9223372036854775807+1,1/0,42)")).error!=EvalError::overflow)return 1;
+  for(const auto* call:{"seq(4,2)","seq (4,2)","seq! (seq(4,2),42)"}){
+    const auto value=evaluate_source(std::string("fnc seq(int a,int b):int{return a*10+b;} fnc main():int{return ")+call+";}");
+    if(!value.ok()||value.value!=42)return 1;
+  }
+
   // Explicit task-local rebinding: checked independently of NDEBUG.
   for(const auto* body:{"let int x=1;set x=42;return x;",
       "let int x=20;val int old=x;set x=22;return old+x;",
