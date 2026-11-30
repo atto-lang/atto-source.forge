@@ -1786,3 +1786,13 @@ if(BUILD_TESTING)
   add_test(NAME forge_critical_suspends_admission COMMAND forge_critical_suspends_admission)
   set_tests_properties(forge_critical_suspends_admission PROPERTIES TIMEOUT 20)
 endif()
+
+# Finite continuation ownership/lifetime model, separate from native host tests.
+if(BUILD_TESTING AND Python3_EXECUTABLE)
+  add_test(NAME continuation_lifetime_model_v1
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/continuation_lifetime_v1.py")
+  add_test(NAME continuation_lifetime_model_v1_optimized
+    COMMAND "${Python3_EXECUTABLE}" -O "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/continuation_lifetime_v1.py")
+  set_tests_properties(continuation_lifetime_model_v1 continuation_lifetime_model_v1_optimized
+    PROPERTIES TIMEOUT 30 LABELS "formal-model;continuation")
+endif()
