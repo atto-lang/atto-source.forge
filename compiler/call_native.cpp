@@ -212,7 +212,7 @@ class Parser {
       ++at_;
     } else if (c=='^' && at_<text_.size() && text_[at_]=='^') {
       ++at_;
-    } else if (std::string_view("()+-*/{};:,<>=^?&").find(c)==std::string_view::npos) {
+    } else if (std::string_view("()+-*/{};:,<>=^?&!").find(c)==std::string_view::npos) {
       at_=begin;
       fail("invalid character");
     }
@@ -457,51 +457,117 @@ class Parser {
     require_integer(operand);
     return add(Kind::Trap,0,{}, {operand});
   }
-  // This scalar subset has no local state, effects, or general statements.
-  // Every admitted guard failure body ends in an explicit typed return;
-  // nested guards must satisfy the same terminal proof on every path.
-  // Reuse the verified lazy If tree: true continues, false returns early.
-  int terminal_body(std::size_t d) {
+  // Parse restricted return/if/guard statements into a temporary control tree.
+  // An absent branch or suffix means fallthrough, not a default result.
+  // Lower only after parsing the whole body so each continuation has the
+  // correct lexical destination. The final verified IR remains an owned tree.
+  struct Flow {
+    int expression;
+    int yes=-1, no=-1, after=-1;
+    bool returning=false, falls=false;
+  };
+  bool flow_boundary() const {
+    return token_.text.empty() || token_.text=="}" || token_.text=="fi" ||
+           token_.text=="else" || token_.text=="end";
+  }
+  int parse_flow(std::vector<Flow>& flows,std::size_t d) {
     depth(d);
-    // Restricted terminal scalar conditionals. Both explicit return
-    // arms lower to the same checked lazy tree as value conditionals.
-    const bool prefixed = take("do");
-    if (prefixed || token_.text=="if") {
+    Flow flow{-1};
+    const bool prefixed=take("do");
+    if(prefixed || token_.text=="if") {
       expect("if");
-      const int condition=logical_or(d+1);
-      require_boolean(condition);
+      flow.expression=logical_or(d+1);
+      require_boolean(flow.expression);
       bool braced=false;
-      if (prefixed) expect("then");
-      else if (take("{")) braced=true;
-      else if (!take("do")) expect("then"); // historical library spelling
-      const int yes=terminal_return(d+1);
-      if (braced) expect("}");
-      if (take("else")) {
-        if (braced) expect("{");
-        const int no=terminal_return(d+1);
+      if(prefixed) expect("then");
+      else if(take("{")) braced=true;
+      else if(!take("do")) expect("then");
+      flow.yes=parse_flow(flows,d+1);
+      if(braced) expect("}");
+      if(take("else")) {
+        if(braced) expect("{");
+        flow.no=parse_flow(flows,d+1);
         expect(braced?"}":"fi");
-        return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {condition,yes,no});
+      } else if(!braced) expect("fi");
+      flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls ||
+                 flow.no<0 || flows.at(static_cast<std::size_t>(flow.no)).falls;
+      if(flow.falls && !flow_boundary()) {
+        flow.after=parse_flow(flows,d+1);
+        flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
       }
-      if (!braced) expect("fi");
-      const int no=terminal_body(d+1);
-      return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {condition,yes,no});
+    } else if(take("guard")) {
+      flow.expression=logical_or(d+1);
+      require_boolean(flow.expression);
+      while(take(",")) {
+        const int next_check=logical_or(d+1);
+        require_boolean(next_check);
+        flow.expression=add(Kind::And,0,{}, {flow.expression,next_check});
+      }
+      const bool braced=take("{");
+      if(!braced) expect("else");
+      if(token_.text!="return" && token_.text!="^" && token_.text!="guard")
+        fail("guard_failure_requires_return: scalar guard failure must return from callable");
+      flow.no=parse_flow(flows,d+1);
+      if(flows.at(static_cast<std::size_t>(flow.no)).falls)
+        fail("guard_failure_requires_return: scalar guard failure must return from callable");
+      expect(braced?"}":"end");
+      flow.yes=parse_flow(flows,d+1);
+      flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls;
+    } else {
+      flow.expression=terminal_return(d+1);
+      flow.returning=true;
     }
-    if (!take("guard")) return terminal_return(d+1);
-    int condition=logical_or(d+1);
-    require_boolean(condition);
-    while (take(",")) {
-      const int next_check=logical_or(d+1);
-      require_boolean(next_check);
-      condition=add(Kind::And,0,{}, {condition,next_check});
+    if(flows.size()>=kMaxNodesPerFunction) fail("callable control flow budget exceeded");
+    const int id=static_cast<int>(flows.size());
+    flows.push_back(flow);
+    return id;
+  }
+  // Each cloned expression retains its own operand ownership and internal
+  // payload references. No node is shared between mutually exclusive paths.
+  int clone_flow_expr(const std::vector<Node>& source,int id,
+                      std::map<int,int>& mapped,std::size_t d) {
+    depth(d);
+    Node node=source.at(static_cast<std::size_t>(id));
+    for(auto& child:node.children) child=clone_flow_expr(source,child,mapped,d+1);
+    if(node.kind==Kind::OptionPayload || node.kind==Kind::ResultPayload || node.kind==Kind::Local) {
+      const auto found=mapped.find(static_cast<int>(node.value));
+      if(found==mapped.end()) fail("callable continuation has an unbound payload");
+      node.value=found->second;
     }
-    const bool braced=take("{");
-    if(!braced) expect("else");
-    if(token_.text!="return" && token_.text!="^" && token_.text!="guard")
-      fail("guard_failure_requires_return: scalar guard failure must return from callable");
-    const int failure=terminal_body(d+1);
-    expect(braced?"}":"end");
-    const int continuation=terminal_body(d+1);
-    return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {condition,continuation,failure});
+    const int out=add(node.kind,node.value,std::move(node.name),std::move(node.children));
+    auto& placed=current_->nodes.at(static_cast<std::size_t>(out));
+    placed.actual_labels=std::move(node.actual_labels);
+    mapped.emplace(id,out);
+    return out;
+  }
+  int lower_flow(const std::vector<Flow>& flows,const std::vector<Node>& source,
+                 int id,std::vector<int> continuation,std::size_t d) {
+    depth(d);
+    if(id<0) {
+      if(continuation.empty()) fail("callable path requires terminal return");
+      id=continuation.back();
+      continuation.pop_back();
+    }
+    const Flow& flow=flows.at(static_cast<std::size_t>(id));
+    std::map<int,int> mapped;
+    const int expression=clone_flow_expr(source,flow.expression,mapped,0);
+    if(flow.returning) return expression;
+    if(flow.after>=0) continuation.push_back(flow.after);
+    const int yes=lower_flow(flows,source,flow.yes,continuation,d+1);
+    const int no=lower_flow(flows,source,flow.no,continuation,d+1);
+    return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {expression,yes,no});
+  }
+  int terminal_body(std::size_t d) {
+    std::vector<Flow> flows;
+    const int root=parse_flow(flows,d);
+    if(flows.at(static_cast<std::size_t>(root)).falls)
+      fail("callable path requires terminal return");
+    // The same budgets are applied again to the expanded tree: a source
+    // with many nested fallthrough paths cannot amplify into unbounded IR.
+    auto source=std::move(current_->nodes);
+    current_->nodes.clear();
+    node_count_-=source.size();
+    return lower_flow(flows,source,root,{},d);
   }
   int terminal_return(std::size_t d) {
     depth(d);
@@ -656,6 +722,7 @@ class Parser {
     depth(d);
     if(token_.text=="spawn")
       fail("E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering");
+    if(take("!")) { const int value=factor(d+1); require_boolean(value); return add(Kind::Not,0,{}, {value}); }
     if(take("+")) { const int value=factor(d+1); require_integer(value); return value; }
     if(take("-")) {
       if(token_.text=="9223372036854775808"){
