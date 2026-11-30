@@ -1820,3 +1820,24 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME list_pattern_frontend_test COMMAND list_pattern_frontend_test)
 set_tests_properties(list_pattern_frontend_test PROPERTIES TIMEOUT 60 LABELS "host-only;pattern")
+
+# Focused allocation-avoiding continuation host regression (not guest parity).
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+  add_executable(oresforge_select_continuation_admission_host
+    verification/native_select_continuation_admission_test.cpp)
+  target_include_directories(oresforge_select_continuation_admission_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_select_continuation_admission_host PRIVATE cxx_std_20)
+  target_compile_options(oresforge_select_continuation_admission_host PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  target_link_libraries(oresforge_select_continuation_admission_host PRIVATE Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_definitions(oresforge_select_continuation_admission_host PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
+    target_compile_options(oresforge_select_continuation_admission_host PRIVATE -fno-builtin)
+    target_link_options(oresforge_select_continuation_admission_host PRIVATE
+      -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+      -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
+  endif()
+  add_test(NAME oresforge_select_continuation_admission_host COMMAND oresforge_select_continuation_admission_host)
+  set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+endif()
