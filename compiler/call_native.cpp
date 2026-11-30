@@ -544,7 +544,7 @@ class Parser {
                  int id,std::vector<int> continuation,std::size_t d) {
     depth(d);
     if(id<0) {
-      if(continuation.empty()) fail("callable path requires terminal return");
+      if(continuation.empty()) fail("unexpected token: callable path requires terminal return");
       id=continuation.back();
       continuation.pop_back();
     }
@@ -561,7 +561,7 @@ class Parser {
     std::vector<Flow> flows;
     const int root=parse_flow(flows,d);
     if(flows.at(static_cast<std::size_t>(root)).falls)
-      fail("callable path requires terminal return");
+      fail("unexpected token: callable path requires terminal return");
     // The same budgets are applied again to the expanded tree: a source
     // with many nested fallthrough paths cannot amplify into unbounded IR.
     auto source=std::move(current_->nodes);
