@@ -1759,3 +1759,12 @@ if(BUILD_TESTING)
   add_test(NAME forge_critical_suspends_admission COMMAND forge_critical_suspends_admission)
   set_tests_properties(forge_critical_suspends_admission PROPERTIES TIMEOUT 20)
 endif()
+
+
+# Current scalar collection admission and historical #36 fixture recovery.
+add_test(NAME scalar_collection_admission_recovery
+  COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>" "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/collection-admission-recovery"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/collection_admission_recovery.cmake")
+set_tests_properties(scalar_collection_admission_recovery PROPERTIES TIMEOUT 90)
