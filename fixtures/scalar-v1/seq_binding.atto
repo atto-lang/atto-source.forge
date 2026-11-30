@@ -1,0 +1,1 @@
+fnc main(): int { const seq=40; return seq+2; }
