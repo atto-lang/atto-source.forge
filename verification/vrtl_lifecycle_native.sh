@@ -28,10 +28,11 @@ run_guest() {
 cat "$fixture" > "$work/fixture.atto"
 printf '\npub fnc main(): int { return lifecycle_fixture(); }\n' >> "$work/fixture.atto"
 run_guest fixture
-cat "$fixture" > "$work/matrix.atto"
-printf '\npub fnc main(): int {\n' >> "$work/matrix.atto"
 count=0
 for state in -1 0 1 2 3 4; do
+  name="matrix-state-$state"
+  cat "$fixture" > "$work/$name.atto"
+  printf '\npub fnc main(): int {\n' >> "$work/$name.atto"
   for event in -1 0 1 2 3 4; do
     expected=0
     case "$state:$event" in
@@ -39,10 +40,41 @@ for state in -1 0 1 2 3 4; do
       1:3|2:2|2:3) expected=3;;
     esac
     count=$((count+1))
-    printf '  if lifecycle_transition(%s, %s) neq %s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/matrix.atto"
+    printf '  if lifecycle_transition(%s, %s) neq %s then return %s; fi\n' "$state" "$event" "$expected" "$count" >> "$work/$name.atto"
   done
+  printf 'return 42; }\n' >> "$work/$name.atto"
+  run_guest "$name"
 done
-printf 'return 42; }\n' >> "$work/matrix.atto"
 test "$count" = 36
-run_guest matrix
-echo "VRTL_NATIVE_LIFECYCLE fixture_checks=13 matrix_cases=$count failures=0"
+# Continuations on both sides must reach the same suffix, without re-running
+# the outer predicate or evaluating an untaken overflowing return.
+cat > "$work/nested.atto" <<'ATTO'
+fnc choose(int a,int b): int {
+  if a eq 1 then
+    if b eq 2 then return 11; fi
+  else
+    if b eq 3 then return 13; fi
+  fi
+  if b eq 4 then return 9223372036854775807 + b; fi
+  return 9;
+}
+pub fnc main(): int {
+  if !(choose(1,2) eq 11) then return 1; fi
+  if !(choose(0,3) eq 13) then return 2; fi
+  if !(choose(1,3) eq 9) then return 3; fi
+  if !(choose(0,2) eq 9) then return 4; fi
+  return 42;
+}
+ATTO
+run_guest nested
+negative=0
+for body in 'if true then if false then return 1; fi fi' 'if !1 then return 1; fi return 42;' 'if true then return 1; else return 2; fi return 42;'; do
+  printf 'pub fnc main(): int { %s }\n' "$body" > "$work/reject.atto"
+  status=0
+  "$compiler" emit-call-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.err" || status=$?
+  test "$status" = 1
+  test ! -s "$work/reject.s"
+  test -s "$work/reject.err"
+  negative=$((negative+1))
+done
+echo "VRTL_NATIVE_LIFECYCLE fixture_checks=13 matrix_cases=$count nested_checks=4 negative=$negative failures=0"
