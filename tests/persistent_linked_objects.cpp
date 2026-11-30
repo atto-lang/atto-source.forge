@@ -33,7 +33,11 @@ std::vector<std::uint8_t> assemble(std::string_view asm_text){
 }
 void guest(const ObjectGeneration& g,long expected,unsigned long effect=0){
  Temp t;auto host=t.root/"host.cpp",bin=t.root/"guest";
- write(host,"#include <cstdint>\nstruct Outcome{std::int64_t value;std::uint64_t tag,effect;};\nextern \"C\" void oresforge_entry_effect(Outcome*,std::int64_t,std::int64_t,std::int64_t,std::int64_t);\n
+ write(host,"#include <cstdint>\nstruct Outcome{std::int64_t value;std::uint64_t tag,effect;};\nextern \"C\" void oresforge_entry_effect(Outcome*,std::int64_t,std::int64_t,std::int64_t,std::int64_t);\nint main(){Outcome out{-1,99,99};oresforge_entry_effect(&out,0,0,0,0);return out.value=="+std::to_string(expected)+" && out.tag==0 && out.effect=="+std::to_string(effect)+" ? 0 : 1;}\n");
+ std::vector<std::string> args{"c++",host.string()};
+ for(std::size_t i=0;i<g.objects.size();++i){auto p=t.root/(std::to_string(i)+".o");object(p,g.objects[i]);args.push_back(p.string());}
+ args.push_back("-o");args.push_back(bin.string());require(execute(args)==0,"link");require(execute({bin.string()})==0,"guest");
+}
 #include "compiler/persistent_assembly.hpp"
 #include <openssl/evp.h>
 #include <sys/stat.h>
@@ -90,6 +94,17 @@ int main(int argc,char** argv){
   denies([&]{build(t.root,edit);});require(read_bytes(slot)==sealed,"malformed preserved");
  }
  require(build(t.root,edit,true).compiled==4,"repair again");
+ // All eight stack argument slots and named-actual permutations remain
+ // covered by linked_object_session; here qualify disk generation scope.
+ auto preserved=read_bytes(slot);auto preserved_inode=inode(slot);
+ std::size_t large_calls=0;
+ LinkedAssembler oversized=[&](std::string_view){++large_calls;return Bytes(1024u*1024u,0);};
+ auto uncached=compile_cached_linked_objects(t.root,edit,SCOPE,"main.atto",compiler,toolchain,record,pin,master,oversized,true);
+ // Budget-only fixture: deliberately opaque bytes are never linked/executed.
+ require(uncached.compiled==4&&large_calls==4&&!uncached.retained,"over-budget generation");
+ require(read_bytes(slot)==preserved&&inode(slot)==preserved_inode,"over-budget rollback");
+ require(build(t.root,edit).reused==4,"post-budget recovery");
+
  auto changed=compile_cached_linked_objects(t.root,edit,SCOPE,"main.atto",compiler,std::string(64,'c'),record,pin,master,assembler);
  require(changed.compiled==4&&changed.reused==0,"toolchain fence");guest(changed,43);
  std::cout<<"FORGE_PERSISTENT_LINKED|restart=4/4|edit=1/3|guest=42/43|rollback=pass\n";
