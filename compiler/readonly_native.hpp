@@ -139,6 +139,16 @@ class Parser {
       for(std::size_t i=1;i<calls_.size();++i)out<<"  mov x0, x19\n  bl .Lro_"<<calls_[i]<<"\n  "<<(subtract_[i-1]?"subs":"adds")<<" x20, x20, x0\n  b.vs .Lro_overflow\n";
       out<<"  mov x0, x20\n  add sp, sp, #"<<aligned<<"\n  ldp x19, x20, [sp], #16\n  ldp x29, x30, [sp], #16\n  ret\n.Lro_overflow:\n  brk #0\n.section .note.GNU-stack,\"\",%progbits\n";
     }else bad();
+    // Logical guest call depth before tail-call lowering, not physical stack depth.
+    std::vector<std::size_t> rank;
+    rank.reserve(helpers_.size());
+    for(const auto& h:helpers_)rank.push_back(h.forward?rank.at(h.index)+1:1);
+    std::size_t root_rank=1;
+    for(auto target:calls_)root_rank=std::max(root_rank,rank.at(target)+1);
+    // Informational comment, excluding padding, saved registers and ABI frames.
+    out<<(arch==Arch::X86_64?"# ":"// ")
+       <<"ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes="
+       <<values_.size()*8<<" guest_call_depth="<<root_rank<<" heap_ops=0\n";
     return out.str();
   }
  public:
