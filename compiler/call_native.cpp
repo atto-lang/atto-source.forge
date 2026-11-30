@@ -671,6 +671,10 @@ class Parser {
   int comparison(std::size_t d) {
     depth(d);
     int left=sum(d+1);
+    // Bare bang is a prefix operator, never an infix comparison. Keep the
+    // established malformed-!eq diagnostic without rejecting !identifier
+    // at the start of a valid operand.
+    if (token_.text=="!") fail("invalid character");
     if (token_.text=="<"||token_.text=="<="||token_.text==">"||
         token_.text==">="||token_.text=="=="||token_.text=="!="||
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {

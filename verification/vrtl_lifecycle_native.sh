@@ -77,4 +77,23 @@ for body in 'if true then if false then return 1; fi fi' 'if !1 then return 1; f
   test -s "$work/reject.err"
   negative=$((negative+1))
 done
+# Check the existing malformed !eq boundary diagnostic and empty artifact,
+# while retaining the newly supported prefix Boolean operator.
+printf '%s\n' 'pub fnc main(): int { return 1 !equation 2 ? 3 : 4; }' > "$work/reject.atto"
+status=0
+"$compiler" emit-call-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.err" || status=$?
+test "$status" = 1
+test ! -s "$work/reject.s"
+grep -Fq 'invalid character' "$work/reject.err"
+negative=$((negative+1))
+cat > "$work/bang-boundary.atto" <<'ATTO'
+fnc negate(bool equation): bool { return !equation; }
+pub fnc main(): int {
+  if !negate(false) then return 1; fi
+  if negate(true) then return 2; fi
+  if 1 !eq 2 then return 42; fi
+  return 3;
+}
+ATTO
+run_guest bang-boundary
 echo "VRTL_NATIVE_LIFECYCLE fixture_checks=13 matrix_cases=$count nested_checks=4 negative=$negative failures=0"
