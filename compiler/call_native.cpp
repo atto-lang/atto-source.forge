@@ -993,7 +993,10 @@ struct Native {
     const auto& name=program.functions.at(index).name;
     constexpr char hex[]="0123456789abcdef";
     std::string result="atto_forge_decl_";
-    for(unsigned char b:name){result+=hex[b>>4];result+=hex[b&15];}
+    for(char raw:name){
+      const auto b=static_cast<unsigned char>(raw);
+      result+=hex[b>>4];result+=hex[b&15];
+    }
     return result;
   }
   std::ostringstream out;
