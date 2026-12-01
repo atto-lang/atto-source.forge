@@ -1292,15 +1292,24 @@ endif()
 
 # Opt-in shared polling/execution host substrate. Not source-actor qualification.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(C)
   find_package(Threads REQUIRED)
-  add_executable(ores-shared-reactor-pool-test verification/shared_reactor_pool_test.cpp)
-  target_include_directories(ores-shared-reactor-pool-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
-  target_compile_features(ores-shared-reactor-pool-test PRIVATE cxx_std_17)
+  add_executable(ores-shared-reactor-pool-test verification/shared_reactor_pool_test.cpp
+    shared/oreslang/runtime/NativeTimerWheel.c)
+  target_include_directories(ores-shared-reactor-pool-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime" "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(ores-shared-reactor-pool-test PRIVATE cxx_std_17 c_std_11)
   target_compile_options(ores-shared-reactor-pool-test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
   target_link_libraries(ores-shared-reactor-pool-test PRIVATE Threads::Threads)
   add_test(NAME shared_reactor_pool_host COMMAND ores-shared-reactor-pool-test)
   set_tests_properties(shared_reactor_pool_host PROPERTIES TIMEOUT 30)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+    add_test(NAME forge_reactor_timer_native_dispatch
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/reactor-timer-native-dispatch.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_reactor_timer_native_dispatch PROPERTIES TIMEOUT 60)
+  endif()
   add_executable(ores-shared-worker-layout-benchmark verification/shared_worker_layout_benchmark.cpp)
   target_compile_features(ores-shared-worker-layout-benchmark PRIVATE cxx_std_17)
   target_link_libraries(ores-shared-worker-layout-benchmark PRIVATE Threads::Threads)

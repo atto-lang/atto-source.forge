@@ -10,6 +10,9 @@
 #include <vector>
 
 using Pool = oreslang::runtime::SharedReactorPool;
+#ifdef FORGE_TIMER_NATIVE_DISPATCH
+extern "C" std::int64_t oresforge_entry();
+#endif
 static void check(bool value) { if (!value) std::abort(); }
 template<class Predicate> static void until(Predicate predicate) {
     auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -23,6 +26,7 @@ struct Reactor final : Pool::Reactor {
     int input = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
     std::atomic<Pool*> pool{nullptr};
     std::atomic<int> active{0}, calls{0}, deliveries{0}, wakes{0};
+    std::atomic<std::uint64_t> waiting_until{ORES_TIMER_NO_DEADLINE};
     std::mutex ids_gate;
     std::set<std::thread::id> poll_ids, work_ids;
     std::uint64_t pending = 0; // only polling-lease owner accesses this
@@ -42,12 +46,29 @@ struct Reactor final : Pool::Reactor {
         ++self.deliveries;
     }
     void poll(bool wait) noexcept override {
+        poll_until(wait, Pool::monotonic_now_ns() + 10000000);
+    }
+    void poll_until(bool wait, std::uint64_t deadline) noexcept override {
         check(active.fetch_add(1) == 0); in_poll = true; ++calls;
         { std::lock_guard<std::mutex> lock(ids_gate); poll_ids.insert(std::this_thread::get_id()); }
         pollfd fds[2]{{signal, POLLIN, 0}, {input, POLLIN, 0}};
         int result;
-        do { result = ::poll(fds, 2, wait && pending == 0 ? 10 : 0); }
-        while (result < 0 && errno == EINTR);
+        do {
+            timespec duration{};
+            const timespec* timeout = &duration;
+            if (wait && pending == 0) {
+                if (deadline == ORES_TIMER_NO_DEADLINE) timeout = nullptr;
+                else {
+                    const auto now = Pool::monotonic_now_ns();
+                    const auto remaining = deadline > now ? deadline - now : 0;
+                    duration.tv_sec = static_cast<time_t>(remaining / 1000000000);
+                    duration.tv_nsec = static_cast<long>(remaining % 1000000000);
+                }
+                waiting_until = deadline;
+            }
+            result = ::ppoll(fds, 2, timeout, nullptr);
+            waiting_until = ORES_TIMER_NO_DEADLINE;
+        } while (result < 0 && errno == EINTR);
         check(result >= 0);
         std::uint64_t n = 0;
         if (fds[0].revents & POLLIN) check(read(signal, &n, sizeof(n)) == sizeof(n));
@@ -113,7 +134,107 @@ struct FailingReactor final : Pool::Reactor {
     }
     void wake() noexcept override {}
 };
+
+struct TimerRun {
+    Pool& pool;
+    const std::uint64_t deadline;
+    const std::thread::id host = std::this_thread::get_id();
+    const bool caller_driven = false;
+    std::atomic<int> finished{0};
+    const std::atomic<int>* must_follow = nullptr;
+};
+static void finish_timer(void* argument) {
+    auto& run = *static_cast<TimerRun*>(argument);
+    check(!in_poll && Pool::monotonic_now_ns() >= run.deadline);
+    check((std::this_thread::get_id() == run.host) == run.caller_driven);
+    if (run.must_follow) check(*run.must_follow == static_cast<int>(Pool::queue_capacity));
+#ifdef FORGE_TIMER_NATIVE_DISPATCH
+    check(oresforge_entry() == 42);
+#endif
+    check(run.finished.fetch_add(1) == 0);
+    run.pool.request_close();
+}
+
+static void test_idle_timer_on_caller() {
+    Reactor reactor;
+    Pool pool(reactor, Pool::CallerDriven{});
+    TimerRun timer{pool, Pool::monotonic_now_ns() + 75000000, std::this_thread::get_id(), true};
+    check(static_cast<bool>(pool.schedule_at(timer.deadline, finish_timer, &timer)));
+    pool.run_on_caller();
+    // The wheel may supply a coarse tick followed by the exact deadline.
+    check(reactor.calls <= 3);
+    check(pool.started_workers() == 0 && pool.completed() == 1 && timer.finished == 1);
+}
+
+static void test_timer_interrupts_older_deadline() {
+    Reactor reactor;
+    Pool pool(reactor);
+    std::atomic<int> revoked_callbacks{0};
+    const auto late = pool.schedule_at(Pool::monotonic_now_ns() + 3600000000000,
+        increment, &revoked_callbacks);
+    check(static_cast<bool>(late));
+    until([&] { return reactor.waiting_until != ORES_TIMER_NO_DEADLINE; });
+    TimerRun timer{pool, Pool::monotonic_now_ns() + 25000000};
+    check(static_cast<bool>(pool.schedule_at(timer.deadline, finish_timer, &timer)));
+    until([&] { return timer.finished == 1; });
+    pool.close();
+    check(pool.completed() == 1 && revoked_callbacks == 0 && !pool.cancel_timer(late));
+    check(!pool.schedule_at(0, increment, &revoked_callbacks));
+}
+
+static void test_timer_ticket_and_ready_backpressure() {
+    Reactor reactor, other_reactor;
+    Pool pool(reactor, Pool::CallerDriven{});
+    Pool other(other_reactor, Pool::CallerDriven{});
+    std::atomic<int> revoked_callbacks{0}, executed{0};
+    const auto cancelled = pool.schedule_at(0, increment, &revoked_callbacks);
+    check(static_cast<bool>(cancelled) && pool.cancel_timer(cancelled));
+    const auto foreign = other.schedule_at(0, increment, &revoked_callbacks);
+    check(static_cast<bool>(foreign) && !pool.cancel_timer(foreign));
+    check(!other.cancel_timer(cancelled) && other.cancel_timer(foreign));
+    for (std::uint32_t i = 0; i < Pool::timer_capacity - 1; ++i)
+        check(static_cast<bool>(pool.schedule_at(Pool::monotonic_now_ns() + 3600000000000,
+            increment, &revoked_callbacks)));
+    for (std::size_t i = 0; i < Pool::queue_capacity; ++i)
+        check(pool.try_submit(increment, &executed));
+    TimerRun timer{pool, 0, std::this_thread::get_id(), true};
+    timer.must_follow = &executed;
+    const auto committed = pool.schedule_at(timer.deadline, finish_timer, &timer);
+    check(static_cast<bool>(committed) && !pool.cancel_timer(cancelled));
+    check(!pool.schedule_at(0, increment, &revoked_callbacks));
+    pool.run_on_caller();
+    check(pool.completed() == Pool::queue_capacity + 1 && timer.finished == 1);
+    check(!pool.cancel_timer(committed) && revoked_callbacks == 0);
+}
+
+struct ClosingTurn {
+    Pool& pool;
+    Pool::TimerTicket timer;
+};
+static void close_before_timer_dispatch(void* argument) {
+    auto& turn = *static_cast<ClosingTurn*>(argument);
+    // The preceding dequeue has already transferred this timer to ready work.
+    check(!turn.pool.cancel_timer(turn.timer));
+    turn.pool.request_close();
+}
+
+static void test_close_drains_committed_timer() {
+    Reactor reactor;
+    Pool pool(reactor, Pool::CallerDriven{});
+    ClosingTurn turn{pool, {}};
+    TimerRun timer{pool, 0, std::this_thread::get_id(), true};
+    check(pool.try_submit(close_before_timer_dispatch, &turn));
+    turn.timer = pool.schedule_at(timer.deadline, finish_timer, &timer);
+    check(static_cast<bool>(turn.timer));
+    pool.run_on_caller();
+    check(timer.finished == 1 && pool.completed() == 2);
+}
+
 int main() {
+    test_idle_timer_on_caller();
+    test_timer_interrupts_older_deadline();
+    test_timer_ticket_and_ready_backpressure();
+    test_close_drains_committed_timer();
     // Caller-driven debugging uses the same poll/execute loop on main.
     {
         Reactor reactor; Pool pool(reactor, Pool::CallerDriven{}); reactor.pool = &pool;
@@ -235,6 +356,6 @@ int main() {
         check(executions.back().load() == 0);
         check(reactor.active.load() == 0);
     }
-    std::cout << "shared-reactor host: caller-driven, default-two, single-poller, real-fd readiness, shared execution, "
+    std::cout << "shared-reactor host: caller-driven, default-two, single-poller, native timers, real-fd readiness, "
                  "bounded queue, 8000 concurrent submissions, growth cap, self-join denial, drain PASS\n";
 }
