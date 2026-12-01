@@ -32,4 +32,16 @@ calls::ObjectGeneration compile_cached_linked_objects(const std::filesystem::pat
  std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
  std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
  const Secret& master,const LinkedAssembler& assemble,bool cold=false);
+
+// Link-qualified variant, separately domain-keyed. Trusted immutable host
+// linker must return the bounded bytes of a successfully linked executable
+// or throw, using every current object. It runs under the cache writer lock.
+// No executable bytes are persisted; no guest execution or signer API.
+// The caller attests the complete assembler/linker/runtime closure.
+using LinkedLinker=std::function<Bytes(const std::vector<Bytes>&)>;
+struct LinkedExecutableBuild {calls::ObjectGeneration generation;Bytes executable;};
+LinkedExecutableBuild compile_cached_linked_executable(const std::filesystem::path& root,
+ std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
+ std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
+ const Secret& master,const LinkedAssembler& assemble,const LinkedLinker& link,bool cold=false);
 }

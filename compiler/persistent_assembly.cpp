@@ -193,17 +193,18 @@ std::optional<Bytes> encode_linked(const LinkedEntries& entries){
  return out;
 }
 }
-calls::ObjectGeneration compile_cached_linked_objects(const fs::path& root,
+static calls::ObjectGeneration build_linked_generation(const fs::path& root,
  std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
  std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
- const Secret& master,const LinkedAssembler& assemble,bool cold){
+ const Secret& master,const LinkedAssembler& assemble,bool cold,
+ const LinkedLinker* linker,Bytes* executable){
  if(!assemble)throw std::invalid_argument("assembler required");
  Wipe secret{ledger_admit(scope,record,pin,master)};
  // Current compiler-owned checked assembly, never serialized guest IR.
  auto parts=calls::plan_linked_partitions(source);
  auto target=digest("linux-x86_64"),config=digest("closed-linked-native-call-objects-v1"),
   sources=digest("generation-by-exact-assembly-partition-v1"),bindings=digest("checked-local-calls");
- auto k=encode(Input{"linked-native-object-generation-v1",scope,"source-unit",unit,compiler,toolchain,
+ auto k=encode(Input{linker?"linked-native-link-qualified-generation-v1":"linked-native-object-generation-v1",scope,"source-unit",unit,compiler,toolchain,
   target,config,sources,bindings,std::nullopt,{}});
  auto name="slot-"+k.substr(0,1);
  Fd dir(open_root(root));struct stat st{};require(fstat(dir.fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&077)==0);
@@ -230,14 +231,37 @@ calls::ObjectGeneration compile_cached_linked_objects(const fs::path& root,
   if(retain)require(next.emplace(part,bytes).second);
   result.objects.push_back(std::move(bytes));
  }
+ // Separate cache stage for the link-qualified API. The trusted linker
+ // runs on the complete current generation under the same directory lock.
+ // A failed link or invalid result never reaches cache publication.
+ if(linker){
+  *executable=(*linker)(result.objects);
+  require(!executable->empty()&&executable->size()<=16u*1024u*1024u);
+ }
  if(retain){
   auto payload=encode_linked(next);require(payload.has_value());
   if(!old_payload||*old_payload!=*payload)publish_locked(dir.fd,name,seal(k,*payload,secret.value));
   result.retained=true;
  }
  // Oversized successful generations leave the last persisted generation
- // intact. Caller must link the complete returned object set; no linker
- // transaction or hostile-signer authority is implied by this receipt.
+ // intact. The object-only API does not assert linking. The link-qualified
+ // API returns a newly linked executable; no executable is persisted.
  return result;
+}
+
+calls::ObjectGeneration compile_cached_linked_objects(const fs::path& root,
+ std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
+ std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
+ const Secret& master,const LinkedAssembler& assemble,bool cold){
+ return build_linked_generation(root,source,scope,unit,compiler,toolchain,record,pin,master,assemble,cold,nullptr,nullptr);
+}
+LinkedExecutableBuild compile_cached_linked_executable(const fs::path& root,
+ std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
+ std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
+ const Secret& master,const LinkedAssembler& assemble,const LinkedLinker& link,bool cold){
+ if(!link)throw std::invalid_argument("linker required");
+ Bytes executable;
+ auto generation=build_linked_generation(root,source,scope,unit,compiler,toolchain,record,pin,master,assemble,cold,&link,&executable);
+ return {std::move(generation),std::move(executable)};
 }
 }

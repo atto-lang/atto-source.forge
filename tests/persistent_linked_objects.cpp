@@ -55,6 +55,23 @@ std::string digest(std::string_view v){return hex_digest(hash_bytes(std::span(re
 Bytes read_bytes(const fs::path& p){std::ifstream f(p,std::ios::binary);require(bool(f),"read");return {std::istreambuf_iterator<char>(f),std::istreambuf_iterator<char>()};}
 std::uint64_t inode(const fs::path& p){struct stat s{};require(stat(p.c_str(),&s)==0,"stat");return s.st_ino;}
 template<class F>void denies(F f){try{f();}catch(const std::runtime_error&){return;}throw std::logic_error("negative accepted");}
+Bytes link_executable(const std::vector<Bytes>& objects,bool omit_last=false){
+ Temp t;auto host=t.root/"host.cpp",bin=t.root/"guest";
+ write(host,"#include <cstdint>\nstruct Outcome{std::int64_t value;std::uint64_t tag,effect;};\nextern \"C\" void oresforge_entry_effect(Outcome*,std::int64_t,std::int64_t,std::int64_t,std::int64_t);\nint main(){Outcome out{-1,99,99};oresforge_entry_effect(&out,0,0,0,0);return out.effect==0 && out.tag==0 ? static_cast<int>(out.value) : 1;}\n");
+ std::vector<std::string> args{"c++",host.string()};
+ const auto count=objects.size()-(omit_last?1u:0u);
+ for(std::size_t i=0;i<count;++i){auto p=t.root/(std::to_string(i)+".o");object(p,objects[i]);args.push_back(p.string());}
+ args.push_back("-o");args.push_back(bin.string());
+ if(execute(args)!=0)throw std::runtime_error("actual link failed");
+ require(fs::file_size(bin)<=16u*1024u*1024u,"executable limit");
+ return read_bytes(bin);
+}
+void execute_linked(const Bytes& bytes,int expected){
+ Temp t;auto bin=t.root/"guest";object(bin,bytes);
+ fs::permissions(bin,fs::perms::owner_read|fs::perms::owner_write|fs::perms::owner_exec,fs::perm_options::replace);
+ require(execute({bin.string()})==expected,"linked executable guest");
+}
+
 int main(int argc,char** argv){
  Secret master{};master.fill(7);const auto record=ledger_record(SCOPE,1,master);const auto pin=hash_bytes(record);
  const std::string compiler(64,'a'),toolchain(64,'b');
@@ -107,5 +124,25 @@ int main(int argc,char** argv){
 
  auto changed=compile_cached_linked_objects(t.root,edit,SCOPE,"main.atto",compiler,std::string(64,'c'),record,pin,master,assembler);
  require(changed.compiled==4&&changed.reused==0,"toolchain fence");guest(changed,43);
+
+ // Separate stage: no generation is published when the real linker fails.
+ Temp linked_root;
+ const auto linked_key=encode(Input{"linked-native-link-qualified-generation-v1",SCOPE,"source-unit","main.atto",compiler,toolchain,
+  digest("linux-x86_64"),digest("closed-linked-native-call-objects-v1"),digest("generation-by-exact-assembly-partition-v1"),digest("checked-local-calls"),std::nullopt,{}});
+ auto linked_slot=linked_root.root/("slot-"+linked_key.substr(0,1));
+ bool omit_last=true;std::size_t links=0;
+ LinkedLinker linker=[&](const std::vector<Bytes>& objects){++links;return link_executable(objects,omit_last);};
+ auto link_build=[&](std::string_view source,bool cold=false){return compile_cached_linked_executable(linked_root.root,source,SCOPE,"main.atto",compiler,toolchain,record,pin,master,assembler,linker,cold);};
+ denies([&]{link_build(A);});require(!fs::exists(linked_slot),"failed initial link published");
+ omit_last=false;auto initial=link_build(A);require(initial.generation.compiled==4&&initial.generation.retained,"initial link");execute_linked(initial.executable,42);
+ auto old_linked=read_bytes(linked_slot);auto old_inode=inode(linked_slot);
+ omit_last=true;denies([&]{link_build(edit);});
+ require(read_bytes(linked_slot)==old_linked&&inode(linked_slot)==old_inode,"failed edit link published");
+ omit_last=false;auto recovered=link_build(B);
+ require(recovered.generation.reused==4&&read_bytes(linked_slot)==old_linked&&inode(linked_slot)==old_inode,"old linked generation recovery");
+ execute_linked(recovered.executable,42);
+ auto edited_link=link_build(edit);require(edited_link.generation.compiled==1&&edited_link.generation.reused==3,"edit link");
+ execute_linked(edited_link.executable,43);require(links==5,"every attempt linked");
+ std::cout<<"FORGE_LINK_TRANSACTION|failed_initial=absent|failed_edit=preserved|guest=42/43\n";
  std::cout<<"FORGE_PERSISTENT_LINKED|restart=4/4|edit=1/3|guest=42/43|rollback=pass\n";
 }
