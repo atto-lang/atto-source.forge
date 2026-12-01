@@ -486,6 +486,9 @@ class Parser {
       bool braced=false;
       if(prefixed) expect("then");
       else if(take("{")) braced=true;
+      // The core policy uses an explicit condition terminator before do.
+      // A semicolon is only admitted with do, not as an empty statement.
+      else if(take(";")) expect("do");
       else if(!take("do")) expect("then");
       flow.yes=parse_flow(flows,d+1);
       if(braced) expect("}");

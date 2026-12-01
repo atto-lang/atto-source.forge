@@ -11,7 +11,7 @@ on:
       - 'verification/native_timer_wheel_refinement_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
   push:
-    branches: ['integration/native-timer-fixed-storage-current-main-20261201']
+    branches: [main, 'integration/native-timer-fixed-storage-current-main-20261201']
 permissions:
   contents: read
 jobs:
