@@ -97,7 +97,9 @@ struct ObjectGeneration {
 };
 class LinkedObjectSession {
   using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
+  using Validator=std::function<void(const ObjectGeneration&)>;
   Assembler assemble_;
+  ObjectGeneration build_impl(std::string_view source,bool cold,const Validator& validate);
   bool building_=false;
   std::map<std::string,std::vector<std::uint8_t>> prior_;
 public:
@@ -107,6 +109,9 @@ public:
   LinkedObjectSession(const LinkedObjectSession&)=delete;
   LinkedObjectSession& operator=(const LinkedObjectSession&)=delete;
   ObjectGeneration build(std::string_view source,bool cold=false);
+  // Single-threaded trusted host validation, including linking if required.
+  // Failure preserves the previous generation; no reentrant builds.
+  ObjectGeneration build_checked(std::string_view source,const Validator& validate,bool cold=false);
 };
 std::string emit_actor_conditional_asm(const Module& program, Arch arch);
 }
