@@ -72,6 +72,19 @@ int main(){
  guest(stack,42);
  auto unused=s.build("fnc f(a:int,b:int,c:int,d:int,e:int,h:int,i:int,j:int):int{return a+b+c+d+e+h+i+j;} fnc main():int{return f(1,2,3,4,5,6,7,14);} fnc spare(x:int):int{return x;}");
  require(unused.compiled==1&&unused.reused==3,"stack insertion");guest(unused,42);
+ // Current-main typed Boolean formal admission must survive partitioning.
+ const std::string typed="fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(true);}";
+ auto typed_first=s.build(typed);guest(typed_first,42);
+ auto typed_edit=s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(false);}");
+ require(typed_edit.compiled==1&&typed_edit.reused==2,"typed Boolean caller edit");guest(typed_edit,43);
+ const auto typed_before=calls;
+ bool invalid_bool=false;
+ try{(void)s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(1);}");}
+ catch(const std::runtime_error&){invalid_bool=true;}
+ require(invalid_bool&&calls==typed_before,"invalid typed argument assembled");
+ auto typed_warm=s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(false);}");
+ require(typed_warm.compiled==0&&typed_warm.reused==3&&typed_warm.objects==typed_edit.objects,"typed rollback");guest(typed_warm,43);
+ std::cout<<"FORGE_LINKED_TYPED_BOOL|guest=42/43|edit=1/2|invalid=preassembly|rollback=pass\n";
  LinkedObjectSession* self=nullptr;bool attempted=false;
  LinkedObjectSession nested([&](std::string_view part){
    if(!attempted){attempted=true;try{(void)self->build(f+g+m);throw std::logic_error("accepted reentry");}
