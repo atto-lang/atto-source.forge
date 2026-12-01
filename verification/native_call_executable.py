@@ -17,6 +17,11 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Identical UTF-8 source fixtures from AttoIndex run 46556778833.
+    ("gradual-add", "int", "fnc calculate(int a, int b): int { return a + b; }\npub fnc main(): int { return calculate(40, 2); }\n", ((42,0,0),)),
+    ("gradual-subtract", "int", "fnc calculate(int a, int b): int { return a - b; }\npub fnc main(): int { return calculate(44, 2); }\n", ((42,0,0),)),
+    ("gradual-multiply", "int", "fnc calculate(int a, int b): int { return a * b; }\npub fnc main(): int { return calculate(6, 7); }\n", ((42,0,0),)),
+    ("gradual-intermediate", "int", "fnc calculate(int a, int b): int { return (a + b) - b; }\npub fnc main(): int { return calculate(9223372036854775807, 1); }\n", ((0,0,65537),)),
     # Recovered unique boundary intentions from #248/#249. Preserve the
     # current three-channel ABI instead of restoring obsolete tag registers.
     ("recovered-overflow-before-divzero", "int",
