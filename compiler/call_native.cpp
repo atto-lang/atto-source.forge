@@ -986,7 +986,16 @@ const char* argument_reg(std::size_t i) {
 }
 struct Native {
   const Module& program;
-  explicit Native(const Module& module) : program(module) {}
+  bool partitioned=false;
+  explicit Native(const Module& module,bool split=false) : program(module),partitioned(split) {}
+  std::string symbol(std::size_t index) const {
+    if(!partitioned)return ".Lores_fn_"+std::to_string(index);
+    const auto& name=program.functions.at(index).name;
+    constexpr char hex[]="0123456789abcdef";
+    std::string result="atto_forge_decl_";
+    for(unsigned char b:name){result+=hex[b>>4];result+=hex[b&15];}
+    return result;
+  }
   std::ostringstream out;
   std::size_t label=0;
   std::string effect_target=".Lores_return_effect";
@@ -1080,7 +1089,7 @@ struct Native {
         out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", "<<argument_reg(i)<<"\n";
       out<<"  movq -72(%rbp), %r8\n"
          <<"  addq $1, %r8\n"
-         <<"  call .Lores_fn_"<<n.callee<<"\n";
+         <<"  call "<<symbol(static_cast<std::size_t>(n.callee))<<"\n";
       if(stack_bytes)out<<"  addq $"<<stack_bytes<<", %rsp\n";
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
@@ -1130,7 +1139,7 @@ struct Native {
     }
     out<<"  movq %rax, "<<value_slot(index)<<"\n";
   }
-  std::string build() {
+  void emit_entry() {
     // Keep the historic scalar entry's terminal fault behavior, and expose
     // an explicit value/status entry for the new checked ABI. Internal calls
     // always use the checked convention and propagate arithmetic failures.
@@ -1145,7 +1154,7 @@ struct Native {
        <<".size oresforge_entry, .-oresforge_entry\n";
     out<<".globl "<<entry_symbol<<"\n.type "<<entry_symbol<<", @function\n"
        <<entry_symbol<<":\n  subq $8, %rsp\n  xorl %r8d, %r8d\n"
-       <<"  call .Lores_fn_"<<program.entry<<"\n  addq $8, %rsp\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  addq $8, %rsp\n"
        <<"  testq %r9, %r9\n";
     if(result_entry||option_entry) out<<"  jne .Lores_legacy_fault\n";
     else out<<"  je .Lores_scalar_entry_ok\n  movq %r9, %rdx\n.Lores_scalar_entry_ok:\n";
@@ -1156,14 +1165,16 @@ struct Native {
        <<"oresforge_entry_effect:\n  pushq %rdi\n"
        <<"  movq %rsi, %rdi\n  movq %rdx, %rsi\n"
        <<"  movq %rcx, %rdx\n  movq %r8, %rcx\n  xorl %r8d, %r8d\n"
-       <<"  call .Lores_fn_"<<program.entry<<"\n  popq %r10\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
        <<"  movq %rax, 0(%r10)\n  movq %rdx, 8(%r10)\n  movq %r9, 16(%r10)\n  ret\n"
        <<".size oresforge_entry_effect, .-oresforge_entry_effect\n";
-    for (std::size_t i=0;i<program.functions.size();++i) {
+  }
+  void emit_function(std::size_t i) {
       const auto& fn=program.functions[i];
       const std::size_t slots=kInternalArgs+1u+fn.nodes.size();
       const std::size_t bytes=((slots*8u+15u)/16u)*16u;
-      out<<".Lores_fn_"<<i<<":\n"
+      if(partitioned)out<<".globl "<<symbol(i)<<"\n.hidden "<<symbol(i)<<"\n.type "<<symbol(i)<<", @function\n";
+      out<<symbol(i)<<":\n"
          <<"  cmpq $"<<kMaxStackDepth<<", %r8\n"
          <<"  jae .Lores_depth\n"
          <<"  pushq %rbp\n  movq %rsp, %rbp\n"
@@ -1176,12 +1187,19 @@ struct Native {
       emit_node(fn,fn.result);
       if(!fn.returns_scalar_option) out<<"  xorl %edx, %edx\n";
       out<<"  xorl %r9d, %r9d\n  leave\n  ret\n";
-    }
+      if(partitioned)out<<".size "<<symbol(i)<<", .-"<<symbol(i)<<"\n";
+  }
+  void emit_tail() {
     out<<".Lores_depth:\n  ud2\n"
        <<".Lores_legacy_fault:\n  ud2\n"
        <<".Lores_return_effect:\n  xorl %eax, %eax\n  xorl %edx, %edx\n  leave\n  ret\n"
        <<".Lores_return_variant:\n  xorl %eax, %eax\n  xorl %r9d, %r9d\n  leave\n  ret\n"
        <<".section .note.GNU-stack,\"\",@progbits\n";
+  }
+  std::string build() {
+    emit_entry();
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
     return out.str();
   }
 };
@@ -1494,6 +1512,55 @@ std::string emit_asm(const Module& m,Arch arch) {
     throw std::runtime_error("native callable backend currently supports x86_64 only");
   verify(m);
   return Native{m}.build();
+}
+
+// Separate assembly generated only at compiler-owned function boundaries.
+// Local branch/return labels restart per object; cross-function names are
+// exact byte encodings, never numeric declaration slots or textual rewrites.
+std::vector<std::string> plan_linked_partitions(std::string_view source) {
+  if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
+  // Namespace metadata is not retained by this parser: reject it rather
+  // than advertise package-qualified identity. All scalar bodies checked.
+  auto m=parse_index_root(source);
+  std::vector<std::size_t> order;
+  for(std::size_t i=0;i<m.functions.size();++i){
+    if(m.functions[i].name.size()>128)throw std::runtime_error("E_FORGE_OBJECT: name budget");
+    order.push_back(i);
+  }
+  std::sort(order.begin(),order.end(),[&](auto a,auto b){return m.functions[a].name<m.functions[b].name;});
+  std::vector<std::string> parts;
+  for(auto i:order){
+    Native n{m,true};n.out<<".text\n";n.emit_function(i);n.emit_tail();
+    parts.push_back(n.out.str());
+  }
+  Native entry{m,true};entry.emit_entry();entry.emit_tail();parts.push_back(entry.out.str());
+  return parts;
+}
+ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
+  building_=true;
+  struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  const auto parts=plan_linked_partitions(source);
+  std::map<std::string,std::vector<std::uint8_t>> next;
+  ObjectGeneration result{};
+  std::size_t total=0;
+  bool retain=true;
+  for(const auto& part:parts){
+    auto hit=prior_.find(part);
+    std::vector<std::uint8_t> bytes;
+    if(!cold&&hit!=prior_.end()){bytes=hit->second;++result.reused;}
+    else{bytes=assemble_(part);++result.compiled;}
+    if(bytes.empty()||bytes.size()>1024u*1024u)throw std::runtime_error("E_FORGE_OBJECT: object budget");
+    total+=part.size()+bytes.size();
+    if(total>8u*1024u*1024u){retain=false;next.clear();}
+    if(retain)next.emplace(part,bytes);
+    result.objects.push_back(std::move(bytes));
+  }
+  result.retained=retain;
+  // Publication only after every assembly succeeds; caller still links the
+  // complete returned generation. No persistent or untrusted object loader.
+  if(result.retained)prior_=std::move(next);else prior_.clear();
+  return result;
 }
 
 std::string emit_actor_conditional_asm(const Module& m,Arch arch) {
