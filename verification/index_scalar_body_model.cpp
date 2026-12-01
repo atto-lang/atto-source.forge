@@ -30,5 +30,20 @@ int main(){
       if(body_facts(m,bad,"relay/2",result)||result!="sentinel")return 2;
     }
   }
-  std::cerr<<"900 cases, 3600 denial controls\n";
+  for(int a=0;a<30;++a){
+    Function f; f.name="relay"; f.parameters={"x","y"};
+    f.result=make(f,a,3);
+    std::string result="sentinel";
+    if(!body_facts(m,f,"relay/2",result)) return 3;
+    std::cout<<"RETURN "<<a<<"\n"<<result;
+    for(int mode=0;mode<3;++mode){
+      auto bad=f;
+      if(mode==0)bad.result=-1;
+      if(mode==1)bad.returns_bool=true;
+      if(mode==2)bad.nodes[static_cast<std::size_t>(bad.result)].kind=Kind::Call;
+      result="sentinel";
+      if(body_facts(m,bad,"relay/2",result)||result!="sentinel")return 4;
+    }
+  }
+  std::cerr<<"900 call cases, 30 return cases, 3690 denial controls\n";
 }
