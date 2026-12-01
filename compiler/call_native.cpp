@@ -1427,6 +1427,16 @@ std::string emit_asm(const Module& m,Arch arch) {
 // Local branch/return labels restart per object; cross-function names are
 // exact byte encodings, never numeric declaration slots or textual rewrites.
 ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  return build_impl(source,cold,{});
+}
+ObjectGeneration LinkedObjectSession::build_checked(std::string_view source,const Validator& validate,bool cold) {
+  if(!validate)throw std::invalid_argument("generation validator required");
+  return build_impl(source,cold,validate);
+}
+ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool cold,const Validator& validate) {
+  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
+  struct Guard {bool& active; ~Guard(){active=false;}} guard{building_};
+  building_=true;
   if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
   // Namespace metadata is not retained by this parser: reject it rather
   // than advertise package-qualified identity. All scalar bodies checked.
@@ -1457,8 +1467,11 @@ ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
     result.objects.push_back(std::move(bytes));
   }
   result.retained=total<=8u*1024u*1024u;
-  // Publication only after every assembly succeeds; caller still links the
-  // complete returned generation. No persistent or untrusted object loader.
+  // In checked mode, validation (including linking) must finish before any
+  // publication, even if this candidate exceeds the retention budget.
+  if(validate)validate(result);
+  // No persistent or untrusted object loader. Ordinary build remains an
+  // object-only API; checked build adds a trusted host validation gate.
   if(result.retained)prior_=std::move(next);else prior_.clear();
   return result;
 }
