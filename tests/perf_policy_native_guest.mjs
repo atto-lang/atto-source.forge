@@ -59,6 +59,20 @@ try {
       }
     }catch(e){failures.push(row.line+': '+String(e));}
   }
+  // Do not silently admit a lone semicolon or a different delimiter.
+  for(const [id,body] of [
+    ['semicolon-then','if true; then return 42; fi return 0;'],
+    ['semicolon-without-do','if true; return 42; fi return 0;'],
+    ['semicolon-brace','if true; { return 42; } return 0;'],
+    ['missing-fi','if true; do return 42;']
+  ]){
+    const path=join(dir,id+'.atto');
+    writeFileSync(path,'pub fnc main():int { '+body+' }\n');
+    const r=spawnSync(compiler,['emit-call-asm','x86_64',path],{cwd:dir,encoding:'utf8',timeout:30000});
+    assert.ifError(r.error);assert.equal(r.signal,null,id);
+    assert.notEqual(r.status,0,id);assert.equal(r.stdout,'',id);
+    assert.ok(r.stderr.trim(),id);
+  }
   assert.equal(failures.length,0,failures.join('\n'));
   assert.equal(executed,106);
   console.log('FORGE_PERF_NATIVE_PASS vectors=53 native_executions=106 host_driver_optimization=O0,O2');
