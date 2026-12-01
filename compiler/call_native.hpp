@@ -93,13 +93,19 @@ struct ObjectGeneration {
 };
 class LinkedObjectSession {
   using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
+  using Validator=std::function<void(const ObjectGeneration&)>;
   Assembler assemble_;
+  bool building_=false;
+  ObjectGeneration build_impl(std::string_view source,bool cold,const Validator& validate);
   std::map<std::string,std::vector<std::uint8_t>> prior_;
 public:
   explicit LinkedObjectSession(Assembler assembler):assemble_(std::move(assembler)){
     if(!assemble_)throw std::invalid_argument("assembler required");
   }
   ObjectGeneration build(std::string_view source,bool cold=false);
+  // Trusted host validates the complete candidate (e.g. actual link) before
+  // the retained object generation changes. Throw on failure; no reentrancy.
+  ObjectGeneration build_checked(std::string_view source,const Validator& validate,bool cold=false);
 };
 std::string emit_actor_conditional_asm(const Module& program, Arch arch);
 }
