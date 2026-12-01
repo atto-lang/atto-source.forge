@@ -1537,6 +1537,13 @@ std::vector<std::string> plan_linked_partitions(std::string_view source) {
   return parts;
 }
 ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  return build_impl(source,cold,{});
+}
+ObjectGeneration LinkedObjectSession::build_checked(std::string_view source,const Validator& validate,bool cold) {
+  if(!validate)throw std::invalid_argument("generation validator required");
+  return build_impl(source,cold,validate);
+}
+ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool cold,const Validator& validate) {
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
@@ -1557,8 +1564,9 @@ ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
     result.objects.push_back(std::move(bytes));
   }
   result.retained=retain;
-  // Publication only after every assembly succeeds; caller still links the
-  // complete returned generation. No persistent or untrusted object loader.
+  // Validate before publication or eviction, including over-budget candidates.
+  // The ordinary build remains object-only; no untrusted object loader.
+  if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
   return result;
 }
