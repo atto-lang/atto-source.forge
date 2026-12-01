@@ -123,3 +123,11 @@ reject_typed 'fnc f(bool b,int x):int{return b ? x : 7;} fnc main():int{return f
 reject_typed 'fnc main(bool b):int{return b ? 42 : 7;}' 'Boolean entry parameter requires explicit int adapter'
 reject_typed 'fnc f(bool b):int{return b+1;} fnc main():int{return 42;}' 'Boolean is not an int'
 echo "VRTL_NATIVE_LIFECYCLE fixture_checks=13 matrix_cases=$count nested_checks=4 negative=$negative failures=0"
+
+# Execute the exact same scalar fixture used by Rust, LLVM and JS.
+admission="$4"
+test "$(git hash-object "$admission")" = "87cbbdcabc55fb25ffda29c54519769fd7f0a339"
+cat "$admission" > "$work/admission.atto"
+printf '\n%s\n' 'pub fnc main(): int { return vrtl_fixture(); }' >> "$work/admission.atto"
+run_guest admission
+echo "VRTL_SHARED_ADMISSION fixture_checks=8 failures=0"
