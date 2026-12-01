@@ -1852,17 +1852,6 @@ if(BUILD_TESTING)
   set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
 
-# Finite continuation ownership/lifetime model, separate from native host tests.
-if(BUILD_TESTING AND Python3_EXECUTABLE)
-  add_test(NAME continuation_lifetime_model_v1
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/continuation_lifetime_v1.py")
-  add_test(NAME continuation_lifetime_model_v1_optimized
-    COMMAND "${Python3_EXECUTABLE}" -O "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/continuation_lifetime_v1.py")
-  set_tests_properties(continuation_lifetime_model_v1 continuation_lifetime_model_v1_optimized
-    PROPERTIES TIMEOUT 30 LABELS "formal-model;continuation")
-endif()
-
-
 # Bounded host-native transition replay; not guest/scheduler qualification.
 if(BUILD_TESTING)
   find_package(Threads REQUIRED)
@@ -1875,12 +1864,26 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME native_continuation_transition_replay_test COMMAND native_continuation_transition_replay_test)
   set_tests_properties(native_continuation_transition_replay_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  foreach(model IN ITEMS continuation_lifetime_v1 continuation_reclamation_progress_v1)
-    add_test(NAME ${model} COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/${model}.py")
-    add_test(NAME ${model}_optimized COMMAND "${Python3_EXECUTABLE}" -O "${CMAKE_CURRENT_SOURCE_DIR}/verification/formal/${model}.py")
-    set_tests_properties(${model} ${model}_optimized PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;formal")
+  foreach(target IN ITEMS continuation_lifetime_reference continuation_lifetime_reference_ndebug)
+    add_executable(${target} verification/formal/continuation_lifetime_v1.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
   endforeach()
+  target_compile_definitions(continuation_lifetime_reference_ndebug PRIVATE NDEBUG)
+  add_test(NAME continuation_lifetime_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  add_test(NAME continuation_reclamation_progress_v1 COMMAND continuation_lifetime_reference progress)
+  add_test(NAME continuation_reclamation_progress_v1_optimized COMMAND continuation_lifetime_reference_ndebug progress)
+  set_tests_properties(continuation_lifetime_v1 continuation_lifetime_v1_optimized
+    continuation_reclamation_progress_v1 continuation_reclamation_progress_v1_optimized
+    PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;formal")
+  # Preserve the preexisting Forge CTest aliases.
+  add_test(NAME continuation_lifetime_model_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_model_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  set_tests_properties(continuation_lifetime_model_v1 continuation_lifetime_model_v1_optimized
+    PROPERTIES TIMEOUT 30 LABELS "formal-model;continuation")
 endif()
 
 
