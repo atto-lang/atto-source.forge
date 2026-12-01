@@ -1,0 +1,35 @@
+name: Exact Atto virtual scalar Forge guests
+on:
+  pull_request:
+    paths:
+      - 'fixtures/vrtl-scalar/**'
+      - 'verification/vrtl_scalar_native.sh'
+      - '.github/workflows/vrtl-scalar-native.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixtures
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object fixtures/vrtl-scalar/restart.atto)" = "78c5a8202cbd360bbd18959bf86bcc47a47097f3"
+          test "$(git hash-object fixtures/vrtl-scalar/clock.atto)" = "283459214b3d0dfcf4ebfed7972693de96736bd5"
+          test "$(git hash-object fixtures/vrtl-scalar/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
+          test "$(git hash-object fixtures/vrtl-scalar/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
+          git rev-parse HEAD HEAD^{tree}
+      - name: Build native compiler
+        run: |
+          cmake -S . -B build-vrtl -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vrtl --target oresforge -j2
+      - name: Execute native scalar guests
+        run: bash verification/vrtl_scalar_native.sh build-vrtl/oresforge c++
