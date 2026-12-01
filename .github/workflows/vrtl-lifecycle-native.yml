@@ -31,4 +31,4 @@ jobs:
           cmake -S . -B build-vrtl -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-vrtl --target oresforge -j2
       - name: Compile and run actual native lifecycle guests
-        run: bash verification/vrtl_lifecycle_native.sh build-vrtl/oresforge c++ fixtures/vrtl-lifecycle/lifecycle.atto
+        run: bash verification/vrtl_lifecycle_native.sh build-vrtl/oresforge c++ fixtures/vrtl-lifecycle/lifecycle.atto fixtures/vrtl-lifecycle/admission.atto
