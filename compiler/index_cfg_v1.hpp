@@ -6,7 +6,7 @@
 #include <vector>
 
 // Host-only projection of the verified callable module. No source reparse,
-// interpretation, arithmetic proof, guest instrumentation or codegen changes.
+// interpretation, proof authorization, guest instrumentation or codegen changes.
 namespace oresforge::index_cfg {
 inline void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
@@ -64,6 +64,18 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                 id=static_cast<std::size_t>(n.value);
             } else if(n.kind==calls::Kind::Constant) {
                 id=op("ConstantI64",",\"integer\":\""+std::to_string(n.value)+"\"");
+            } else if(n.kind==calls::Kind::Add || n.kind==calls::Kind::Sub || n.kind==calls::Kind::Mul) {
+                // All admitted prior values are integer scalars; the verified
+                // callable emitter uses signed overflow checks for these ops.
+                require(n.children.size()==2 && total_uses<=16382,"invalid CFG arithmetic arity or budget");
+                const auto left=n.children[0],right=n.children[1];
+                require(left>=0 && right>=0 && static_cast<std::size_t>(left)<values.size() &&
+                    static_cast<std::size_t>(right)<values.size(),"invalid CFG arithmetic operand");
+                total_uses+=2;
+                const char* opcode=n.kind==calls::Kind::Add?"CheckedAdd":
+                    n.kind==calls::Kind::Sub?"CheckedSubtract":"CheckedMultiply";
+                id=op(opcode,",\"left\":"+std::to_string(values.at(static_cast<std::size_t>(left)))+
+                    ",\"right\":"+std::to_string(values.at(static_cast<std::size_t>(right))));
             } else if(n.kind==calls::Kind::Call) {
                 require(n.callee>=0 && static_cast<std::size_t>(n.callee)<module.functions.size() &&
                     n.actual_labels.empty() && n.formal_sources.empty(),"unsupported CFG call mapping");
