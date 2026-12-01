@@ -68,10 +68,36 @@ with tempfile.TemporaryDirectory() as directory:
         extra += 1
     need(extra == 4, "incomplete ordered call tests")
     print(f"FORGE_CFG_ORDERED cases={extra}")
+    # Exact source corpus from executed four-backend run 46556778833.
+    arithmetic = (
+        ("add", "a + b", "40, 2", "CheckedAdd", "7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570"),
+        ("subtract", "a - b", "44, 2", "CheckedSubtract", "2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f"),
+        ("multiply", "a * b", "6, 7", "CheckedMultiply", "daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0"),
+        ("intermediate", "(a + b) - b", "9223372036854775807, 1", "CheckedAdd", "7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9"),
+    )
+    for name, expr, args, opcode, digest in arithmetic:
+        source = f"fnc calculate(int a, int b): int {{ return {expr}; }}\npub fnc main(): int {{ return calculate({args}); }}\n"
+        need(hashlib.sha256(source.encode()).hexdigest() == digest, name)
+        unit = f"src/{name}.atto"
+        r = run(source, unit)
+        need(r.returncode == 0 and not r.stderr, r.stderr)
+        doc = json.loads(r.stdout)
+        need(doc["source_sha256"] == digest and doc["unit"] == unit, doc)
+        fn = next(f for f in doc["functions"] if f["name"] == "calculate")
+        ops = [
+            {"id":0,"type":"int","op":"Argument","integer":"0"},
+            {"id":1,"type":"int","op":"Argument","integer":"1"},
+            {"id":2,"type":"int","op":opcode,"left":0,"right":1},
+        ]
+        if name == "intermediate":
+            ops.append({"id":3,"type":"int","op":"CheckedSubtract","left":2,"right":1})
+        need(fn["blocks"] == [{"id":"b0","params":[],"ops":ops,"term":{"op":"return","value":len(ops)-1}}], fn)
+        need(r.stdout == run(source, unit).stdout, name)
+    print("FORGE_CFG_ARITHMETIC fixtures=4")
     negatives = 0
     for source, unit in [
         ("fnc main(): int { return missing; }","main.atto"),
-        ("fnc main(): int { return 1 + 2; }","main.atto"),
+        ("fnc main(): int { return 1 / 2; }","main.atto"),
         ("fnc main(): int { return true; }","main.atto"),
         ("fnc main(): int { return 42; }","../main.atto"),
         ("fnc main(): int { return 42; }","main.ores"),
