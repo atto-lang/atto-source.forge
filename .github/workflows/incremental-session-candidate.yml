@@ -125,4 +125,5 @@ jobs:
           check_model linked-object-session-publication 29c5ce77d6cad11f882cf35418bb4c16873fb836 'unsat unsat unsat sat'
           check_model linked-object-successful-link-publication 50e2d40990865b395383fab7945acc7ea59c9d50 'unsat unsat unsat unsat unsat sat sat'
           check_model persistent-linked-object-generation b9cdf7c37f4dda278874560c25138841e9ee3375 'unsat unsat unsat unsat unsat unsat unsat sat sat'
-          echo 'FORGE_FORMAL_SUITE_PASS models=4 unsat=18 sat=6'
+          check_model linked-object-checked-retention 61dc0e154f72fc768130e6f2de6ad7fc4dc498d5 'unsat unsat unsat unsat sat sat'
+          echo 'FORGE_FORMAL_SUITE_PASS models=5 unsat=22 sat=8'
