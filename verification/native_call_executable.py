@@ -17,6 +17,12 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Checked division: dynamic operands, truncation toward zero, both faults.
+    ("index-division-positive", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(84, 2); }\n", ((42,0,0),)),
+    ("index-division-negative", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 7, 3); }\n", ((-2,0,0),)),
+    ("index-division-negative-divisor", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(7, 0 - 3); }\n", ((-2,0,0),)),
+    ("index-division-zero", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(42, 0); }\n", ((0,0,65538),)),
+    ("index-division-overflow", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 9223372036854775807 - 1, 0 - 1); }\n", ((0,0,65537),)),
     # Identical UTF-8 source fixtures from AttoIndex run 46556778833.
     ("gradual-add", "int", "fnc calculate(int a, int b): int { return a + b; }\npub fnc main(): int { return calculate(40, 2); }\n", ((42,0,0),)),
     ("gradual-subtract", "int", "fnc calculate(int a, int b): int { return a - b; }\npub fnc main(): int { return calculate(44, 2); }\n", ((42,0,0),)),

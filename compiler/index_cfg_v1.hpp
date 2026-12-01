@@ -64,16 +64,17 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                 id=static_cast<std::size_t>(n.value);
             } else if(n.kind==calls::Kind::Constant) {
                 id=op("ConstantI64",",\"integer\":\""+std::to_string(n.value)+"\"");
-            } else if(n.kind==calls::Kind::Add || n.kind==calls::Kind::Sub || n.kind==calls::Kind::Mul) {
+            } else if(n.kind==calls::Kind::Add || n.kind==calls::Kind::Sub || n.kind==calls::Kind::Mul || n.kind==calls::Kind::Div) {
                 // All admitted prior values are integer scalars; the verified
-                // callable emitter uses signed overflow checks for these ops.
+                // callable emitter checks signed overflow and both division faults.
                 require(n.children.size()==2 && total_uses<=16382,"invalid CFG arithmetic arity or budget");
                 const auto left=n.children[0],right=n.children[1];
                 require(left>=0 && right>=0 && static_cast<std::size_t>(left)<values.size() &&
                     static_cast<std::size_t>(right)<values.size(),"invalid CFG arithmetic operand");
                 total_uses+=2;
                 const char* opcode=n.kind==calls::Kind::Add?"CheckedAdd":
-                    n.kind==calls::Kind::Sub?"CheckedSubtract":"CheckedMultiply";
+                    n.kind==calls::Kind::Sub?"CheckedSubtract":
+                    n.kind==calls::Kind::Mul?"CheckedMultiply":"CheckedDivide";
                 id=op(opcode,",\"left\":"+std::to_string(values.at(static_cast<std::size_t>(left)))+
                     ",\"right\":"+std::to_string(values.at(static_cast<std::size_t>(right))));
             } else if(n.kind==calls::Kind::Call) {

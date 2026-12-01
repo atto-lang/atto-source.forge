@@ -94,10 +94,33 @@ with tempfile.TemporaryDirectory() as directory:
         need(fn["blocks"] == [{"id":"b0","params":[],"ops":ops,"term":{"op":"return","value":len(ops)-1}}], fn)
         need(r.stdout == run(source, unit).stdout, name)
     print("FORGE_CFG_ARITHMETIC fixtures=4")
+    # Dynamic division must keep ordered operands and both runtime checks;
+    # faulting inputs are valid source, not a reason to omit evidence.
+    division_cases = (
+        ("positive", "84, 2"), ("negative", "0 - 7, 3"),
+        ("negative_divisor", "7, 0 - 3"), ("zero", "42, 0"),
+        ("overflow", "0 - 9223372036854775807 - 1, 0 - 1"),
+    )
+    for label, args in division_cases:
+        source = ("fnc calculate(int a, int b): int { return a / b; }\n"
+                  f"pub fnc main(): int {{ return calculate({args}); }}\n")
+        unit = "src/division_" + label + ".atto"
+        r = run(source, unit)
+        need(r.returncode == 0 and not r.stderr, r.stderr)
+        doc = json.loads(r.stdout)
+        need(doc["source_sha256"] == hashlib.sha256(source.encode()).hexdigest(), doc)
+        fn = next(f for f in doc["functions"] if f["name"] == "calculate")
+        need(fn["blocks"] == [{"id":"b0","params":[],"ops":[
+            {"id":0,"type":"int","op":"Argument","integer":"0"},
+            {"id":1,"type":"int","op":"Argument","integer":"1"},
+            {"id":2,"type":"int","op":"CheckedDivide","left":0,"right":1},
+        ],"term":{"op":"return","value":2}}], fn)
+        need(r.stdout == run(source, unit).stdout, label)
+    print("FORGE_CFG_DIVISION fixtures=5")
     negatives = 0
     for source, unit in [
         ("fnc main(): int { return missing; }","main.atto"),
-        ("fnc main(): int { return 1 / 2; }","main.atto"),
+        ("fnc main(): int { return if true then 1 else 2 fi; }","main.atto"),
         ("fnc main(): int { return true; }","main.atto"),
         ("fnc main(): int { return 42; }","../main.atto"),
         ("fnc main(): int { return 42; }","main.ores"),
