@@ -24,6 +24,7 @@ public:
         virtual void wake() noexcept = 0;
     };
     using Work = void (*)(void*);
+    struct CallerDriven {};
     static constexpr std::size_t max_workers = 256, queue_capacity = 1024;
     enum class State : std::uint8_t { cold, idle, executing, polling, stopped };
 private:
@@ -43,6 +44,7 @@ private:
     bool closing_ = false;
     Reactor& reactor_;
     const std::size_t limit_;
+    const std::thread::id caller_{};
     std::atomic<std::uint64_t> failures_{0};
     inline static thread_local SharedReactorPool* current_ = nullptr;
 
@@ -118,6 +120,10 @@ public:
         try { ensure_workers(initial); }
         catch (...) { close(); throw; }
     }
+    // This mode creates no threads. The constructing thread owns the loop
+    // and closes the pool. Producers can submit work or request shutdown.
+    SharedReactorPool(Reactor& reactor, CallerDriven)
+        : reactor_(reactor), limit_(0), caller_(std::this_thread::get_id()) {}
     ~SharedReactorPool() { close(); }
     SharedReactorPool(const SharedReactorPool&) = delete;
     SharedReactorPool& operator=(const SharedReactorPool&) = delete;
@@ -158,13 +164,30 @@ public:
         return result;
     }
     std::uint64_t failures() const noexcept { return failures_.load(std::memory_order_relaxed); }
-    void close() {
-        if (current_ == this) throw std::logic_error("cannot join current worker");
-        std::lock_guard<std::mutex> join(join_gate_);
+    void request_close() {
         {
             std::lock_guard<std::mutex> lock(gate_); closing_ = true;
         }
         reactor_.wake(); ready_.notify_all();
+    }
+    // The application may request closure from a callback. The loop drains
+    // the work already admitted before the close request, then returns.
+    void run_on_caller() {
+        if (caller_ != std::this_thread::get_id() || current_)
+            throw std::logic_error("caller loop requires its idle owner thread");
+        run(0);
+    }
+    void close() {
+        if (caller_ != std::thread::id{}) {
+            if (caller_ != std::this_thread::get_id() || current_)
+                throw std::logic_error("caller loop must be closed by its idle owner thread");
+            request_close();
+            run_on_caller();
+            return;
+        }
+        if (current_ == this) throw std::logic_error("cannot join current worker");
+        std::lock_guard<std::mutex> join(join_gate_);
+        request_close();
         for (std::size_t i = 0; i < started_; ++i)
             if (threads_[i].joinable()) threads_[i].join();
     }
