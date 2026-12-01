@@ -56,6 +56,17 @@ with tempfile.TemporaryDirectory() as tmp:
         source.write_bytes(bad)
         rejected=run("--index-facts-v1",source,"main.atto")
         assert rejected.returncode != 0 and not rejected.stdout, bad
+    # The declaration profile cannot represent Boolean parameter types as int.
+    # Reject the entire stream even if the Boolean function is dormant.
+    for unsupported in [
+        b"fnc f(bool flag): int { return 42; } fnc main(): int { return 0; }",
+        b"fnc f(int x, bool flag): int { return x; } fnc main(): int { return 0; }",
+    ]:
+        source.write_bytes(unsupported)
+        rejected=run("--index-facts-v1",source,"main.atto")
+        if rejected.returncode == 0 or rejected.stdout:
+            raise RuntimeError(("Boolean parameter declaration leaked facts",unsupported,rejected.stdout,rejected.stderr))
+    print("FORGE_INDEX_BOOL_PARAMETER_DENIALS=2")
     # Hash block/padding boundaries using independently generated comments
     # on a compiler-accepted scalar program; no source metadata guessed.
     for n in list(range(131))+[255,256,257,511,512,513,1024,4096,65536]:
