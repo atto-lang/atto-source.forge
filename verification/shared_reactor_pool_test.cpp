@@ -80,6 +80,30 @@ static void hot_chain(void* p) {
     if (++chain.slices == 1) chain.reactor->emit();
     if (chain.reactor->deliveries == 0) check(chain.pool->try_submit(hot_chain, p));
 }
+struct CallerRun {
+    Pool& pool;
+    Reactor& reactor;
+    const std::thread::id thread = std::this_thread::get_id();
+    std::atomic<int> drained{0};
+    int slices = 0;
+};
+static void drive_caller(void* p) {
+    auto& run = *static_cast<CallerRun*>(p);
+    check(!in_poll && std::this_thread::get_id() == run.thread);
+    if (++run.slices == 1) {
+        bool nested_denied = false;
+        try { run.pool.run_on_caller(); } catch (const std::logic_error&) { nested_denied = true; }
+        check(nested_denied);
+        run.reactor.emit();
+    }
+    if (run.reactor.deliveries == 0) {
+        check(run.pool.try_submit(drive_caller, p));
+    } else {
+        check(run.pool.try_submit(increment, &run.drained));
+        run.pool.request_close();
+        check(!run.pool.try_submit(increment, &run.drained));
+    }
+}
 // Deliberately broken polling adapter must not escape across a worker thread.
 struct FailingReactor final : Pool::Reactor {
     std::atomic<bool> fail{false};
@@ -90,6 +114,30 @@ struct FailingReactor final : Pool::Reactor {
     void wake() noexcept override {}
 };
 int main() {
+    // Caller-driven debugging uses the same poll/execute loop on main.
+    {
+        Reactor reactor; Pool pool(reactor, Pool::CallerDriven{}); reactor.pool = &pool;
+        CallerRun run{pool, reactor};
+        bool denied = false;
+        try { pool.ensure_workers(1); } catch (const std::invalid_argument&) { denied = true; }
+        check(denied);
+        check(pool.try_submit(drive_caller, &run));
+        check(pool.started_workers() == 0 && run.slices == 0);
+        pool.run_on_caller();
+        check(pool.started_workers() == 0 && run.slices >= 64 && run.drained == 1);
+        check(reactor.deliveries == 1 && pool.completed() == static_cast<unsigned>(run.slices + 2));
+        check(reactor.poll_ids == std::set<std::thread::id>{run.thread});
+        check(reactor.work_ids == reactor.poll_ids);
+        pool.close();
+    }
+    // Closing before starting the loop also drains admitted work on its owner.
+    {
+        Reactor reactor; Pool pool(reactor, Pool::CallerDriven{});
+        std::atomic<int> done{0};
+        check(pool.try_submit(increment, &done));
+        pool.close();
+        check(done == 1 && pool.completed() == 1 && reactor.calls == 0);
+    }
     // Default is exactly two pool workers, not two plus a selector/helper.
     {
         Reactor reactor; Pool pool(reactor, 2, 4); reactor.pool = &pool;
@@ -187,6 +235,6 @@ int main() {
         check(executions.back().load() == 0);
         check(reactor.active.load() == 0);
     }
-    std::cout << "shared-reactor host: default-two, single-poller, real-fd readiness, shared execution, "
+    std::cout << "shared-reactor host: caller-driven, default-two, single-poller, real-fd readiness, shared execution, "
                  "bounded queue, 8000 concurrent submissions, growth cap, self-join denial, drain PASS\n";
 }
