@@ -5,6 +5,10 @@ on:
       - 'codegen/native.cpp'
       - 'compiler/frontend.hpp'
       - 'compiler/frontend.cpp'
+      - 'compiler/call_native.cpp'
+      - 'compiler/call_native.hpp'
+      - 'tests/linked_object_session.cpp'
+      - 'tests/persistent_linked_objects.cpp'
       - 'tests/incremental_session.cpp'
       - 'tests/persistent_assembly.cpp'
       - 'compiler/persistent_assembly.hpp'
@@ -51,7 +55,7 @@ jobs:
             echo "PERSISTENT_FORGE_NATIVE|$lane|$rc"
           done
           cmp "$work/cold.s" "$work/warm.s"
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
           mkdir -m 700 "$work/api"
           compiler="$(sha256sum /tmp/atto-forge-api | cut -d' ' -f1)"
           for lane in cold warm edit; do
@@ -66,7 +70,7 @@ jobs:
             readelf -W -l "$exe" | awk '$1 == "GNU_STACK" { seen++; if ($7 != "RW") bad=1 } END { exit !(seen==1 && !bad) }'
           done
           echo 'FORGE_NATIVE_NONEXEC_STACK=8_VERIFIED'
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
           mkdir -m 700 "$work/provider-cache"
           compiler="$(sha256sum "$work/provider" | cut -d' ' -f1)"
           printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(int64_t,int64_t);' 'int main(void){return (int)oresforge_entry(5,8);}' > "$work/provider.c"
@@ -78,3 +82,7 @@ jobs:
             echo "FORGE_PROVIDER_NATIVE|$lane|$rc"
           done
           cmp "$work/provider-cold.s" "$work/provider-warm.s"
+          c++ -std=c++20 -I. compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
+          timeout 120 "$work/linked-session"
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_linked_objects.cpp -lcrypto -o "$work/persistent-linked"
+          timeout 120 "$work/persistent-linked"
