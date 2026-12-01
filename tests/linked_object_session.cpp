@@ -58,5 +58,44 @@ int main(){
  auto swapped=s.build("fnc f(b:int,a:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}");
  require(swapped.compiled==2&&swapped.reused==1,"named binding");guest(swapped,42);
  auto overflow=s.build("fnc f(a:int):int{return a+1;} fnc main():int{return f(9223372036854775807);}");guest(overflow,0,65537);
+ // Checked generation commits only after the complete real guest links/runs.
+ auto stable=s.build_checked(f+g+m,[&](const ObjectGeneration& candidate){guest(candidate,42);});
+ require(stable.retained,"checked stable retention");
+ auto reject_before=calls;
+ bool link_failed=false;
+ try {
+   (void)s.build_checked(edit,[&](const ObjectGeneration& candidate){
+     require(candidate.compiled==1&&candidate.reused==3,"candidate edit");
+     // Real linker failure: deliberately omit the entry object in the candidate.
+     auto incomplete=candidate; incomplete.objects.pop_back();
+     guest(incomplete,43);
+   });
+ } catch(const std::runtime_error&){link_failed=true;}
+ require(link_failed&&calls==reject_before+1,"link failure not exercised");
+ auto after=s.build(f+g+m);
+ require(after.compiled==0&&after.reused==4&&after.objects==stable.objects,"failed link rollback");
+ bool recursive_denied=false;
+ auto checked=s.build_checked(edit,[&](const ObjectGeneration& candidate){
+   try{(void)s.build(f+g+m);}catch(const std::runtime_error& ex){
+     recursive_denied=std::string_view(ex.what()).find("reentrant build")!=std::string_view::npos;
+   }
+   guest(candidate,43);
+ });
+ require(recursive_denied&&checked.compiled==1&&checked.reused==3,"checked edit/reentry");
+ auto hit=s.build(edit);
+ require(hit.compiled==0&&hit.reused==4&&hit.objects==checked.objects,"checked commit");
+ std::size_t attempts=0;bool fail_second=false;
+ LinkedObjectSession partial([&](std::string_view part){
+   ++attempts;if(fail_second&&attempts==2)throw std::runtime_error("second assembler failed");
+   return assemble(part);
+ });
+ auto baseline=partial.build(f+g+m);
+ attempts=0;fail_second=true;bool assembly_failed=false;
+ try{(void)partial.build(edit,true);}catch(const std::runtime_error&){assembly_failed=true;}
+ require(assembly_failed&&attempts==2,"partial failure not exercised");
+ fail_second=false;auto recovered=partial.build(f+g+m);
+ require(recovered.compiled==0&&recovered.reused==4&&recovered.objects==baseline.objects,"partial assembly rollback");
+ guest(recovered,42);
+ std::cout<<"FORGE_CHECKED_LINK|real_link_failure_rollback=pass|partial_assembly_rollback=pass|reentry_denied=pass|guest=42/43\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }
