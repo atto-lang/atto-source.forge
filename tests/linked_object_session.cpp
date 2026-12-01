@@ -94,5 +94,70 @@ int main(){
  auto n=nested.build(f+g+m);require(attempted&&n.compiled==4,"reentry control");guest(n,42);
  require(nested.build(f+g+m).reused==4,"reentry recovery");
  std::cout<<"FORGE_LINKED_HARDEN|permutations=6|stack_args=8|reentry=rejected\n";
+ // Checked generation commits only after the complete real guest links/runs.
+ auto stable=s.build_checked(f+g+m,[&](const ObjectGeneration& candidate){guest(candidate,42);});
+ require(stable.retained,"checked stable retention");
+ auto reject_before=calls;
+ bool link_failed=false;
+ try {
+   (void)s.build_checked(edit,[&](const ObjectGeneration& candidate){
+     require(candidate.compiled==1&&candidate.reused==3,"candidate edit");
+     // Real linker failure: deliberately omit the entry object in the candidate.
+     auto incomplete=candidate; incomplete.objects.pop_back();
+     guest(incomplete,43);
+   });
+ } catch(const std::runtime_error&){link_failed=true;}
+ require(link_failed&&calls==reject_before+1,"link failure not exercised");
+ auto after=s.build(f+g+m);
+ require(after.compiled==0&&after.reused==4&&after.objects==stable.objects,"failed link rollback");
+ bool recursive_denied=false;
+ auto checked=s.build_checked(edit,[&](const ObjectGeneration& candidate){
+   try{(void)s.build(f+g+m);}catch(const std::runtime_error& ex){
+     recursive_denied=std::string_view(ex.what()).find("reentrant build")!=std::string_view::npos;
+   }
+   guest(candidate,43);
+ });
+ require(recursive_denied&&checked.compiled==1&&checked.reused==3,"checked edit/reentry");
+ auto hit=s.build(edit);
+ require(hit.compiled==0&&hit.reused==4&&hit.objects==checked.objects,"checked commit");
+ std::size_t attempts=0;bool fail_second=false;
+ LinkedObjectSession partial([&](std::string_view part){
+   ++attempts;if(fail_second&&attempts==2)throw std::runtime_error("second assembler failed");
+   return assemble(part);
+ });
+ auto baseline=partial.build(f+g+m);
+ attempts=0;fail_second=true;bool assembly_failed=false;
+ try{(void)partial.build(edit,true);}catch(const std::runtime_error&){assembly_failed=true;}
+ require(assembly_failed&&attempts==2,"partial failure not exercised");
+ fail_second=false;auto recovered=partial.build(f+g+m);
+ require(recovered.compiled==0&&recovered.reused==4&&recovered.objects==baseline.objects,"partial assembly rollback");
+ guest(recovered,42);
+ std::cout<<"FORGE_CHECKED_LINK|real_link_failure_rollback=pass|partial_assembly_rollback=pass|reentry_denied=pass|guest=42/43\n";
+ // Synthetic bounded assembler tests retention policy, not native code.
+ bool large=false;std::size_t fake_calls=0;
+ LinkedObjectSession bounded([&](std::string_view){
+   ++fake_calls;return std::vector<std::uint8_t>(large?1024u*1024u:1u,42);
+ });
+ auto small=bounded.build(f+g+m);
+ require(small.retained&&small.compiled==4,"small cache baseline");
+ std::string big_source="fnc main():int{return 42;}";
+ for(int i=0;i<9;++i)big_source+=" fnc extra"+std::to_string(i)+"():int{return "+std::to_string(i)+";}";
+ large=true;bool validator_called=false,denied=false;
+ try {
+   (void)bounded.build_checked(big_source,[&](const ObjectGeneration& candidate){
+     require(!candidate.retained&&candidate.compiled==11,"over-budget candidate");
+     validator_called=true;throw std::runtime_error("reject oversized generation");
+   },true);
+ }catch(const std::runtime_error&){denied=true;}
+ require(validator_called&&denied,"oversized rejection");
+ large=false;auto still=bounded.build(f+g+m);
+ require(still.reused==4&&still.objects==small.objects,"rejected oversized generation evicted prior");
+ large=true;auto accepted=bounded.build_checked(big_source,[&](const ObjectGeneration& candidate){
+   require(!candidate.retained&&candidate.objects.size()==11,"complete over-budget candidate");
+ },true);
+ require(!accepted.retained,"oversized accepted retention");
+ large=false;auto again=bounded.build(f+g+m);
+ require(again.compiled==4&&again.reused==0,"successful non-retained generation must evict");
+ std::cout<<"FORGE_CHECKED_BUDGET|reject_preserves=pass|accept_evicts=pass\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }
