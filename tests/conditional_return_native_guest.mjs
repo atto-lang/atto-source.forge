@@ -34,11 +34,17 @@ try {
       }
     }
   }
-  for(const body of ['^ ? 42; return 1;', 'return ? 42; return 1;', '^? =42 42; return 1;', '^?=[] 42; return 1;', 'return?=[1,1] 1; return 1;', '^?=[1,true] 1; return 1;', '^?=[1,] 1; return 1;', '^? true; return 1;', '^?=true 1; return 1;', '^? 0;', '^?;', '^? 40+2; return 1;', 'return?=42 false; return 1;', 'return ^? 42;']){
+  for(const body of ['^ ? 42; return 1;', 'return ? 42; return 1;', '^? =42 42; return 1;', '^?=[] 42; return 1;', 'return?=[1,1] 1; return 1;', '^?=[1,true] 1; return 1;', '^?=[1,] 1; return 1;', '^? true; return 1;', '^?=true 1; return 1;', '^? 0;', '^?;', '^? 40+2; return 1;', 'return?=42 false; return 1;', 'return ^? 42;', 'return return?();', 'return return?=();']){
     writeFileSync(join(dir,'guest.atto'),'pub fnc main(): int { '+body+' }');
     const r=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
     assert.ifError(r.error);assert.equal(r.signal,null);assert.notEqual(r.status,0,body);assert.equal(r.stdout,'',body);assert.ok(r.stderr.trim()); negatives++;
   }
-  assert.equal(positives,24);assert.equal(negatives,14);
+  for (const name of ['return?', 'return?=']) {
+    writeFileSync(join(dir,'guest.atto'),'fnc '+name+'(): int { return 42; } pub fnc main(): int { return 42; }');
+    const r=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
+    assert.ifError(r.error);assert.equal(r.signal,null);assert.notEqual(r.status,0,name);
+    assert.equal(r.stdout,'',name);assert.ok(r.stderr.trim()); negatives++;
+  }
+  assert.equal(positives,24);assert.equal(negatives,18);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
