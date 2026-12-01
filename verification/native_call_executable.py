@@ -502,7 +502,8 @@ def require(value,message):
 
 def build(compiler,cc,root,label,source,param_count,result_entry=False,option_entry=False):
     file=root/"entry.atto"
-    file.write_text(source+"\n",encoding="utf8")
+    # Preserve canonical source bytes, including a preexisting final LF.
+    file.write_bytes((source if source.endswith("\n") else source+"\n").encode("utf8"))
     emit=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
     require(emit.returncode==0 and not emit.stderr,
             "emit failed "+label+": "+emit.stderr.decode(errors="replace"))
@@ -627,6 +628,16 @@ def main():
                     legacy=execute([str(exe),"--checked",*map(str,inp)],root)
                     require(legacy.returncode==-signal.SIGILL and not legacy.stdout,
                             "escaping effect must not become a tagged return "+label)
+                if label.startswith("gradual-"):
+                    pins={
+                        "gradual-add":"7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570",
+                        "gradual-subtract":"2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f",
+                        "gradual-multiply":"daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0",
+                        "gradual-intermediate":"7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9",
+                    }
+                    digest=hashlib.sha256(file.read_bytes()).hexdigest()
+                    require(digest==pins[label], "native source hash mismatch "+label)
+                    print(f"GRADUAL_FORGE_NATIVE fixture={label[8:]} source_sha256={digest} outcome={row[-3]}:{row[-2]}:{row[-1]}")
                 positives+=1
         for label,source,cases in OPTION_CASES:
             count=len(cases[0])-2
