@@ -5,6 +5,22 @@
 using namespace atto::forge;
 using namespace atto::forge::scalar;
 int main() {
+  for(const auto* expr:{"seq! ()","seq! (1,)","seq! (,1)","seq! (1;2)",
+       "(>)","(> 1,)","seq 1,","seq! ,1","seq ! (1,42)","seq(1,42)",
+       "(1,42)","seq! (1 >> 2,42)"}){
+    if(parse_source(std::string("fnc main():int{return ")+expr+";}").ok())return 1;
+  }
+  std::string sequence_limit="fnc main():int{return seq! (";
+  for(unsigned i=0;i<16;++i)sequence_limit+="1,";
+  sequence_limit+="42);}";
+  if(parse_source(sequence_limit).ok())return 1;
+  auto ordered=parse_source("fnc main():int{return seq! (1,42);}");
+  if(!ordered.ok()||!validate_ast(ordered))return 1;
+  auto& order=ordered.nodes[ordered.root];
+  if(order.op!=Op::sequence)return 1;
+  std::swap(order.left,order.right);
+  if(validate_ast(ordered))return 1;
+
   assert(parse_source("fnc <int> main(){return 42;}").ok());
   assert(parse_source("pub fnc <int> main(){return 42;}").ok());
   for (const auto* bad : {"fnc <> main(){return 42;}", "fnc <int main(){return 42;}",
