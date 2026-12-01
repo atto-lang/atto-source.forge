@@ -96,4 +96,30 @@ pub fnc main(): int {
 }
 ATTO
 run_guest bang-boundary
+cat > "$work/bool-named.atto" <<'ATTO'
+fnc choose(b:bool, x:int):int { return b ? x : 7; }
+fnc both(bool a,bool b):bool { return a && b; }
+pub fnc main():int {
+  if choose(x:42,b:true) neq 42 then return 1; fi
+  if choose(x:42,b:false) neq 7 then return 2; fi
+  if !both(true,true) then return 3; fi
+  if both(true,false) then return 4; fi
+  return 42;
+}
+ATTO
+run_guest bool-named
+reject_typed() {
+  local src="$1" diagnostic="$2" status=0
+  printf '%s\n' "$src" > "$work/reject.atto"
+  "$compiler" emit-call-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.err" || status=$?
+  test "$status" = 1
+  test ! -s "$work/reject.s"
+  grep -Fq "$diagnostic" "$work/reject.err"
+  negative=$((negative+1))
+}
+reject_typed 'fnc f(bool b):bool{return b;} fnc main():int{return f(1) ? 42 : 7;}' 'int is not a Boolean argument'
+reject_typed 'fnc f(int x):int{return x;} fnc main():int{return f(true);}' 'Boolean is not an int argument'
+reject_typed 'fnc f(bool b,int x):int{return b ? x : 7;} fnc main():int{return f(x:true,b:42);}' 'int is not a Boolean argument'
+reject_typed 'fnc main(bool b):int{return b ? 42 : 7;}' 'Boolean entry parameter requires explicit int adapter'
+reject_typed 'fnc f(bool b):int{return b+1;} fnc main():int{return 42;}' 'Boolean is not an int'
 echo "VRTL_NATIVE_LIFECYCLE fixture_checks=13 matrix_cases=$count nested_checks=4 negative=$negative failures=0"

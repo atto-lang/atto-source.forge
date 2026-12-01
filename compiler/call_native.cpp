@@ -32,9 +32,12 @@ struct Token { std::string_view text; std::size_t offset=0; };
 // Predicate types are statically derived from verified opcode identity.
 // Scalar payloads, typed variants, and ordinary effects remain distinct.
 bool boolean_kind(Kind k) {
-  return k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
+  return k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
          k==Kind::Less || k==Kind::LessEqual || k==Kind::Greater ||
          k==Kind::GreaterEqual || k==Kind::Equal || k==Kind::NotEqual;
+}
+bool bool_formal(const Function& f,std::size_t i) {
+  return !f.boolean_parameters.empty() && f.boolean_parameters.at(i);
 }
 bool execution_domain_word(std::string_view s) {
   return s=="cpu" || s=="gpu" || s=="quantum" || s=="nb";
@@ -295,7 +298,7 @@ class Parser {
     expect("fnc");
     const std::string name=identifier();
     if (name=="init") fail("init lifecycle requires once-only reachable initialization lowering");
-    if (name=="int"||name=="return"||name=="if"||name=="else"||name=="then")
+    if (name=="int"||name=="bool"||name=="return"||name=="if"||name=="else"||name=="then")
       fail("reserved function name");
     if (names_.contains(name))fail("duplicate function");
     if (module_.functions.size()>=kMaxFunctions)fail("function count budget exceeded");
@@ -307,20 +310,22 @@ class Parser {
     expect("(");
     if (token_.text!=")") {
       do {
-        const bool type_first=take("int");
+        bool typed_bool=take("bool");
+        const bool type_first=typed_bool||take("int");
         if (type_first && token_.text=="?")
           fail("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         const std::string param=identifier();
         if (token_.text=="?")
           fail("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
-        if (param=="int"||param=="if"||param=="then"||param=="else"||
+        if (param=="int"||param=="bool"||param=="if"||param=="then"||param=="else"||
             param=="return"||param=="fnc"||
             std::find(current_->parameters.begin(),current_->parameters.end(),param)
             !=current_->parameters.end())fail("invalid or duplicate parameter");
-        if(!type_first) { expect(":");expect("int"); }
+        if(!type_first) { expect(":"); typed_bool=take("bool"); if(!typed_bool) expect("int"); }
         if (token_.text=="?") fail("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         if (token_.text=="=") fail("E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION: defaults require omittable name-level '?'");
         current_->parameters.push_back(param);
+        current_->boolean_parameters.push_back(typed_bool);
         if(current_->parameters.size()>(name=="main"?kEntryArgs:kInternalArgs))fail("function parameter budget exceeded");
         if (!take(","))break;
       } while(true);
@@ -769,7 +774,8 @@ class Parser {
         auto& params=current_->parameters;
         auto found=std::find(params.begin(),params.end(),name);
         if(found==params.end())fail("unknown parameter");
-        return add(Kind::Parameter,static_cast<std::int64_t>(found-params.begin()));
+        const auto i=static_cast<std::size_t>(found-params.begin());
+        return add(bool_formal(*current_,i)?Kind::BoolParameter:Kind::Parameter,static_cast<std::int64_t>(i));
       }
       if(binding!=payload_bindings_.rend())fail("Option payload is not callable");
       if(local_source_>=0 && name==local_name_)
@@ -809,7 +815,7 @@ class Parser {
           fail("Boolean Xor requires two bool operands");
         return add(Kind::BooleanXor,0,{},std::move(args));
       }
-      for(int arg:args) require_integer(arg);
+      // Argument types are checked after target resolution and named-slot binding.
       const auto found=names_.find(name);
       const bool bool_target=found!=names_.end() &&
           module_.functions.at(static_cast<std::size_t>(found->second)).returns_bool;
@@ -868,6 +874,8 @@ struct Evaluator {
     if (depth>=kMaxStackDepth)throw std::runtime_error("call depth exceeded");
     const auto& f=m.functions.at(id);
     if(args.size()!=f.parameters.size())throw std::runtime_error("runtime argument count mismatch");
+    for(std::size_t i=0;i<args.size();++i)
+      if(bool_formal(f,i)&&args[i]!=0&&args[i]!=1)throw std::runtime_error("noncanonical Boolean argument");
     EvalFrame local;
     return visit(f,f.result,args,depth,local);
   }
@@ -879,6 +887,8 @@ struct Evaluator {
     if(depth>=kMaxStackDepth)throw std::runtime_error("call depth exceeded");
     const auto& fn=m.functions.at(id);
     if(args.size()!=fn.parameters.size())throw std::runtime_error("runtime argument count mismatch");
+    for(std::size_t i=0;i<args.size();++i)
+      if(bool_formal(fn,i)&&args[i]!=0&&args[i]!=1)throw std::runtime_error("noncanonical Boolean argument");
     EvalFrame local;
     return option_visit(fn,fn.result,args,depth,local);
   }
@@ -947,7 +957,7 @@ struct Evaluator {
       if(visit(fn,n.children[0],args,depth,local)) return 1;
       return visit(fn,n.children[1],args,depth,local);
     }
-    if(n.kind==Kind::Parameter)return args[static_cast<std::size_t>(n.value)];
+    if(n.kind==Kind::Parameter||n.kind==Kind::BoolParameter)return args[static_cast<std::size_t>(n.value)];
     if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return visit(fn,n.children[pred ? 1u:2u],args,depth,local);
@@ -991,7 +1001,7 @@ struct Native {
     const auto& n=fn.nodes.at(static_cast<std::size_t>(index));
     if(n.kind==Kind::Constant||n.kind==Kind::Boolean) {
       out<<"  movabsq $"<<n.value<<", %rax\n";
-    } else if(n.kind==Kind::Parameter) {
+    } else if(n.kind==Kind::Parameter||n.kind==Kind::BoolParameter) {
       out<<"  movq "<<parameter_slot(static_cast<int>(n.value))<<", %rax\n";
     } else if(n.kind==Kind::Some||n.kind==Kind::Ok) {
       emit_node(fn,n.children[0]);
@@ -1211,6 +1221,10 @@ void verify(const Module& m) {
     if(fn.name.empty() || !names.emplace(fn.name,fi).second)
       throw std::runtime_error("duplicate or invalid function");
     if(fn.parameters.size()>(fi==static_cast<std::size_t>(m.entry)?kEntryArgs:kInternalArgs))throw std::runtime_error("function parameter budget exceeded");
+    if(!fn.boolean_parameters.empty()&&fn.boolean_parameters.size()!=fn.parameters.size())
+      throw std::runtime_error("invalid callable formal type inventory");
+    if(fi==static_cast<std::size_t>(m.entry)&&std::any_of(fn.boolean_parameters.begin(),fn.boolean_parameters.end(),[](bool b){return b;}))
+      throw std::runtime_error("Boolean entry parameter requires explicit int adapter");
     if(fn.nodes.empty() || fn.nodes.size()>kMaxNodesPerFunction)
       throw std::runtime_error("invalid callable function body");
     total+=fn.nodes.size();
@@ -1246,7 +1260,7 @@ void verify(const Module& m) {
     for(std::size_t i=0;i<fn.nodes.size();++i) {
       const auto& n=fn.nodes[i];
       switch(n.kind) {
-        case Kind::Constant: case Kind::Parameter: case Kind::Add:
+        case Kind::Constant: case Kind::Parameter: case Kind::BoolParameter: case Kind::Add:
         case Kind::Sub: case Kind::Mul: case Kind::Less: case Kind::LessEqual:
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::Call:
@@ -1264,7 +1278,7 @@ void verify(const Module& m) {
           throw std::runtime_error("callable AST shared node");
       }
       std::size_t size=2;
-      if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::Local||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
+      if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
       else if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall)size=n.children.size();
@@ -1338,13 +1352,13 @@ void verify(const Module& m) {
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
         if(child_bool(0)||child_bool(1)) throw std::runtime_error("Boolean is not an int");
-      } else if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall) {
-        for(std::size_t j=0;j<n.children.size();++j)
-          if(child_bool(j)) throw std::runtime_error("Boolean is not an int argument");
       }
-      if(n.kind==Kind::Parameter && (n.value<0 ||
-         static_cast<std::uint64_t>(n.value)>=fn.parameters.size()))
-        throw std::runtime_error("invalid callable parameter");
+      if(n.kind==Kind::Parameter||n.kind==Kind::BoolParameter) {
+        if(n.value<0||static_cast<std::uint64_t>(n.value)>=fn.parameters.size())
+          throw std::runtime_error("invalid callable parameter");
+        if(bool_formal(fn,static_cast<std::size_t>(n.value))!=(n.kind==Kind::BoolParameter))
+          throw std::runtime_error("callable parameter type mismatch");
+      }
       if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall) {
         if(n.callee<0 || static_cast<std::size_t>(n.callee)>=m.functions.size())
           throw std::runtime_error("invalid callable target");
@@ -1363,6 +1377,12 @@ void verify(const Module& m) {
           throw std::runtime_error("function arity mismatch");
         if(n.name!=target.name)throw std::runtime_error("callable target/name mismatch");
         if(n.formal_sources!=bind_call_slots(n,target))throw std::runtime_error("invalid callable slot permutation");
+        if(!target.boolean_parameters.empty()&&target.boolean_parameters.size()!=target.parameters.size())
+          throw std::runtime_error("invalid callable formal type inventory");
+        for(std::size_t j=0;j<target.parameters.size();++j) {
+          const bool actual=child_bool(source_for_formal(n,j));
+          if(actual!=bool_formal(target,j))throw std::runtime_error(actual?"Boolean is not an int argument":"int is not a Boolean argument");
+        }
         if(!n.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),n.name)!=fn.parameters.end())
           throw std::runtime_error("named callable target shadowed by parameter");
       } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty())
