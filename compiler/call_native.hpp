@@ -7,6 +7,10 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <functional>
+#include <map>
+#include <utility>
+#include <stdexcept>
 
 namespace oresforge::calls {
 // Opt-in, deliberately narrow stage-0 callable language. Distinct from the
@@ -81,5 +85,29 @@ ArithmeticResult interpret_result(const Module& program, std::span<const std::in
 ScalarOption interpret_option(const Module& program, std::span<const std::int64_t> args);
 ScalarOutcome interpret_effect(const Module& program, std::span<const std::int64_t> args);
 std::string emit_asm(const Module& program, Arch arch);
+// Trusted host-only assembler adapter; must deterministically assemble the
+// supplied exact x86-64 assembly with immutable toolchain/options. No guest
+// authority. All objects must be linked together; no persistent storage.
+struct ObjectGeneration {
+  std::vector<std::vector<std::uint8_t>> objects;
+  std::size_t compiled=0,reused=0;
+  bool retained=false;
+};
+class LinkedObjectSession {
+  using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
+  using Validator=std::function<void(const ObjectGeneration&)>;
+  Assembler assemble_;
+  bool building_=false;
+  ObjectGeneration build_impl(std::string_view source,bool cold,const Validator& validate);
+  std::map<std::string,std::vector<std::uint8_t>> prior_;
+public:
+  explicit LinkedObjectSession(Assembler assembler):assemble_(std::move(assembler)){
+    if(!assemble_)throw std::invalid_argument("assembler required");
+  }
+  ObjectGeneration build(std::string_view source,bool cold=false);
+  // Trusted host validates the complete candidate (e.g. actual link) before
+  // the retained object generation changes. Throw on failure; no reentrancy.
+  ObjectGeneration build_checked(std::string_view source,const Validator& validate,bool cold=false);
+};
 std::string emit_actor_conditional_asm(const Module& program, Arch arch);
 }
