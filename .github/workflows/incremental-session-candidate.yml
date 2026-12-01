@@ -3,8 +3,15 @@ on:
   pull_request:
     paths:
       - 'codegen/native.cpp'
+      - 'CMakeLists.txt'
+      - 'verification/formal/linked-object*.smt2'
+      - 'verification/formal/persistent-linked-object-generation.smt2'
       - 'compiler/frontend.hpp'
       - 'compiler/frontend.cpp'
+      - 'compiler/call_native.cpp'
+      - 'compiler/call_native.hpp'
+      - 'tests/linked_object_session.cpp'
+      - 'tests/persistent_linked_objects.cpp'
       - 'tests/incremental_session.cpp'
       - 'tests/persistent_assembly.cpp'
       - 'compiler/persistent_assembly.hpp'
@@ -25,6 +32,16 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify immutable compiler source identity
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          c++ --version
       - name: Execute real compiler candidate
         run: |
           set -eu
@@ -51,7 +68,7 @@ jobs:
             echo "PERSISTENT_FORGE_NATIVE|$lane|$rc"
           done
           cmp "$work/cold.s" "$work/warm.s"
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
           mkdir -m 700 "$work/api"
           compiler="$(sha256sum /tmp/atto-forge-api | cut -d' ' -f1)"
           for lane in cold warm edit; do
@@ -66,7 +83,7 @@ jobs:
             readelf -W -l "$exe" | awk '$1 == "GNU_STACK" { seen++; if ($7 != "RW") bad=1 } END { exit !(seen==1 && !bad) }'
           done
           echo 'FORGE_NATIVE_NONEXEC_STACK=8_VERIFIED'
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
           mkdir -m 700 "$work/provider-cache"
           compiler="$(sha256sum "$work/provider" | cut -d' ' -f1)"
           printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(int64_t,int64_t);' 'int main(void){return (int)oresforge_entry(5,8);}' > "$work/provider.c"
@@ -78,3 +95,35 @@ jobs:
             echo "FORGE_PROVIDER_NATIVE|$lane|$rc"
           done
           cmp "$work/provider-cold.s" "$work/provider-warm.s"
+          c++ -std=c++20 -I. compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
+          timeout 120 "$work/linked-session"
+          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_linked_objects.cpp -lcrypto -o "$work/persistent-linked"
+          timeout 120 "$work/persistent-linked"
+      - name: Exercise actual CMake linked object target
+        run: |
+          set -euo pipefail
+          build="$(mktemp -d)"
+          trap 'rm -rf "$build"' EXIT
+          cmake -S . -B "$build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$build" --target forge_linked_object_session_test --parallel 2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^forge_linked_object_session_native$'
+      - name: Replay exact linked AOT abstract models and SAT controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+          check_model() {
+            local name="$1" blob="$2" expected="$3" actual
+            local path="verification/formal/$name.smt2"
+            test "$(git hash-object "$path")" = "$blob"
+            actual="$(timeout 30 z3 -smt2 "$path")"
+            test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = "$expected"
+            printf 'FORGE_FORMAL_MODEL_PASS|%s|%s|%s\n' "$name" "$blob" "$expected"
+          }
+          check_model linked-object-session d397aa23a096dac13046b311b2c8d961d5dcd81f 'unsat unsat unsat sat'
+          check_model linked-object-session-publication 29c5ce77d6cad11f882cf35418bb4c16873fb836 'unsat unsat unsat sat'
+          check_model linked-object-successful-link-publication 50e2d40990865b395383fab7945acc7ea59c9d50 'unsat unsat unsat unsat unsat sat sat'
+          check_model persistent-linked-object-generation b9cdf7c37f4dda278874560c25138841e9ee3375 'unsat unsat unsat unsat unsat unsat unsat sat sat'
+          check_model linked-object-checked-retention 61dc0e154f72fc768130e6f2de6ad7fc4dc498d5 'unsat unsat unsat unsat sat sat'
+          echo 'FORGE_FORMAL_SUITE_PASS models=5 unsat=22 sat=8'
