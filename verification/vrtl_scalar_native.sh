@@ -10,30 +10,19 @@ cat > "$work/driver.cpp" <<'CPP'
 extern "C" std::int64_t oresforge_entry();
 int main() { std::cout << oresforge_entry() << '\n'; }
 CPP
-run_guest() {
-  local name="$1"
-  "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.s"
-  test -s "$work/$name.s"
-  "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.repeat.s"
-  cmp "$work/$name.s" "$work/$name.repeat.s"
-  "$cxx" -x assembler "$work/$name.s" -x c++ "$work/driver.cpp" -o "$work/$name"
-  (ulimit -s 256; timeout 10 "$work/$name") > "$work/stdout" 2> "$work/stderr"
-  printf '42\n' > "$work/expected"
-  cmp "$work/expected" "$work/stdout"
-  test ! -s "$work/stderr"
-  echo "VRTL_NATIVE_GUEST name=$name result=42"
-}
-
 test "$(git hash-object fixtures/vrtl-scalars/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
 test "$(git hash-object fixtures/vrtl-scalars/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
-for name in compute dsp; do
+test "$(git hash-object fixtures/vrtl-scalars/dsp_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+for name in compute dsp dsp_const_set; do
   cat "fixtures/vrtl-scalars/$name.atto" > "$work/$name.atto"
-  printf '\npub fnc main(): int { return vrtl_%s_fixture(); }\n' "$name" >> "$work/$name.atto"
+  entry="$name"
+  if [[ "$name" = dsp_const_set ]]; then entry=dsp; fi
+  printf '\npub fnc main(): int { return vrtl_%s_fixture(); }\n' "$entry" >> "$work/$name.atto"
 done
-# Execute both lanes independently; preserve failure rather than skip DSP
+# Execute all lanes independently; preserve failure rather than skip DSP
 # after a compute admission error.
 failures=0
-for name in compute dsp; do
+for name in compute dsp dsp_const_set; do
   # Explicit checks are essential because bash disables errexit in if tests.
   if (set -euo pipefail
       "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.s" || exit 1
