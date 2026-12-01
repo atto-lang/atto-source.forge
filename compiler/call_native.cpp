@@ -172,6 +172,12 @@ class Parser {
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
       const auto word=text_.substr(begin,at_-begin);
+      if(word=="return" && at_<text_.size() && text_[at_]=='?') {
+        ++at_;
+        if(at_<text_.size() && text_[at_]=='=') ++at_;
+        token_={text_.substr(begin,at_-begin),begin};
+        return;
+      }
       if (execution_domain_word(word))
         throw std::runtime_error("execution region requires verified CPU/GPU Task lowering; unsupported execution domain: typed effect graph required; no implicit CPU fallback at byte "+std::to_string(begin));
       if (word=="with" && source_syntax::with_update_brace_follows(text_,at_))
@@ -213,9 +219,12 @@ class Parser {
       ++at_;
     } else if (c=='-' && at_<text_.size() && text_[at_]=='>') {
       ++at_;
+    } else if (c=='^' && at_<text_.size() && text_[at_]=='?') {
+      ++at_;
+      if(at_<text_.size() && text_[at_]=='=') ++at_;
     } else if (c=='^' && at_<text_.size() && text_[at_]=='^') {
       ++at_;
-    } else if (std::string_view("()+-*/{};:,<>=^?&!").find(c)==std::string_view::npos) {
+    } else if (std::string_view("()+-*/{}[];:,<>=^?&!").find(c)==std::string_view::npos) {
       at_=begin;
       fail("invalid character");
     }
@@ -475,11 +484,72 @@ class Parser {
     return token_.text.empty() || token_.text=="}" || token_.text=="fi" ||
            token_.text=="else" || token_.text=="end";
   }
+  // Closed literal profile: no operand duplication, no implicit truthiness
+  // outside these four statement markers, and no new guest storage.
+  std::pair<bool,std::int64_t> conditional_literal() {
+    if(take("true")) return {true,1};
+    if(take("false")) return {true,0};
+    const bool negative=take("-");
+    const auto bytes=token_.text;
+    if(bytes.empty() || !digit(bytes.front()))
+      fail("conditional return closed scalar literal required");
+    if(negative && bytes=="9223372036854775808") {
+      next(); return {false,std::numeric_limits<std::int64_t>::min()};
+    }
+    std::int64_t value=0;
+    const auto parsed=std::from_chars(bytes.data(),bytes.data()+bytes.size(),value);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=bytes.data()+bytes.size())
+      fail("conditional return invalid signed i64 literal");
+    next();
+    return {false,negative?-value:value};
+  }
+  bool conditional_marker() const {
+    return token_.text=="^?" || token_.text=="return?" ||
+           token_.text=="^?=" || token_.text=="return?=";
+  }
   int parse_flow(std::vector<Flow>& flows,std::size_t d) {
     depth(d);
     Flow flow{-1};
     const bool prefixed=take("do");
-    if(prefixed || token_.text=="if") {
+    if(!prefixed && conditional_marker()) {
+      const bool explicit_selector=token_.text.back()=='=';
+      next();
+      std::vector<std::pair<bool,std::int64_t>> selectors;
+      if(explicit_selector) {
+        const bool list=take("[");
+        do {
+          auto selector=conditional_literal();
+          if(selectors.size()>=64) fail("conditional return selector limit");
+          if(!selectors.empty() && selectors.front().first!=selector.first)
+            fail("conditional return mixed selector types require union lowering");
+          if(std::find(selectors.begin(),selectors.end(),selector)!=selectors.end())
+            fail("duplicate conditional return selector");
+          selectors.push_back(selector);
+        } while(list && take(","));
+        if(list) expect("]");
+      }
+      const auto operand=conditional_literal();
+      expect(";");
+      if(operand.first!=current_->returns_bool)
+        fail("conditional return operand type does not match callable return type");
+      if(explicit_selector && selectors.front().first!=operand.first)
+        fail("conditional return selector type mismatch");
+      const bool approved=explicit_selector?
+        std::find(selectors.begin(),selectors.end(),operand)!=selectors.end():operand.second!=0;
+      // Preserve typed success/fallback branches, even when predicate constant.
+      // Ordinary flow lowering requires an explicit continuation.
+      flow.expression=add(Kind::Boolean,approved?1:0);
+      Flow yes{add(operand.first?Kind::Boolean:Kind::Constant,operand.second)};
+      yes.returning=true;
+      if(flows.size()>=kMaxNodesPerFunction) fail("callable control flow budget exceeded");
+      flow.yes=static_cast<int>(flows.size());
+      flows.push_back(yes);
+      flow.falls=true;
+      if(!flow_boundary()) {
+        flow.after=parse_flow(flows,d+1);
+        flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+      }
+    } else if(prefixed || token_.text=="if") {
       expect("if");
       flow.expression=logical_or(d+1);
       require_boolean(flow.expression);
