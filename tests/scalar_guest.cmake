@@ -710,3 +710,21 @@ foreach(body IN LISTS context_bad)
     message(FATAL_ERROR "context negative ${context_id}: accepted or emitted artifact")
   endif()
 endforeach()
+
+# Spec #302 sequence and ordinary-call distinction; actual native guests.
+verify_guest(seq_scalar "0" "42\n" "")
+verify_guest(seq_divzero "71" "" "E_DIVZERO\n")
+verify_guest(seq_overflow "70" "" "E_OVERFLOW\n")
+verify_guest(seq_bare_scalar "0" "42\n" "")
+verify_guest(seq_bare_divzero "71" "" "E_DIVZERO\n")
+verify_guest(seq_bare_overflow "70" "" "E_OVERFLOW\n")
+verify_guest(seq_ordinary_call "0" "42\n" "")
+verify_guest(seq_binding "0" "42\n" "")
+
+# Recovered #52 fixture intentions and explicit task-local set grammar (#307).
+verify_guest(sync_inline_discard "0" "42\n" "")
+verify_guest(sync_inline_nested "0" "42\n" "")
+verify_guest(sync_inline_statement "0" "42\n" "")
+verify_guest(sync_inline_trap "71" "" "E_DIVZERO\n")
+verify_guest(sync_inline_set "0" "42\n" "")
+verify_guest(sync_inline_overwritten_trap "70" "" "E_OVERFLOW\n")

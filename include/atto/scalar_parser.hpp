@@ -1047,11 +1047,55 @@ class Parser {
     return postfix(append(Node{Op::sequence,*first,*tail,0}));
   }
 
+
+  // Contextual seq remains an ordinary identifier, including a call name.
+  // Only a contiguous name/bang pair selects the explicit construct.
+  [[nodiscard]] bool sequence_bang() const {
+    return current().kind==Kind::name && text()=="seq" &&
+        pos_+1<tokens_.size() && tokens_[pos_+1].kind==Kind::bang &&
+        current().offset+current().length==tokens_[pos_+1].offset;
+  }
+  [[nodiscard]] std::optional<std::size_t> sequence_items(int depth, bool delimited) {
+    if(depth>max_parse_depth){fail(ParseError::depth_limit);return std::nullopt;}
+    // No new refinement, quantity, statement, or ownership admission.
+    if(strict_||!refinements_.empty()||!units_.empty()||!dimensions_.empty()){
+      fail(ParseError::verify_unsupported);return std::nullopt;
+    }
+    auto item=[&]() -> std::optional<std::size_t> {
+      auto value=expr(depth);
+      if(!value)return std::nullopt;
+      if(!dimensionless(*value)||boolean_slot(*value)){
+        fail(ParseError::syntax);return std::nullopt;
+      }
+      // A fresh evaluation anchor preserves strictly ordered DAG edges,
+      // including helper results and repeated reads of the same local.
+      return append(Node{Op::copy,*value,0,0});
+    };
+    auto root=item();
+    if(!root)return std::nullopt;
+    std::size_t count=1;
+    while(take(Kind::comma)){
+      if(++count>16){fail(ParseError::node_limit);return std::nullopt;}
+      auto next=item();
+      if(!next)return std::nullopt;
+      root=append(Node{Op::sequence,*root,*next,0});
+      if(!root)return std::nullopt;
+    }
+    if(delimited?!take(Kind::rparen):current().kind!=Kind::semicolon){
+      fail(ParseError::syntax);return std::nullopt;
+    }
+    return root;
+  }
   [[nodiscard]] std::optional<std::size_t> unary(int depth) {
     if (depth > max_parse_depth) { fail(ParseError::depth_limit); return std::nullopt; }
     if (direction_pair()) {
       fail(ParseError::io_direction_unsupported);
       return std::nullopt;
+    }
+    if(sequence_bang()){
+      pos_+=2;
+      if(!take(Kind::lparen)){fail(ParseError::syntax);return std::nullopt;}
+      return postfix(sequence_items(depth+1,true));
     }
     if(current().kind==Kind::name && text()=="Pair" && pos_+1<tokens_.size() && tokens_[pos_+1].kind==Kind::dot) return pair_projection(depth);
     if(current().kind==Kind::name && text()=="Entry" && pos_+1<tokens_.size() && tokens_[pos_+1].kind==Kind::dot) return entry_projection(depth);
@@ -1099,13 +1143,17 @@ class Parser {
           std::optional<std::size_t> target;
           if (mut || val) {
             if (bindings_.size() >= 32 || !name("int") ||
-                current().kind != Kind::name || !binding_name(text())) {
+                current().kind != Kind::name || text()=="set" || !binding_name(text())) {
               fail(ParseError::task_unsupported); return std::nullopt;
             }
             local = text();
             ++pos_;
-          } else if (current().kind == Kind::name && pos_+1 < tokens_.size() &&
-                     tokens_[pos_+1].kind == Kind::equals) {
+          } else if (name("set")) {
+            // Spec #307: only explicit rebind of a task-owned mutable local.
+            // Never search an enclosing task for a writable destination.
+            if(current().kind!=Kind::name){
+              fail(ParseError::task_unsupported);return std::nullopt;
+            }
             local = text();
             if (std::find(mutable_locals.begin(),mutable_locals.end(),local)==mutable_locals.end()) {
               fail(ParseError::task_unsupported); return std::nullopt;
@@ -1114,6 +1162,9 @@ class Parser {
               if (bindings_[i].first==local) { target=i; break; }
             if (!target) { fail(ParseError::task_unsupported); return std::nullopt; }
             ++pos_;
+          } else if(current().kind==Kind::name&&pos_+1<tokens_.size()&&
+                    tokens_[pos_+1].kind==Kind::equals){
+            fail(ParseError::task_unsupported);return std::nullopt;
           } else break;
           if (initializers.size()>=64) { fail(ParseError::task_unsupported); return std::nullopt; }
           if (!take(Kind::equals)) { fail(ParseError::syntax); return std::nullopt; }
@@ -1183,6 +1234,7 @@ class Parser {
       return append(Node{Op::neg, *rhs, 0, 0});
     }
     if (take(Kind::lparen)) {
+      if(take(Kind::gt))return postfix(sequence_items(depth+1,true));
       auto inside = expr(depth + 1);
       if (!inside) return std::nullopt;
       if (!take(Kind::rparen)) { fail(ParseError::syntax); return std::nullopt; }
@@ -1649,6 +1701,21 @@ class Parser {
   // Ordinary terminal conditional returns reuse the checked Boolean guard
   // grammar and lazy choose node; no integer truthiness or new mutable lane.
   std::optional<std::size_t> scalar_return_expression(){
+    // Bare sequences are admitted at explicit return boundaries only.
+    // Parenthesized seq(...) remains an ordinary call regardless of space.
+    if(current().kind==Kind::name&&text()=="seq"&&pos_+1<tokens_.size()){
+      const bool bang=sequence_bang();
+      const auto next=pos_+(bang?2u:1u);
+      if(next<tokens_.size()&&tokens_[next].kind!=Kind::lparen){
+        const auto k=tokens_[next].kind;
+        const bool bound=std::any_of(bindings_.begin(),bindings_.end(),
+            [](const auto& entry){return entry.first=="seq";});
+        if(bang||(!bound&&(k==Kind::integer||k==Kind::name||
+              k==Kind::plus||k==Kind::minus||k==Kind::tilde))){
+          pos_=next;return sequence_items(0,false);
+        }
+      }
+    }
     if(!strict_){
       unsigned nesting=0;bool conditional=false;
       for(auto i=pos_;i<tokens_.size();++i){

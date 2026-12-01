@@ -90,3 +90,7 @@ carrier execution additionally requires independent approved export policy.
 The cooperative scheduler adds same-carrier resumable host tasks and charges physical stack/heap bytes to the existing private process-wide ledger. See [scheduler contract](ACTOR_COOPERATIVE_SCHEDULER_V1.md). This does not establish compiled actor or tenant isolation.
 
 The new regression executes 100,000 full-heap reuse cycles, fragmented allocation, 1,024 simultaneous slot limits, generation fencing and complete heap zeroing.
+
+## Scoped aggregate reservations (host profile)
+
+The native stack domain and cooperative scheduler optionally take a caller-owned `ActorMemoryAggregateBudgetV1` that must outlive all users. Stack mapping bytes (rounded usable stack plus two guard pages) and heap payload bytes are reserved against the process ledger and the distinct scope ledger before allocation; passing the process ledger itself charges it only once. Scope admission failure refunds the process reservation. Parking, cancellation requests and unwind preserve charges until the domain has released its storage. This measures these mapped/payload resources, not mailbox, host metadata, allocator overhead or arbitrary native stack depth. It is not a compiled source-actor or cross-architecture guarantee.
