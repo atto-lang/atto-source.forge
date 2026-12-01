@@ -257,6 +257,8 @@ class Parser {
   std::string identifier() {
     if (token_.text.empty() || !letter(token_.text[0])) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
+    if (token_.text=="return?" || token_.text=="return?=")
+      fail("conditional return marker is statement-only");
     const std::string result(token_.text);
     next();
     return result;
