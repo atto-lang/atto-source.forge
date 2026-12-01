@@ -1,0 +1,29 @@
+name: Forge conditional return native guests
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'tests/conditional_return_native_guest.mjs'
+      - '.github/workflows/conditional-return-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind and build exact compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -S . -B build-return -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-return --target oresforge --parallel 2
+      - name: Execute native guests and rejected source controls
+        run: node tests/conditional_return_native_guest.mjs build-return/oresforge
