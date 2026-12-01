@@ -31,6 +31,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
     // No sum return or inferred facts about body/effects in this profile.
     for(const auto& f:m.functions) {
         if(!identifier(f.name) || f.returns_scalar_result || f.returns_scalar_option ||
+            std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
             !std::all_of(f.parameters.begin(),f.parameters.end(),identifier))
             throw std::runtime_error("unsupported declaration metadata");
     }
