@@ -11,7 +11,7 @@ on:
       - 'verification/native_timer_wheel_refinement_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
   push:
-    branches: ['test/native-timer-lifecycle-parity-20261130']
+    branches: ['integration/native-timer-fixed-storage-current-main-20261201']
 permissions:
   contents: read
 jobs:
@@ -25,12 +25,16 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - name: Verify and test timer components
         env:
           CONFIG: ${{ matrix.config }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
           git rev-parse HEAD 'HEAD^{tree}'
           test "$(git hash-object shared/oreslang/runtime/NativeTimerWheel.c)" = 63868d8dd42e2410a2b9eed73e9cad1ab5f77392
           test "$(git hash-object shared/oreslang/runtime/NativeTimerWheel.h)" = 150fd48fc92bec2af9a8dcb0bf5ff6e4f65ba035
