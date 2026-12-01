@@ -1,5 +1,7 @@
 #include "compiler/call_native.hpp"
 #include <filesystem>
+#include <array>
+#include <algorithm>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -41,7 +43,15 @@ int main(){
  LinkedObjectSession s([&](std::string_view part){++calls;if(fail)throw std::runtime_error("test assembler failure");return assemble(part);});
  const std::string f="fnc f(x:int):int{return x+39;}",g="fnc g():int{return f(1)+1;}",m="fnc main():int{return g()+1;}";
  auto a=s.build(f+g+m);require(a.compiled==4&&a.reused==0&&a.retained,"cold");guest(a,42);
- auto b=s.build(m+g+f);require(b.compiled==0&&b.reused==4&&b.objects==a.objects&&calls==4,"reorder");guest(b,42);
+ std::array<std::string,3> decls{f,g,m};
+ std::array<int,3> order{0,1,2};
+ std::size_t permutations=0;
+ do{
+   auto b=s.build(decls[static_cast<std::size_t>(order[0])]+decls[static_cast<std::size_t>(order[1])]+decls[static_cast<std::size_t>(order[2])]);
+   require(b.compiled==0&&b.reused==4&&b.objects==a.objects&&calls==4,"reorder");
+   guest(b,42);++permutations;
+ }while(std::next_permutation(order.begin(),order.end()));
+ require(permutations==6,"permutations");
  auto edit="fnc f(x:int):int{return x+40;}"+g+m;
  auto c=s.build(edit);require(c.compiled==1&&c.reused==3,"edit");guest(c,43);
  auto d=s.build("fnc unused(a:int):int{return a;}"+edit);require(d.compiled==1&&d.reused==4,"insert");guest(d,43);
@@ -58,6 +68,32 @@ int main(){
  auto swapped=s.build("fnc f(b:int,a:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}");
  require(swapped.compiled==2&&swapped.reused==1,"named binding");guest(swapped,42);
  auto overflow=s.build("fnc f(a:int):int{return a+1;} fnc main():int{return f(9223372036854775807);}");guest(overflow,0,65537);
+ auto stack=s.build("fnc f(a:int,b:int,c:int,d:int,e:int,h:int,i:int,j:int):int{return a+b+c+d+e+h+i+j;} fnc main():int{return f(1,2,3,4,5,6,7,14);}");
+ guest(stack,42);
+ auto unused=s.build("fnc f(a:int,b:int,c:int,d:int,e:int,h:int,i:int,j:int):int{return a+b+c+d+e+h+i+j;} fnc main():int{return f(1,2,3,4,5,6,7,14);} fnc spare(x:int):int{return x;}");
+ require(unused.compiled==1&&unused.reused==3,"stack insertion");guest(unused,42);
+ // Current-main typed Boolean formal admission must survive partitioning.
+ const std::string typed="fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(true);}";
+ auto typed_first=s.build(typed);guest(typed_first,42);
+ auto typed_edit=s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(false);}");
+ require(typed_edit.compiled==1&&typed_edit.reused==2,"typed Boolean caller edit");guest(typed_edit,43);
+ const auto typed_before=calls;
+ bool invalid_bool=false;
+ try{(void)s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(1);}");}
+ catch(const std::runtime_error&){invalid_bool=true;}
+ require(invalid_bool&&calls==typed_before,"invalid typed argument assembled");
+ auto typed_warm=s.build("fnc choose(b:bool):int{return b ? 42 : 43;} fnc main():int{return choose(false);}");
+ require(typed_warm.compiled==0&&typed_warm.reused==3&&typed_warm.objects==typed_edit.objects,"typed rollback");guest(typed_warm,43);
+ std::cout<<"FORGE_LINKED_TYPED_BOOL|guest=42/43|edit=1/2|invalid=preassembly|rollback=pass\n";
+ LinkedObjectSession* self=nullptr;bool attempted=false;
+ LinkedObjectSession nested([&](std::string_view part){
+   if(!attempted){attempted=true;try{(void)self->build(f+g+m);throw std::logic_error("accepted reentry");}
+   catch(const std::runtime_error& err){require(std::string_view(err.what()).find("reentrant")!=std::string_view::npos,"wrong reentry error");}}
+   return assemble(part);
+ });self=&nested;
+ auto n=nested.build(f+g+m);require(attempted&&n.compiled==4,"reentry control");guest(n,42);
+ require(nested.build(f+g+m).reused==4,"reentry recovery");
+ std::cout<<"FORGE_LINKED_HARDEN|permutations=6|stack_args=8|reentry=rejected\n";
  // Checked generation commits only after the complete real guest links/runs.
  auto stable=s.build_checked(f+g+m,[&](const ObjectGeneration& candidate){guest(candidate,42);});
  require(stable.retained,"checked stable retention");
@@ -97,5 +133,31 @@ int main(){
  require(recovered.compiled==0&&recovered.reused==4&&recovered.objects==baseline.objects,"partial assembly rollback");
  guest(recovered,42);
  std::cout<<"FORGE_CHECKED_LINK|real_link_failure_rollback=pass|partial_assembly_rollback=pass|reentry_denied=pass|guest=42/43\n";
+ // Synthetic bounded assembler tests retention policy, not native code.
+ bool large=false;std::size_t fake_calls=0;
+ LinkedObjectSession bounded([&](std::string_view){
+   ++fake_calls;return std::vector<std::uint8_t>(large?1024u*1024u:1u,42);
+ });
+ auto small=bounded.build(f+g+m);
+ require(small.retained&&small.compiled==4,"small cache baseline");
+ std::string big_source="fnc main():int{return 42;}";
+ for(int i=0;i<9;++i)big_source+=" fnc extra"+std::to_string(i)+"():int{return "+std::to_string(i)+";}";
+ large=true;bool validator_called=false,denied=false;
+ try {
+   (void)bounded.build_checked(big_source,[&](const ObjectGeneration& candidate){
+     require(!candidate.retained&&candidate.compiled==11,"over-budget candidate");
+     validator_called=true;throw std::runtime_error("reject oversized generation");
+   },true);
+ }catch(const std::runtime_error&){denied=true;}
+ require(validator_called&&denied,"oversized rejection");
+ large=false;auto still=bounded.build(f+g+m);
+ require(still.reused==4&&still.objects==small.objects,"rejected oversized generation evicted prior");
+ large=true;auto accepted=bounded.build_checked(big_source,[&](const ObjectGeneration& candidate){
+   require(!candidate.retained&&candidate.objects.size()==11,"complete over-budget candidate");
+ },true);
+ require(!accepted.retained,"oversized accepted retention");
+ large=false;auto again=bounded.build(f+g+m);
+ require(again.compiled==4&&again.reused==0,"successful non-retained generation must evict");
+ std::cout<<"FORGE_CHECKED_BUDGET|reject_preserves=pass|accept_evicts=pass\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }

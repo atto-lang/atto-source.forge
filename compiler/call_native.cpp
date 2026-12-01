@@ -993,7 +993,10 @@ struct Native {
     const auto& name=program.functions.at(index).name;
     constexpr char hex[]="0123456789abcdef";
     std::string result="atto_forge_decl_";
-    for(unsigned char b:name){result+=hex[b>>4];result+=hex[b&15];}
+    for(char raw:name){
+      const auto b=static_cast<unsigned char>(raw);
+      result+=hex[b>>4];result+=hex[b&15];
+    }
     return result;
   }
   std::ostringstream out;
@@ -1517,17 +1520,7 @@ std::string emit_asm(const Module& m,Arch arch) {
 // Separate assembly generated only at compiler-owned function boundaries.
 // Local branch/return labels restart per object; cross-function names are
 // exact byte encodings, never numeric declaration slots or textual rewrites.
-ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
-  return build_impl(source,cold,{});
-}
-ObjectGeneration LinkedObjectSession::build_checked(std::string_view source,const Validator& validate,bool cold) {
-  if(!validate)throw std::invalid_argument("generation validator required");
-  return build_impl(source,cold,validate);
-}
-ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool cold,const Validator& validate) {
-  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
-  struct Guard {bool& active; ~Guard(){active=false;}} guard{building_};
-  building_=true;
+std::vector<std::string> plan_linked_partitions(std::string_view source) {
   if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
   // Namespace metadata is not retained by this parser: reject it rather
   // than advertise package-qualified identity. All scalar bodies checked.
@@ -1544,9 +1537,24 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
     parts.push_back(n.out.str());
   }
   Native entry{m,true};entry.emit_entry();entry.emit_tail();parts.push_back(entry.out.str());
+  return parts;
+}
+ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  return build_impl(source,cold,{});
+}
+ObjectGeneration LinkedObjectSession::build_checked(std::string_view source,const Validator& validate,bool cold) {
+  if(!validate)throw std::invalid_argument("generation validator required");
+  return build_impl(source,cold,validate);
+}
+ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool cold,const Validator& validate) {
+  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
+  building_=true;
+  struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
   std::size_t total=0;
+  bool retain=true;
   for(const auto& part:parts){
     auto hit=prior_.find(part);
     std::vector<std::uint8_t> bytes;
@@ -1554,15 +1562,14 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
     else{bytes=assemble_(part);++result.compiled;}
     if(bytes.empty()||bytes.size()>1024u*1024u)throw std::runtime_error("E_FORGE_OBJECT: object budget");
     total+=part.size()+bytes.size();
-    next.emplace(part,bytes);
+    if(total>8u*1024u*1024u){retain=false;next.clear();}
+    if(retain)next.emplace(part,bytes);
     result.objects.push_back(std::move(bytes));
   }
-  result.retained=total<=8u*1024u*1024u;
-  // In checked mode, validation (including linking) must finish before any
-  // publication, even if this candidate exceeds the retention budget.
+  result.retained=retain;
+  // Validate before publication or eviction, including over-budget candidates.
+  // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
-  // No persistent or untrusted object loader. Ordinary build remains an
-  // object-only API; checked build adds a trusted host validation gate.
   if(result.retained)prior_=std::move(next);else prior_.clear();
   return result;
 }
