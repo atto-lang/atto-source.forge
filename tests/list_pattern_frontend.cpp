@@ -66,14 +66,23 @@ int main() {
        p::Error::binding);
   fail(substitute(std::string(base),"..., is int as val a","..., ..., is int as val a"),
        p::Error::source);
-  fail(substitute(std::string(base),"is int as val b, is int as val c",
-       "is int as val b, ..., is int as val c"),p::Error::unsupported);
+  const auto interior=p::compile(substitute(std::string(base),"is int as val b, is int as val c",
+       "is int as val b, ..., is int as val c"));
+  assert(interior.ok());
+  assert(interior.source.find("std::array<std::array<bool,6>,7> dp{}")!=std::string::npos);
+  assert(interior.source.find("positions[")!=std::string::npos);
   fail(substitute(std::string(base),"List.of(10, 20, 30, 40, 50)",
        "List.of(10, 20,)"),p::Error::source);
   fail(substitute(std::string(base),"..., is int as val a",
        "pattern.of<int>(\"...\"), is int as val a"),p::Error::unsupported);
   fail(substitute(std::string(base),"..., is int as val a",
-       "...(3 of int), is int as val a"),p::Error::unsupported);
+       "...(3 of bool), is int as val a"),p::Error::unsupported);
+  assert(p::compile(substitute(std::string(base),"...",
+       "...(2 of int)")).ok());
+  fail(substitute(std::string(base),"...","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(std::string(base),"...","...(17 of int)"),p::Error::budget);
+  fail(substitute(std::string(base),"...","...(0 of bool)"),p::Error::unsupported);
+  fail(substitute(std::string(base),"...","...(-1 of int)"),p::Error::source);
   fail(substitute(std::string(base),"is int as val b","is bool as val b"),
        p::Error::unsupported);
   fail(substitute(std::string(base),"val items: List<int>","let items: List<int>"),
