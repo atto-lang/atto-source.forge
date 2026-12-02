@@ -4,6 +4,9 @@ on:
     paths:
       - 'compiler/call_native.*'
       - 'compiler/*stack_envelope.hpp'
+      - 'compiler/native_stack_budget.hpp'
+      - 'tests/native_stack_budget_model.cpp'
+      - 'verification/formal/native-stack-budget-v1.smt2'
       - 'tests/native_stack_envelope_*.cpp'
       - 'verification/formal/native-stack-envelope-v1.smt2'
       - 'CMakeLists.txt'
@@ -45,6 +48,15 @@ jobs:
             "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -Icompiler tests/native_stack_envelope_model.cpp -o "$RUNNER_TEMP/envelope"
             "$RUNNER_TEMP/envelope"
           done
+      - name: Execute exact stack budget arithmetic oracle
+        run: |
+          set -euo pipefail
+          test "$(git hash-object compiler/native_stack_budget.hpp)" = 0b4af85238a5e9e0e14581a788dc223c0f0e2d90
+          test "$(git hash-object tests/native_stack_budget_model.cpp)" = d2e289b2fbb6d47dcf21e36edb4565c1d6c7db52
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -Icompiler tests/native_stack_budget_model.cpp -o "$RUNNER_TEMP/budget"
+            "$RUNNER_TEMP/budget"
+          done
       - name: Exercise verified production compiler IR
         run: |
           set -euo pipefail
@@ -60,6 +72,11 @@ jobs:
           actual="$(timeout 60 z3 -smt2 verification/formal/native-stack-envelope-v1.smt2)"
           test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat sat sat'
           echo 'FRAME_ENVELOPE_FORMAL_PASS unsat=4 sat=2'
+          test "$(git hash-object verification/formal/native-stack-budget-v1.smt2)" = 1773a4293fd553a1cb49d6c990c2c2999b795ad3
+          actual="$(timeout 60 z3 -smt2 verification/formal/native-stack-budget-v1.smt2)"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat sat sat'
+          echo 'FRAME_BUDGET_FORMAL_PASS unsat=3 sat=2'
+
       - name: Verify unchanged checkout
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}

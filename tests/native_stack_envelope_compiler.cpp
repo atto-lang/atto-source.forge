@@ -9,6 +9,16 @@ int main() {
     const auto leaf = parse("fnc main():int{return 42;}");
     require(native_stack_envelope(leaf) == 128);
     require(interpret(leaf,{}) == 42);
+    const auto fit = require_native_stack_budget(leaf, 256, 128);
+    require(fit.status == stack_budget::Status::fits && fit.envelope_bytes == 128 &&
+            fit.remaining_bytes == 128);
+    unsigned budget_denials=0;
+    for (const auto budget : {127u,255u}) {
+        try { (void)require_native_stack_budget(leaf,budget,128); }
+        catch (const std::runtime_error&) { ++budget_denials; }
+    }
+    require(budget_denials == 2);
+
     const auto pair = parse("fnc f():int{return 42;} fnc main():int{return f();}");
     require(native_stack_envelope(pair) == 224);
     require(interpret(pair,{}) == 42);
