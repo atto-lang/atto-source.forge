@@ -73,7 +73,13 @@ int main() {
   fail(substitute(std::string(base),"..., is int as val a",
        "pattern.of<int>(\"...\"), is int as val a"),p::Error::unsupported);
   fail(substitute(std::string(base),"..., is int as val a",
-       "...(3 of int), is int as val a"),p::Error::unsupported);
+       "...(3 of bool), is int as val a"),p::Error::unsupported);
+  assert(p::compile(substitute(std::string(base),"...",
+       "...(2 of int)")).ok());
+  fail(substitute(std::string(base),"...","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(std::string(base),"...","...(17 of int)"),p::Error::budget);
+  fail(substitute(std::string(base),"...","...(0 of bool)"),p::Error::unsupported);
+  fail(substitute(std::string(base),"...","...(-1 of int)"),p::Error::source);
   fail(substitute(std::string(base),"is int as val b","is bool as val b"),
        p::Error::unsupported);
   fail(substitute(std::string(base),"val items: List<int>","let items: List<int>"),
