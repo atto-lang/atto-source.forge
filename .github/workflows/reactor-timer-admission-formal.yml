@@ -1,9 +1,11 @@
-name: Reactor timer admission formal model (host only)
+name: Reactor timer fixed-capacity and ticket identity proofs (abstract)
 on:
   pull_request:
     paths:
-      - 'verification/formal/reactor-timer-admission-v1.smt2'
+      - 'verification/formal/reactor-timer-admission-fixed-capacity-v1.smt2'
+      - 'verification/formal/reactor-timer-ticket-identity-v1.smt2'
       - 'runtime/SharedReactorPool.hpp'
+      - 'shared/oreslang/runtime/NativeTimerWheelImpl.inc'
       - '.github/workflows/reactor-timer-admission-formal.yml'
   push:
     branches: ['test/reactor-timer-admission-formal-20261202']
@@ -19,7 +21,7 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      - name: Verify exact input and replay the abstract model
+      - name: Replay exact abstract models
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -27,16 +29,21 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object runtime/SharedReactorPool.hpp)" = 4aa9120272ba421ac65f56e7aa4b5075af3f8883
-          proof=verification/formal/reactor-timer-admission-v1.smt2
-          test "$(git hash-object "$proof")" = f3df80aa9178d8aae928eb3387617ff9d170d99d
+          test "$(git hash-object --no-filters runtime/SharedReactorPool.hpp)" = 4aa9120272ba421ac65f56e7aa4b5075af3f8883
+          test "$(git hash-object --no-filters shared/oreslang/runtime/NativeTimerWheelImpl.inc)" = 96bc0f92de2a48b51caa40d3e360517d16a1486c
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends z3
           z3 --version
-          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
-          timeout 60s z3 -smt2 "$proof" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
-          test ! -s "$RUNNER_TEMP/errors"
-          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
-          cat "$RUNNER_TEMP/actual"
-          echo 'REACTOR_TIMER_ADMISSION_MODEL_PASS unsat=5 sat=3 scope=one-identity-abstract'
+          replay() {
+            local model="$1" hash="$2"; shift 2
+            test "$(git hash-object --no-filters "$model")" = "$hash"
+            printf '%s\n' "$@" > "$RUNNER_TEMP/expected"
+            timeout 60s z3 -smt2 "$model" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+            test ! -s "$RUNNER_TEMP/errors"
+            diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+            cat "$RUNNER_TEMP/actual"
+          }
+          replay verification/formal/reactor-timer-admission-fixed-capacity-v1.smt2 f3df80aa9178d8aae928eb3387617ff9d170d99d unsat unsat unsat unsat unsat sat sat sat
+          replay verification/formal/reactor-timer-ticket-identity-v1.smt2 d8353070c65b565df7ecd732422891f9a0d7b93e unsat unsat unsat unsat unsat unsat sat sat sat
+          echo 'REACTOR_TIMER_MODELS_PASS abstract_only=1 unsat=11 sat=6'
           test -z "$(git status --porcelain)"
