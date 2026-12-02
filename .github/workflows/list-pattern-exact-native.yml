@@ -47,5 +47,7 @@ jobs:
           grep -F 'FORGE_COUNTED_PATTERN_GUEST_PASS 11 production True' pattern-executed.log
           grep -F 'FORGE_INTERIOR_DP_GUEST_PASS 124 production False' pattern-executed.log
           grep -F 'FORGE_INTERIOR_DP_GUEST_PASS 124 production True' pattern-executed.log
-          grep -F 'PATTERN_CLI_ADMISSION_PASS negatives=16 strict_isolation=1' pattern-executed.log
+          grep -F 'FORGE_FIXED_INT_TUPLE_GUEST_PASS 9 production False' pattern-executed.log
+          grep -F 'FORGE_FIXED_INT_TUPLE_GUEST_PASS 9 production True' pattern-executed.log
+          grep -F 'PATTERN_CLI_ADMISSION_PASS negatives=21 strict_isolation=1' pattern-executed.log
           echo 'FORGE_NATIVE_LIST_PATTERN=PASS scope=RESTRICTED_EXPLICIT_PROFILE'
