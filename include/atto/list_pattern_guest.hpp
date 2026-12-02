@@ -15,7 +15,7 @@
 #include <vector>
 
 namespace atto::forge::list_guest {
-enum class Error { none, source, unsupported, binding, budget, range, reserved };
+enum class Error { none, source, unsupported, binding, budget, range, reserved, type };
 [[nodiscard]] constexpr std::string_view error_name(Error value) noexcept {
   switch (value) {
     case Error::none: return "NONE";
@@ -25,6 +25,7 @@ enum class Error { none, source, unsupported, binding, budget, range, reserved }
     case Error::budget: return "E_PATTERN_BUDGET";
     case Error::range: return "E_INTEGER_RANGE";
     case Error::reserved: return "E_RESERVED";
+    case Error::type: return "E_TYPE";
   }
   return "E_PATTERN_UNKNOWN";
 }
@@ -94,11 +95,18 @@ struct Lexed {
   return out;
 }
 enum class AtomKind { any, literal, capture, rest };
-struct Atom { AtomKind kind = AtomKind::any; std::int64_t value=0; std::string name; };
+struct Atom {
+  AtomKind kind=AtomKind::any;
+  std::int64_t value=0;
+  std::string name;
+  // Absent only for a wildcard or the homogeneous legacy List profile.
+  std::optional<bool> boolean_type;
+};
 struct Term { std::optional<std::size_t> capture; std::int64_t value=0; };
 struct Guard { std::size_t capture=0; std::string comparison; std::int64_t value=0; };
 struct Program {
   std::vector<std::int64_t> list;
+  std::vector<bool> tuple_types;
   std::vector<Atom> fixed;
   std::vector<Atom> sequence;
   bool leading=false, trailing=false, interior=false, tuple=false;
@@ -265,6 +273,17 @@ class Parser {
     }
     ++at_; return n;
   }
+  [[nodiscard]] std::optional<bool> scalar_type() {
+    if (eat("int")) return false;
+    if (out_.program.tuple && eat("bool")) return true;
+    fail(Error::unsupported); return std::nullopt;
+  }
+  [[nodiscard]] std::optional<std::int64_t> scalar_value(bool& boolean) {
+    boolean=false;
+    if (out_.program.tuple && eat("true")) { boolean=true; return 1; }
+    if (out_.program.tuple && eat("false")) { boolean=true; return 0; }
+    return number();
+  }
   [[nodiscard]] bool parse_pattern() {
     if (!need(out_.program.tuple ? "Tuple" : "List") ||
         !need(".") || !need("of") || !need("(")) return false;
@@ -291,15 +310,29 @@ class Parser {
             ++at_;
             if (!need("of")) return false;
             Atom repeated;
-            if (eat("int") || eat("_")) {
+            if (eat("_")) {
               repeated.kind=AtomKind::any;
+            } else if (peek()=="int" || (out_.program.tuple && peek()=="bool")) {
+              const auto ty=scalar_type();
+              if (!ty) return false;
+              if (out_.program.tuple) repeated.boolean_type=*ty;
             } else if (eat("is")) {
-              if (!need("int")) return false;
+              const auto ty=scalar_type();
+              if (!ty) return false;
+              if (out_.program.tuple) repeated.boolean_type=*ty;
+            } else if (out_.program.tuple && (peek()=="true" || peek()=="false")) {
+              bool boolean=false;
+              const auto value=scalar_value(boolean);
+              if (!value || !boolean) return false;
+              repeated.kind=AtomKind::literal;
+              repeated.boolean_type=true;
+              repeated.value=*value;
             } else if (peek()=="-" ||
                        (!peek().empty() && peek().front()>='0' && peek().front()<='9')) {
               const auto value=number();
               if (!value) return false;
               repeated.kind=AtomKind::literal; repeated.value=*value;
+              if (out_.program.tuple) repeated.boolean_type=false;
             } else { fail(Error::unsupported); return false; }
             // Validate even zero-width repeats; no named/repeated binding,
             // nested pattern or unbounded rest is admitted in this profile.
@@ -321,7 +354,9 @@ class Parser {
       } else if (eat("_")) {
         atom.kind=AtomKind::any;
       } else if (eat("is")) {
-        if (!need("int")) return false;
+        const auto ty=scalar_type();
+        if (!ty) return false;
+        if (out_.program.tuple) atom.boolean_type=*ty;
         if (eat("as")) {
           if (!need("val")) return false;
           const auto n=ident();
@@ -329,11 +364,18 @@ class Parser {
           atom.kind=AtomKind::capture;
           atom.name=*n;
         }
+      } else if (out_.program.tuple && (peek()=="true" || peek()=="false")) {
+        bool boolean=false;
+        const auto value=scalar_value(boolean);
+        if (!value || !boolean) return false;
+        atom.kind=AtomKind::literal; atom.boolean_type=true;
+        atom.value=*value;
       } else if (peek()=="-" ||
                  (!peek().empty() && peek().front()>='0' && peek().front()<='9')) {
         const auto value=number();
         if (!value) return false;
         atom.kind=AtomKind::literal; atom.value=*value;
+        if (out_.program.tuple) atom.boolean_type=false;
       } else {
         // A template call, callback or foreign value is unsupported
         // syntax here, NOT a malformed signed integer literal.
@@ -395,6 +437,9 @@ class Parser {
           (name[0]>='A' && name[0]<='Z') || name[0]=='_')) {
         term.capture=captured(name);
         if (!term.capture) { fail(Error::binding); return false; }
+        if (out_.program.fixed[*term.capture].boolean_type.value_or(false)) {
+          fail(Error::type); return false;
+        }
         ++at_;
       } else {
         const auto value=number();
@@ -422,7 +467,9 @@ class Parser {
       if (!eat(">")) {
         do {
           if (++arity>max_fixed) { fail(Error::budget); return out_; }
-          if (!need("int")) return out_;
+          const auto ty=scalar_type();
+          if (!ty) return out_;
+          out_.program.tuple_types.push_back(*ty);
           if (eat(">")) break;
           if (!need(",")) return out_;
         } while (true);
@@ -439,8 +486,13 @@ class Parser {
       if (out_.program.list.size()>=max_values) {
         fail(Error::budget); return out_;
       }
-      const auto item=number();
+      bool boolean=false;
+      const auto item=scalar_value(boolean);
       if (!item) return out_;
+      if (out_.program.tuple && out_.program.list.size()<arity &&
+          boolean!=out_.program.tuple_types[out_.program.list.size()]) {
+        fail(Error::type); return out_;
+      }
       out_.program.list.push_back(*item);
       if (peek()==")") break;
       if (!need(",")) return out_;
@@ -467,8 +519,13 @@ class Parser {
       if (op!=">" && op!=">=" && op!="<" && op!="<=" &&
           op!="eq" && op!="neq") { fail(Error::unsupported); return out_; }
       ++at_;
-      const auto value=number();
+      bool boolean=false;
+      const auto value=scalar_value(boolean);
       if (!value) return out_;
+      const bool expected=out_.program.fixed[*index].boolean_type.value_or(false);
+      if (boolean!=expected || (expected && op!="eq" && op!="neq")) {
+        fail(Error::type); return out_;
+      }
       out_.program.guard=Guard{*index,op=="eq"?"==":op=="neq"?"!=":std::string(op),*value};
     }
     if (!need("->") || !parse_arm_result() || !need(",") ||
@@ -573,11 +630,61 @@ inline void emit_interior(std::string& out,const Program& p) {
   // Guard failure falls directly into the ordinary fallback, not a retry.
 }
 
+// Typed local-only tuple lowering: no type erasure or runtime coercion.
+// The scalar annotation determines native local types; names are generated
+// exclusively from compiler-owned indices, never user identifiers.
+inline void emit_tuple(std::string& out,const Program& p) {
+  const auto local=[](std::size_t i){return "item"+std::to_string(i);};
+  const auto literal=[](bool boolean,std::int64_t value){
+    return boolean ? std::string(value?"true":"false") : int_text(value);
+  };
+  for (std::size_t i=0;i<p.list.size();++i) {
+    const bool boolean=p.tuple_types[i];
+    out+="  const "+std::string(boolean?"bool":"atto::forge::i64")+" "+
+        local(i)+"="+literal(boolean,p.list[i])+";\n  (void)"+local(i)+";\n";
+  }
+  bool compatible=p.fixed.size()==p.list.size();
+  if (compatible) {
+    for (std::size_t i=0;i<p.fixed.size();++i)
+      if (p.fixed[i].boolean_type && *p.fixed[i].boolean_type!=p.tuple_types[i]) {
+        compatible=false; break;
+      }
+  }
+  if (!compatible) return;
+  out+="  if(true";
+  for (std::size_t i=0;i<p.fixed.size();++i)
+    if (p.fixed[i].kind==AtomKind::literal)
+      out+=" && "+local(i)+"=="+literal(p.tuple_types[i],p.fixed[i].value);
+  out+=") {\n";
+  if (p.guard)
+    out+="    if("+local(p.guard->capture)+p.guard->comparison+
+      literal(p.tuple_types[p.guard->capture],p.guard->value)+") {\n";
+  const auto operand=[&](const Term& t) {
+    return t.capture ? local(*t.capture) : int_text(t.value);
+  };
+  out+="    auto total=atto::forge::i64{"+operand(p.result[0])+"};\n";
+  for (std::size_t i=1;i<p.result.size();++i) {
+    const auto temp="sum"+std::to_string(i);
+    out+="    auto "+temp+"=atto::forge::checked_add(total,"+operand(p.result[i])+");\n"
+         "    if(!"+temp+"){std::fputs(\"E_OVERFLOW\\n\",stderr);return 70;}\n"
+         "    total=*"+temp+";\n";
+  }
+  out+="    std::printf(\"%lld\\n\",static_cast<long long>(total));\n    return 0;\n";
+  if (p.guard) out+="    }\n";
+  out+="  }\n";
+}
+
 [[nodiscard]] inline std::string emit(const Program& p) {
   std::string out="#include <atto/checked_i64.hpp>\n"
       "#include <array>\n#include <cstdint>\n#include <cstdio>\n"
       "#include <optional>\n#include <cstddef>\n#include <limits>\n"
       "int main() {\n";
+  if (p.tuple) {
+    emit_tuple(out,p);
+    out+="  std::printf(\"%lld\\n\",static_cast<long long>("+int_text(p.fallback)+"));\n"
+         "  return 0;\n}\n";
+    return out;
+  }
   out+="  const std::array<atto::forge::i64,"+std::to_string(p.list.size())+"> values{";
   for (std::size_t i=0;i<p.list.size();++i) {
     if (i) out+=",";
