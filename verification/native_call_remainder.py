@@ -26,9 +26,15 @@ with tempfile.TemporaryDirectory() as tmp:
     for a in points:
         for b in points:
             value = 0 if b == 0 else (abs(a) % abs(b)) * (-1 if a < 0 else 1)
-            cases.append((f"Integer.rem(x, y)", a, b, f"{value} 0 {65538 if b == 0 else 0}\n"))
+            cases.append(("Integer.rem(x, y)", a, b, f"{value} 0 {65538 if b == 0 else 0}\n"))
+            mod = 0 if b == 0 else a % abs(b)
+            cases.append(("Integer.mod(x, y)", a, b, f"{mod} 0 {65538 if b == 0 else 0}\n"))
     cases += [("Integer.rem(x + 1, y)", (1 << 63)-1, 0, "0 0 65537\n"),
-              ("Integer.rem(x, y) + 1", (1 << 63)-1, 0, "0 0 65538\n")]
+              ("Integer.rem(x, y) + 1", (1 << 63)-1, 0, "0 0 65538\n"),
+              ("Integer.mod(x + 1, y)", (1 << 63)-1, 0, "0 0 65537\n"),
+              ("Integer.mod(x, y) + 1", (1 << 63)-1, 0, "0 0 65538\n"),
+              ("Integer.rem(Integer.mod(x, y), y)", -7, 3, "2 0 0\n"),
+              ("(Integer.mod(x, y) eq 2) ? 17 : 2", -7, 3, "17 0 0\n")]
     for expr, a, b, want in cases:
         source.write_text(f"fnc checked(int x, int y): int {{ return {expr}; }}\npub fnc main(): int {{ return checked({a}, {b}); }}\n")
         cmd = [compiler, "emit-call-asm", "x86_64", str(source)]
@@ -43,7 +49,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "fnc main():int{return Integer.rem(true,1);}",
         "fnc main():int{return Integer.rem(1);}",
         "fnc main():int{return Integer.rem(1,2,3);}",
-        "fnc main():int{return Integer.mod(1,2);}",
+        "fnc main():int{return Integer.mod(true,1);}",
+        "fnc main():int{return Integer.mod(1);}",
+        "fnc main():int{return Integer.mod(1,2,3);}",
+        "fnc main(int Integer):int{return Integer.mod(1,2);}",
+        "fnc main():int{return Integer.mod(1,2);} fnc Integer():int{return 1;}",
         "fnc main():int{return Unknown.rem(1,2);}",
         "fnc main():int{return 7%3;}",
         "fnc main(int Integer):int{return Integer.rem(1,2);}",
@@ -62,6 +72,9 @@ with tempfile.TemporaryDirectory() as tmp:
         ("const Integer = Integer.rem(9, 4); return Integer;", "1 0 0\n"),
         ("const x = -9223372036854775808; return Integer.rem(x, -1);", "0 0 0\n"),
         ("const x = Integer.rem(1, 0); return 42;", "0 0 65538\n"),
+        ("const x = Integer.mod(-1, -9223372036854775808); return x;", "9223372036854775807 0 0\n"),
+        ("const x = Integer.mod(1, 0); return 42;", "0 0 65538\n"),
+        ("if true then return 42; fi const x = Integer.mod(1, 0); return x;", "42 0 0\n"),
         ("if true then return 42; fi const x = Integer.rem(1, 0); return x;", "42 0 0\n"),
         ("const x = 9223372036854775807 + 1; return Integer.rem(x, 0);", "0 0 65537\n"),
     ]
@@ -78,6 +91,8 @@ with tempfile.TemporaryDirectory() as tmp:
     shadowed = [
         "const Integer = 7; return Integer.rem(1, 2);",
         "val int Integer = 7; return Integer.rem(1, 2);",
+        "const Integer = 7; return Integer.mod(1, 2);",
+        "val int Integer = 7; return Integer.mod(1, 2);",
     ]
     for body in shadowed:
         source.write_text("pub fnc main(): int { " + body + " }\n")
