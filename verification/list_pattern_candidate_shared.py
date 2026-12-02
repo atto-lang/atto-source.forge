@@ -2,6 +2,7 @@
 """Execute shared Rust source fixtures through the isolated Forge candidate."""
 import argparse
 import hashlib
+import itertools
 import json
 from pathlib import Path
 import subprocess
@@ -91,6 +92,51 @@ with tempfile.TemporaryDirectory(prefix="forge-pattern-parity-") as d:
         if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
             raise RuntimeError(("counted guest mismatch",i,result))
     print("FORGE_COUNTED_PATTERN_GUEST_PASS",len(repeats),"production",a.production_cli)
+    # Independent ordered recursion, not the emitted suffix recurrence.
+    def witness(pattern,values,i=0,j=0,capture=None):
+        if i==len(pattern):
+            return (capture,) if j==len(values) else None
+        atom=pattern[i]
+        if atom=="...":
+            for k in range(j,len(values)+1):
+                match=witness(pattern,values,i+1,k,capture)
+                if match is not None: return match
+            return None
+        if j==len(values): return None
+        if atom=="capture": return witness(pattern,values,i+1,j+1,values[j])
+        return witness(pattern,values,i+1,j+1,capture) if values[j]==atom else None
+    patterns=[("...",0,"...","capture","..."),("capture","...",0,"..."),("...",0,"...","capture")]
+    matrix=[(list(values),pattern) for n in range(4)
+            for values in itertools.product((-1,0,1),repeat=n) for pattern in patterns]
+    matrix.extend([([0,-1,0,1],patterns[0]),([0,1]+[0]*30,patterns[0]),
+                   ([1]*32,patterns[1]),([0]*31+[1],patterns[2])])
+    for i,(values,pattern) in enumerate(matrix):
+        selected=witness(pattern,values)
+        expected=selected[0] if selected is not None and selected[0]>0 else 999
+        pat=", ".join("is int as val selected" if x=="capture" else str(x) for x in pattern)
+        src=tmp/("interior-"+str(i)+".atto");cpp=src.with_suffix(".cpp");exe=src.with_suffix(".exe")
+        src.write_text("pub fnc main(): int { val items: List<int> = List.of("+
+            ", ".join(map(str,values))+"); return match<int> items over on List.of("+
+            pat+") when selected > 0 -> selected, on _ -> 999 end; }")
+        if a.production_cli:
+            checked=run([driver,"--check","--list-pattern-v1",str(src)])
+            if (checked.returncode,checked.stdout,checked.stderr)!=(0,b"",b""):
+                raise RuntimeError(("interior check",i,checked))
+            emitted=run([driver,"--list-pattern-v1",str(src),"-o",str(cpp)])
+            if (emitted.returncode,emitted.stdout,emitted.stderr)!=(0,b"",b"") or not cpp.is_file():
+                raise RuntimeError(("interior emit",i,emitted))
+        else:
+            emitted=run([driver,str(src)])
+            if emitted.returncode or emitted.stderr: raise RuntimeError(("interior isolated emit",i,emitted))
+            cpp.write_bytes(emitted.stdout)
+        if b"dp{}" not in cpp.read_bytes(): raise RuntimeError(("missing guest DP",i))
+        built=run([a.cxx,"-std=c++20","-Wall","-Wextra","-Werror","-pedantic",
+                   "-I"+str(root/"include"),str(cpp),"-o",str(exe)])
+        if built.returncode: raise RuntimeError(("interior native build",i,built))
+        result=run([str(exe)])
+        if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
+            raise RuntimeError(("interior witness/guard",i,expected,result))
+    print("FORGE_INTERIOR_DP_GUEST_PASS",len(matrix),"production",a.production_cli)
     if a.production_cli:
         base=(root/"fixtures/list-pattern-guest/list-pattern-rest-60.atto").read_text()
         cases=[
@@ -102,7 +148,7 @@ with tempfile.TemporaryDirectory(prefix="forge-pattern-parity-") as d:
             ("reserved",base.replace("as val a","as val unsafe"),"E_RESERVED"),
             ("reserved-set",base.replace("as val a","as val set"),"E_RESERVED"),
             ("capture-escape",base.replace("on _ -> 0","on _ -> a"),"E_PATTERN_BINDING"),
-            ("interior-rest",base.replace("as val b, is int","as val b, ..., is int"),"E_UNSUPPORTED"),
+            ("adjacent-interior-rest",base.replace("as val b, is int","as val b, ..., ..., is int"),"E_PATTERN_SOURCE"),
             ("repeat-zero-type",base.replace("...", "...(0 of bool)",1),"E_UNSUPPORTED"),
             ("repeat-zero-capture",base.replace("...", "...(0 of int as val x)",1),"E_PATTERN_BINDING"),
             ("repeat-budget",base.replace("...", "...(17 of int)",1),"E_PATTERN_BUDGET"),
