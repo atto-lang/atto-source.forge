@@ -49,6 +49,38 @@ try {
     assert.ifError(r.error);assert.equal(r.signal,null);assert.notEqual(r.status,0,name);
     assert.equal(r.stdout,'',name);assert.ok(r.stderr.trim()); negatives++;
   }
-  assert.equal(positives,40);assert.equal(negatives,17);
+  // Runtime bool, full selector budget and fault-before-fallback.
+  const extended = [];
+  for (const mark of ['^?', 'return?']) {
+    extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+' probe(x); return false; } pub fnc main(): int { if chosen(42) then return 42; fi return 1; }',42,0]);
+    extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+' probe(x); return true; } pub fnc main(): int { if chosen(0) then return 42; fi return 1; }',42,0]);
+    extended.push(['pub fnc main(): int { '+mark+' 1 / 0; return 42; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+' 0; return 1 / 0; }',0,65538]);
+  }
+  for (const mark of ['^?=', 'return?=']) {
+    extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+'false probe(x); return true; } pub fnc main(): int { if chosen(0) then return 1; fi return 42; }',42,0]);
+    extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+'[false,true] probe(x); return true; } pub fnc main(): int { if chosen(0) then return 1; fi return 42; }',42,0]);
+    extended.push(['fnc identity(int x): int { return x; } pub fnc main(): int { '+mark+'['+Array.from({length:64},(_,i)=>i).join(',')+'] identity(63); return 1; }',63,0]);
+    extended.push(['pub fnc main(): int { '+mark+'0 1 / 0; return 42; }',0,65538]);
+    for (const invalid of [Array.from({length:65},(_,i)=>i).join(','), Array.from({length:64},(_,i)=>i===63?0:i).join(',')]) {
+      writeFileSync(join(dir,'guest.atto'),'pub fnc main(): int { '+mark+'['+invalid+'] 63; return 42; }');
+      const rejected=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
+      assert.ifError(rejected.error);assert.equal(rejected.signal,null);assert.notEqual(rejected.status,0);assert.equal(rejected.stdout,'');assert.ok(rejected.stderr.trim()); negatives++;
+    }
+  }
+  for(const [source,expected,effect] of extended) {
+    writeFileSync(join(dir,'guest.atto'),source);
+    const asm=run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]);
+    assert.ok(asm.trim());
+    writeFileSync(join(dir,'guest.s'),asm);
+    writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.effect!='+effect+'ULL || o.tag || ('+effect+'==0 && o.value!='+expected+'LL);}\n');
+    run('cc',['-c','guest.s','-o','guest.o']);
+    assert.equal(run('nm',['-u','guest.o']).trim(),'');
+    for(const opt of ['-O0','-O2']){
+      run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+      run(join(dir,'guest'),[]); positives++;
+    }
+  }
+  assert.equal(positives,72);assert.equal(negatives,21);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
