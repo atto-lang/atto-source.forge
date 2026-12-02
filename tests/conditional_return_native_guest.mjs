@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {mkdtempSync,writeFileSync,rmSync,readFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -98,5 +99,40 @@ try {
     }
   }
   assert.equal(positives,100);assert.equal(negatives,27);
+  const raw=readFileSync(new URL('./fixtures/conditional-return-boundaries-v1.json',import.meta.url));
+  const blob=createHash('sha1').update(Buffer.from('blob '+raw.length+'\0','ascii')).update(raw).digest('hex');
+  assert.equal(blob,'9ddd5f69103409c0155b7fdaf0276c7c3eda0b08');
+  const corpus=JSON.parse(raw.toString('utf8'));
+  assert.equal(corpus.schemaVersion,1);
+  assert.equal(corpus.feature,'conditional-return-v1-boundaries');
+  assert.equal(corpus.cases.length,20);
+  assert.equal(new Set(corpus.cases.map(x=>x.id)).size,20);
+  let canonicalPositive=0,canonicalNegative=0,canonicalLinked=0;
+  for(const item of corpus.cases){
+    writeFileSync(join(dir,'guest.atto'),item.source);
+    const emitted=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
+    assert.ifError(emitted.error);assert.equal(emitted.signal,null,item.id);
+    if(item.expect==='reject'){
+      assert.notEqual(emitted.status,0,item.id);
+      assert.equal(emitted.stdout,'',item.id);
+      assert.ok(emitted.stderr.trim(),item.id);
+      canonicalNegative++;continue;
+    }
+    assert.equal(item.expect,'accept');assert.equal(emitted.status,0,item.id+': '+emitted.stderr);
+    assert.ok(emitted.stdout.trim(),item.id);assert.equal(emitted.stderr,'',item.id);
+    assert.ok(Number.isSafeInteger(item.expectedReturn));
+    assert.equal(run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]),emitted.stdout,item.id+' deterministic');
+    writeFileSync(join(dir,'guest.s'),emitted.stdout);
+    writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.value!='+item.expectedReturn+'LL || o.tag || o.effect;}\n');
+    run('cc',['-c','guest.s','-o','guest.o']);
+    assert.equal(run('nm',['-u','guest.o']).trim(),'');
+    for(const opt of ['-O0','-O2']){
+      run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+      assert.equal(run(join(dir,'guest'),[]),'',item.id);canonicalLinked++;
+    }
+    canonicalPositive++;
+  }
+  assert.equal(canonicalPositive,10);assert.equal(canonicalNegative,10);assert.equal(canonicalLinked,20);
+  console.log('FORGE_CONDITIONAL_CANONICAL_PASS accepted=10 rejected=10 linked=20 blob='+blob);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
