@@ -32,7 +32,7 @@ struct Token { std::string_view text; std::size_t offset=0; };
 // Predicate types are statically derived from verified opcode identity.
 // Scalar payloads, typed variants, and ordinary effects remain distinct.
 bool boolean_kind(Kind k) {
-  return k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
+  return k==Kind::BoolConditionalReturn || k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
          k==Kind::Less || k==Kind::LessEqual || k==Kind::Greater ||
          k==Kind::GreaterEqual || k==Kind::Equal || k==Kind::NotEqual;
 }
@@ -172,6 +172,12 @@ class Parser {
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
       const auto word=text_.substr(begin,at_-begin);
+      if(word=="return" && at_<text_.size() && text_[at_]=='?') {
+        ++at_;
+        if(at_<text_.size() && text_[at_]=='=') ++at_;
+        token_={text_.substr(begin,at_-begin),begin};
+        return;
+      }
       if (execution_domain_word(word))
         throw std::runtime_error("execution region requires verified CPU/GPU Task lowering; unsupported execution domain: typed effect graph required; no implicit CPU fallback at byte "+std::to_string(begin));
       if (word=="with" && source_syntax::with_update_brace_follows(text_,at_))
@@ -213,9 +219,12 @@ class Parser {
       ++at_;
     } else if (c=='-' && at_<text_.size() && text_[at_]=='>') {
       ++at_;
+    } else if (c=='^' && at_<text_.size() && text_[at_]=='?') {
+      ++at_;
+      if(at_<text_.size() && text_[at_]=='=') ++at_;
     } else if (c=='^' && at_<text_.size() && text_[at_]=='^') {
       ++at_;
-    } else if (std::string_view("()+-*/{};:,<>=^?&!").find(c)==std::string_view::npos) {
+    } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos) {
       at_=begin;
       fail("invalid character");
     }
@@ -248,6 +257,8 @@ class Parser {
   std::string identifier() {
     if (token_.text.empty() || !letter(token_.text[0])) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
+    if (token_.text=="return?" || token_.text=="return?=")
+      fail("conditional return marker is statement-only");
     const std::string result(token_.text);
     next();
     return result;
@@ -470,16 +481,94 @@ class Parser {
     int expression;
     int yes=-1, no=-1, after=-1;
     bool returning=false, falls=false;
+    bool conditional_return=false;
+    std::vector<std::pair<bool,std::int64_t>> selectors{};
   };
   bool flow_boundary() const {
     return token_.text.empty() || token_.text=="}" || token_.text=="fi" ||
            token_.text=="else" || token_.text=="end";
   }
+  // Closed literal profile: no operand duplication, no implicit truthiness
+  // outside these four statement markers, and no new guest storage.
+  std::pair<bool,std::int64_t> conditional_literal() {
+    if(take("true")) return {true,1};
+    if(take("false")) return {true,0};
+    const bool negative=take("-");
+    const auto bytes=token_.text;
+    if(bytes.empty() || !digit(bytes.front()))
+      fail("conditional return closed scalar literal required");
+    if(negative && bytes=="9223372036854775808") {
+      next(); return {false,std::numeric_limits<std::int64_t>::min()};
+    }
+    std::int64_t value=0;
+    const auto parsed=std::from_chars(bytes.data(),bytes.data()+bytes.size(),value);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=bytes.data()+bytes.size())
+      fail("conditional return invalid signed i64 literal");
+    next();
+    return {false,negative?-value:value};
+  }
+  bool conditional_marker() const {
+    return token_.text=="^?" || token_.text=="return?" ||
+           token_.text=="^?=" || token_.text=="return?=";
+  }
   int parse_flow(std::vector<Flow>& flows,std::size_t d) {
     depth(d);
     Flow flow{-1};
     const bool prefixed=take("do");
-    if(prefixed || token_.text=="if") {
+    if(!prefixed && conditional_marker()) {
+      const bool explicit_selector=token_.text.back()=='=';
+      next();
+      std::vector<std::pair<bool,std::int64_t>> selectors;
+      if(explicit_selector) {
+        const bool list=take("[");
+        do {
+          auto selector=conditional_literal();
+          if(selectors.size()>=64) fail("conditional return selector limit");
+          if(!selectors.empty() && selectors.front().first!=selector.first)
+            fail("conditional return mixed selector types require union lowering");
+          if(std::find(selectors.begin(),selectors.end(),selector)!=selectors.end())
+            fail("duplicate conditional return selector");
+          selectors.push_back(selector);
+        } while(list && take(","));
+        if(list) expect("]");
+      }
+      if(!explicit_selector && (token_.text=="Some" || token_.text=="None"))
+        flow.expression=option_return(d+1);
+      else if(!explicit_selector && (token_.text=="Ok" || token_.text=="trap" || token_.text=="trap!"))
+        flow.expression=trapped_return(d+1);
+      else {
+        flow.expression=expr(d+1);
+        // Known typed call identity is authoritative; don't guess a tag
+        // from the scalar payload or admit forward-reference type erasure.
+        auto& operand=current_->nodes.at(static_cast<std::size_t>(flow.expression));
+        if(operand.kind==Kind::Call) {
+          const auto target=names_.find(operand.name);
+          if(target!=names_.end()) {
+            const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+            if(callee.returns_scalar_option) operand.kind=Kind::OptionCall;
+            else if(callee.returns_scalar_result) operand.kind=Kind::ResultCall;
+          }
+        }
+      }
+      expect(";");
+      const auto operand_kind=current_->nodes.at(static_cast<std::size_t>(flow.expression)).kind;
+      const bool tagged=operand_kind==Kind::Some || operand_kind==Kind::None ||
+          operand_kind==Kind::OptionCall || operand_kind==Kind::OptionIf ||
+          operand_kind==Kind::Ok || operand_kind==Kind::Trap || operand_kind==Kind::ResultCall;
+      if(tagged && (explicit_selector || current_->returns_bool))
+        fail("tagged conditional return requires implicit approval and int payload result");
+      if(is_boolean(flow.expression)!=current_->returns_bool)
+        fail("conditional return operand type does not match callable return type");
+      if(explicit_selector && selectors.front().first!=current_->returns_bool)
+        fail("conditional return selector type mismatch");
+      flow.conditional_return=true;
+      flow.selectors=std::move(selectors);
+      flow.falls=true;
+      if(!flow_boundary()) {
+        flow.after=parse_flow(flows,d+1);
+        flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+      }
+    } else if(prefixed || token_.text=="if") {
       expect("if");
       flow.expression=logical_or(d+1);
       require_boolean(flow.expression);
@@ -561,6 +650,26 @@ class Parser {
     const int expression=clone_flow_expr(source,flow.expression,mapped,0);
     if(flow.returning) return expression;
     if(flow.after>=0) continuation.push_back(flow.after);
+    if(flow.conditional_return) {
+      const int fallback=lower_flow(flows,source,-1,continuation,d+1);
+      const auto kind=current_->nodes.at(static_cast<std::size_t>(expression)).kind;
+      const bool option=kind==Kind::Some || kind==Kind::None ||
+                        kind==Kind::OptionCall || kind==Kind::OptionIf;
+      const bool result=kind==Kind::Ok || kind==Kind::Trap || kind==Kind::ResultCall;
+      if(option || result) {
+        if(!flow.selectors.empty() || current_->returns_bool)
+          fail("invalid tagged conditional return lowering");
+        // Existing verified match evaluates the tagged subject once and
+        // only reads the payload on its dominated success branch.
+        const int payload=add(option?Kind::OptionPayload:Kind::ResultPayload,expression);
+        return add(option?Kind::OptionMatch:Kind::ResultMatch,0,{}, {expression,payload,fallback});
+      }
+      std::vector<int> children{expression,fallback};
+      for(const auto& selector:flow.selectors)
+        children.push_back(add(selector.first?Kind::Boolean:Kind::Constant,selector.second));
+      return add(current_->returns_bool?Kind::BoolConditionalReturn:Kind::ConditionalReturn,
+                 0,{},std::move(children));
+    }
     const int yes=lower_flow(flows,source,flow.yes,continuation,d+1);
     const int no=lower_flow(flows,source,flow.no,continuation,d+1);
     return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {expression,yes,no});
@@ -766,6 +875,17 @@ class Parser {
       const std::string name=identifier();
       const auto binding=std::find_if(payload_bindings_.rbegin(),payload_bindings_.rend(),
           [&](const auto& entry){return entry.first==name;});
+      if (take(".")) {
+        if(name!="Integer")fail("unsupported qualified callable");
+        if(binding!=payload_bindings_.rend() || (local_source_>=0 && name==local_name_) ||
+           std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+          fail("Integer remainder intrinsic is shadowed");
+        expect("rem"); expect("(");
+        const int lhs=expr(d+1); expect(",");
+        const int rhs=expr(d+1); expect(")");
+        require_integer(lhs); require_integer(rhs);
+        return add(Kind::Remainder,0,{}, {lhs,rhs});
+      }
       if (!take("(")) {
         if(binding!=payload_bindings_.rend()) {
           const auto kind=current_->nodes.at(static_cast<std::size_t>(binding->second)).kind;
@@ -856,6 +976,12 @@ std::int64_t checked(Kind k,std::int64_t a,std::int64_t b) {
       if(a==std::numeric_limits<std::int64_t>::min() && b==-1)
         throw ArithmeticFailure(ArithmeticStatus::Overflow,"i64 division overflow");
       return a/b;
+    case Kind::Remainder:
+      if(b==0) throw ArithmeticFailure(ArithmeticStatus::DivisionByZero,"i64 remainder by zero");
+      // C++ signed % and x86 idiv are undefined/faulting for MIN/-1.
+      // Every dividend has zero remainder for divisor -1.
+      if(b==-1) return 0;
+      return a%b;
     case Kind::Less: return a<b;
     case Kind::LessEqual: return a<=b;
     case Kind::Greater: return a>b;
@@ -961,6 +1087,13 @@ struct Evaluator {
       return visit(fn,n.children[1],args,depth,local);
     }
     if(n.kind==Kind::Parameter||n.kind==Kind::BoolParameter)return args[static_cast<std::size_t>(n.value)];
+    if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+      const auto operand=visit(fn,n.children[0],args,depth,local);
+      bool approved=n.children.size()==2 && operand!=0;
+      for(std::size_t i=2;i<n.children.size();++i)
+        approved=approved||operand==fn.nodes.at(static_cast<std::size_t>(n.children[i])).value;
+      return approved?operand:visit(fn,n.children[1],args,depth,local);
+    }
     if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return visit(fn,n.children[pred ? 1u:2u],args,depth,local);
@@ -1072,6 +1205,19 @@ struct Native {
          <<" .Lores_logical_end_"<<tag<<"\n";
       emit_node(fn,n.children[1]);
       out<<".Lores_logical_end_"<<tag<<":\n";
+    } else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+      const auto tag=label++;
+      emit_node(fn,n.children[0]);
+      if(n.children.size()==2) {
+        out<<"  testq %rax, %rax\n  jne .Lores_cond_return_"<<tag<<"\n";
+      } else {
+        for(std::size_t i=2;i<n.children.size();++i) {
+          const auto selector=fn.nodes.at(static_cast<std::size_t>(n.children[i])).value;
+          out<<"  movabsq $"<<selector<<", %r10\n  cmpq %r10, %rax\n  je .Lores_cond_return_"<<tag<<"\n";
+        }
+      }
+      emit_node(fn,n.children[1]);
+      out<<".Lores_cond_return_"<<tag<<":\n";
     } else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf) {
       const auto tag=label++;
       emit_node(fn,n.children[0]);
@@ -1100,6 +1246,18 @@ struct Native {
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
         out<<"  testq %rdx, %rdx\n  jne "<<variant_target<<"\n";
+    } else if(n.kind==Kind::Remainder) {
+      emit_node(fn,n.children[0]);
+      emit_node(fn,n.children[1]);
+      const auto tag=label++;
+      out<<"  movq "<<value_slot(n.children[1])<<", %r11\n"
+         <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::DivisionByZero)<<", %r9d\n"
+         <<"  testq %r11, %r11\n  je "<<effect_target<<"\n"
+         <<"  cmpq $-1, %r11\n  jne .Lores_rem_safe_"<<tag<<"\n"
+         <<"  xorl %eax, %eax\n  jmp .Lores_rem_done_"<<tag<<"\n"
+         <<".Lores_rem_safe_"<<tag<<":\n  movq "<<value_slot(n.children[0])<<", %rax\n"
+         <<"  cqto\n  idivq %r11\n  movq %rdx, %rax\n"
+         <<".Lores_rem_done_"<<tag<<":\n";
     } else if(n.kind==Kind::Div) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -1287,9 +1445,9 @@ void verify(const Module& m) {
         case Kind::Constant: case Kind::Parameter: case Kind::BoolParameter: case Kind::Add:
         case Kind::Sub: case Kind::Mul: case Kind::Less: case Kind::LessEqual:
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
-        case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::Call:
+        case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -1305,6 +1463,11 @@ void verify(const Module& m) {
       if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
+      else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+        if(n.children.size()<2||n.children.size()>66||n.value!=0)
+          throw std::runtime_error("invalid conditional return shape");
+        size=n.children.size();
+      }
       else if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall)size=n.children.size();
       if(n.children.size()!=size)throw std::runtime_error("callable operand arity mismatch");
       if(n.kind==Kind::Boolean && n.value!=0 && n.value!=1)
@@ -1312,6 +1475,24 @@ void verify(const Module& m) {
       const auto child_bool=[&](std::size_t pos) {
         return boolean_kind(fn.nodes.at(static_cast<std::size_t>(n.children.at(pos))).kind);
       };
+      if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+        const bool expected=n.kind==Kind::BoolConditionalReturn;
+        if(expected!=fn.returns_bool||fn.returns_scalar_option||fn.returns_scalar_result)
+          throw std::runtime_error("conditional return callable type mismatch");
+        for(std::size_t j=0;j<2;++j) {
+          const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[j])).kind;
+          if(child_bool(j)!=expected||option_kind(k)||result_kind(k)||k==Kind::BindResult)
+            throw std::runtime_error("conditional return operand/fallback type mismatch");
+        }
+        std::vector<std::int64_t> seen;
+        for(std::size_t j=2;j<n.children.size();++j) {
+          const auto& selector=fn.nodes.at(static_cast<std::size_t>(n.children[j]));
+          if(selector.kind!=(expected?Kind::Boolean:Kind::Constant)||
+             std::find(seen.begin(),seen.end(),selector.value)!=seen.end())
+            throw std::runtime_error("invalid conditional return selector");
+          seen.push_back(selector.value);
+        }
+      }
       if(n.kind==Kind::Some||n.kind==Kind::Ok) {
         const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
         if(boolean_kind(k)||option_kind(k)||k==Kind::Trap||k==Kind::ResultCall||
@@ -1372,6 +1553,19 @@ void verify(const Module& m) {
           throw std::runtime_error("Boolean Xor intrinsic is shadowed by a source declaration");
       } else if(n.kind==Kind::Equal||n.kind==Kind::NotEqual) {
         if(child_bool(0)!=child_bool(1)) throw std::runtime_error("comparison operand type mismatch");
+      } else if(n.kind==Kind::Remainder) {
+        if(n.value!=0 || child_bool(0)||child_bool(1) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind==Kind::BindResult ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind==Kind::BindResult)
+          throw std::runtime_error("Integer.rem requires two int operands");
+        if(std::any_of(m.functions.begin(),m.functions.end(),
+                       [](const Function& f){return f.name=="Integer";}) ||
+           std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
+          throw std::runtime_error("Integer remainder intrinsic is shadowed");
       } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
