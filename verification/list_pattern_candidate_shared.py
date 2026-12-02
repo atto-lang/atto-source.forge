@@ -171,6 +171,43 @@ with tempfile.TemporaryDirectory(prefix="forge-pattern-parity-") as d:
         if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
             raise RuntimeError(("tuple mismatch",i,expected,result))
     print("FORGE_FIXED_INT_TUPLE_GUEST_PASS",len(tuples),"production",a.production_cli)
+    typed=[
+        ("int,bool","42,true","is int as val x, is bool as val flag","flag eq true","x",42),
+        ("int,bool","42,false","is int as val x, is bool as val flag","flag eq true","x",9),
+        ("bool,int","true,42","true, is int as val x","","x",42),
+        ("bool,int","false,42","true, is int as val x","","x",9),
+        ("bool,int","true,42","1, is int as val x","","x",9),
+        ("int,int","1,42","true, is int as val x","","x",9),
+        ("bool,int","true,42","is int, is int as val x","","x",9),
+        ("bool,bool,int","true,false,42","...(2 of bool), is int as val x","","x",42),
+        ("bool,int","true,42","...(2 of int)","","42",9),
+        ("bool,int","false,42","...(0 of bool), false, is int as val x","","x",42),
+        ("bool,int","false,42","is bool as val flag, is int as val x","flag neq true","x",42),
+    ]
+    for i,(ty,values,pat,guard,expr,expected) in enumerate(typed):
+        src=tmp/("typed-tuple-"+str(i)+".atto");cpp=src.with_suffix(".cpp");exe=src.with_suffix(".exe")
+        src.write_text("pub fnc main(): int { val items: Tuple<"+ty+"> = ("+values+
+            "); return match<int> items over on Tuple.of("+pat+") "+
+            ("when "+guard+" " if guard else "")+"-> "+expr+", on _ -> 9 end; }")
+        if a.production_cli:
+            checked=run([driver,"--check","--list-pattern-v1",str(src)])
+            if (checked.returncode,checked.stdout,checked.stderr)!=(0,b"",b""):
+                raise RuntimeError(("typed tuple check",i,checked))
+            emitted=run([driver,"--list-pattern-v1",str(src),"-o",str(cpp)])
+            if (emitted.returncode,emitted.stdout,emitted.stderr)!=(0,b"",b"") or not cpp.is_file():
+                raise RuntimeError(("typed tuple emit",i,emitted))
+        else:
+            emitted=run([driver,str(src)])
+            if emitted.returncode or emitted.stderr: raise RuntimeError(("typed tuple isolated emit",i,emitted))
+            cpp.write_bytes(emitted.stdout)
+        if b"std::array<" in cpp.read_bytes(): raise RuntimeError(("tuple collection storage",i))
+        built=run([a.cxx,"-std=c++20","-Wall","-Wextra","-Werror","-pedantic",
+                   "-I"+str(root/"include"),str(cpp),"-o",str(exe)])
+        if built.returncode: raise RuntimeError(("typed tuple native build",i,built))
+        result=run([str(exe)])
+        if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
+            raise RuntimeError(("typed tuple mismatch",i,expected,result))
+    print("FORGE_TYPED_SCALAR_TUPLE_GUEST_PASS",len(typed),"production",a.production_cli)
     if a.production_cli:
         base=(root/"fixtures/list-pattern-guest/list-pattern-rest-60.atto").read_text()
         tuple_base="pub fnc main(): int { val items: Tuple<int,int> = (7,7); return match<int> items over on Tuple.of(...(2 of 7)) -> 42, on _ -> 9 end; }"
@@ -179,7 +216,12 @@ with tempfile.TemporaryDirectory(prefix="forge-pattern-parity-") as d:
             ("tuple-arity",tuple_base.replace("(7,7)","(7)"),"E_PATTERN_SOURCE"),
             ("tuple-singleton-comma",tuple_base.replace("Tuple<int,int>","Tuple<int>").replace("(7,7)","(7)"),"E_PATTERN_SOURCE"),
             ("tuple-repeat-capture",tuple_base.replace("...(2 of 7)","...(0 of int as val x)"),"E_PATTERN_BINDING"),
-            ("tuple-nonint",tuple_base.replace("Tuple<int,int>","Tuple<int,bool>"),"E_UNSUPPORTED"),
+            ("tuple-nonscalar",tuple_base.replace("Tuple<int,int>","Tuple<int,string>"),"E_UNSUPPORTED"),
+            ("tuple-declared-type",tuple_base.replace("Tuple<int,int>","Tuple<int,bool>"),"E_TYPE"),
+            ("tuple-guard-type","pub fnc main(): int { val items: Tuple<bool> = (true,); return match<int> items over on Tuple.of(is bool as val flag) when flag eq 1 -> 42, on _ -> 9 end; }","E_TYPE"),
+            ("tuple-guard-order","pub fnc main(): int { val items: Tuple<bool> = (true,); return match<int> items over on Tuple.of(is bool as val flag) when flag > true -> 42, on _ -> 9 end; }","E_TYPE"),
+            ("tuple-bool-result","pub fnc main(): int { val items: Tuple<bool> = (true,); return match<int> items over on Tuple.of(is bool as val flag) -> flag, on _ -> 9 end; }","E_TYPE"),
+            ("tuple-duplicate-cross-type","pub fnc main(): int { val items: Tuple<int,bool> = (42,true); return match<int> items over on Tuple.of(is int as val x, is bool as val x) -> 42, on _ -> 9 end; }","E_PATTERN_BINDING"),
             ("duplicate",base.replace("as val b","as val a"),"E_PATTERN_BINDING"),
             ("unbound",base.replace("a + b + c","a + missing + c"),"E_PATTERN_BINDING"),
             ("wrong-type",base.replace("is int as val b","is bool as val b"),"E_UNSUPPORTED"),
