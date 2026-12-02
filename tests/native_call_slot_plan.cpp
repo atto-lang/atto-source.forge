@@ -1,4 +1,5 @@
 #include "compiler/call_native.hpp"
+#include "immutable_local_model.hpp"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -78,5 +79,36 @@ int main() {
         read->value=binding->children[0];
     },"invalid immutable int local source");
     std::cout<<"FORGE_IMMUTABLE_LOCAL_IR_PASS mutations=4 boundaries=12\n";
+
+    immutable_local_model::run([](const std::vector<immutable_local_model::Vertex>& tree,
+                                  int read,int ref) {
+        Module candidate{};
+        candidate.entry=0;
+        candidate.functions.emplace_back();
+        auto& fn=candidate.functions.back();
+        fn.name="main";
+        for(std::size_t i=0;i<tree.size();++i) {
+            const auto& v=tree[i];
+            Node node{};
+            if(v.left<0) {
+                const bool selected=static_cast<int>(i)==read;
+                node.kind=selected?Kind::IntLocal:Kind::Constant;
+                node.value=selected?ref:1;
+            } else {
+                node.kind=v.bind?Kind::BindInt:Kind::Add;
+                node.children={v.left,v.right};
+            }
+            fn.nodes.push_back(std::move(node));
+        }
+        fn.result=static_cast<int>(fn.nodes.size())-1;
+        try { verify(candidate); }
+        catch(const std::runtime_error& error) {
+            const std::string_view reason(error.what());
+            require(reason=="invalid immutable int local source" ||
+                    reason=="immutable int local outside binding continuation",reason);
+            return false;
+        }
+        return true;
+    });
 
 }
