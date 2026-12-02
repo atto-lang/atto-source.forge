@@ -117,6 +117,29 @@ int main() {
       "when a > 0 -> a + b, on _ -> 0 end; }";
   assert(p::compile(guard).ok());
 
+  const std::string tuple=
+      "pub fnc main(): int { val items: Tuple<int,int> = (7,7); "
+      "return match<int> items over on Tuple.of(...(2 of 7)) -> 42, on _ -> 9 end; }";
+  assert(p::compile(tuple).ok());
+  fail(substitute(tuple,"...(2 of 7)","..."),p::Error::source);
+  fail(substitute(tuple,"(7,7)","(7)"),p::Error::source);
+  fail(substitute(tuple,"...(2 of 7)","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(tuple,"Tuple<int,int>","Tuple<int,string>"),p::Error::unsupported);
+  fail(substitute(tuple,"Tuple<int,int>","Tuple<int,bool>"),p::Error::type);
+  const std::string typed=
+      "pub fnc main(): int { val items: Tuple<int,bool> = (42,true); "
+      "return match<int> items over on Tuple.of(is int as val x, is bool as val flag) "
+      "when flag eq true -> x, on _ -> 9 end; }";
+  const auto typed_guest=p::compile(typed);
+  assert(typed_guest.ok());
+  assert(typed_guest.source.find("const bool item1=true;")!=std::string::npos);
+  assert(typed_guest.source.find("std::array<")==std::string::npos);
+  fail(substitute(typed,"flag eq true","flag > true"),p::Error::type);
+  fail(substitute(typed,"flag eq true","flag eq 1"),p::Error::type);
+  fail(substitute(typed,"-> x,","-> flag,"),p::Error::type);
+  fail(substitute(typed,"is bool as val flag","is bool as val x"),p::Error::binding);
+  assert(!p::is_candidate("pub fnc main(): int { val a: Tuple<int,int> = (1,2); return 42; }"));
+
   // Bounded denial: no user string or bytecode is ever embedded in generated C++.
   fail(std::string(base)+std::string(17*1024,'x'),p::Error::budget);
 }

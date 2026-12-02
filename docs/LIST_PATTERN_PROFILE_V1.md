@@ -23,3 +23,11 @@ Bounded `...(N of int)`, `...(N of is int)`, `...(N of _)`, integer literal segm
 ## Interior-rest candidate
 
 Multiple separated rests use guest-native fixed-size suffix-feasibility arrays (at most 19 by 33 Boolean cells) and at most 16 fixed-position slots. Reconstruction chooses the earliest feasible split at each rest; a failed guard cannot retry. Checked arithmetic, exact source admission and explicit CLI routing remain unchanged. The native harness tests 124 input/pattern combinations per isolated or production lane against independent ordered recursion; execution evidence is pending.
+
+## Fixed-width integer Tuple candidate
+
+The same explicit opt-in profile recognizes an immutable local `Tuple<int,...>` literal with `on Tuple.of(...)` matching. The declared arity must equal the literal arity, and singleton literals require a comma. The pattern uses exact width, immutable captures and counted groups but never unbounded rests. This is an internal bounded scalar representation, not a general Tuple ABI; default CLI routing, heterogeneous/nested tuple support and ordinary construction are unchanged. Nine Rust #976 parity cases and five CLI denial cases are planned for native execution.
+
+## Heterogeneous scalar tuple candidate
+
+The opt-in exact-width tuple profile also supports `int` and `bool` slots, typed captures and strict literal/type patterns. Declared slot types determine generated native scalar local types; no collection array is emitted for tuple matching. Boolean guards require same-type equality/inequality; integer result arms cannot consume Boolean captures. Eleven guest cases match the Rust #995 candidate corpus. No general heterogeneous ABI or allocation guarantee is asserted. Native qualification pending.
