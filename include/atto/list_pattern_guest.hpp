@@ -101,7 +101,7 @@ struct Program {
   std::vector<std::int64_t> list;
   std::vector<Atom> fixed;
   std::vector<Atom> sequence;
-  bool leading=false, trailing=false, interior=false;
+  bool leading=false, trailing=false, interior=false, tuple=false;
   std::vector<Term> result;
   std::optional<Guard> guard;
   std::int64_t fallback=0;
@@ -266,7 +266,8 @@ class Parser {
     ++at_; return n;
   }
   [[nodiscard]] bool parse_pattern() {
-    if (!need("List") || !need(".") || !need("of") || !need("(")) return false;
+    if (!need(out_.program.tuple ? "Tuple" : "List") ||
+        !need(".") || !need("of") || !need("(")) return false;
     std::vector<Atom> sequence;
     std::size_t source_items=0;
     while (peek()!=")") {
@@ -350,6 +351,11 @@ class Parser {
         fail(Error::source); return false;
       }
     }
+    if (out_.program.tuple) {
+      for (const auto& atom:sequence) {
+        if (atom.kind==AtomKind::rest) { fail(Error::source); return false; }
+      }
+    }
     out_.program.leading=!sequence.empty() && sequence.front().kind==AtomKind::rest;
     out_.program.trailing=sequence.size()>1 && sequence.back().kind==AtomKind::rest;
     for (std::size_t i=0;i<sequence.size();++i) {
@@ -408,10 +414,27 @@ class Parser {
         !need(")") || !need(":") || !need("int") || !need("{") ||
         !need("val")) return out_;
     const auto variable=ident();
-    if (!variable || !need(":") || !need("List") || !need("<") ||
-        !need("int") || !need(">") || !need("=") ||
-        !need("List") || !need(".") || !need("of") || !need("("))
+    if (!variable || !need(":")) return out_;
+    std::size_t arity=0;
+    if (eat("Tuple")) {
+      out_.program.tuple=true;
+      if (!need("<")) return out_;
+      if (!eat(">")) {
+        do {
+          if (++arity>max_fixed) { fail(Error::budget); return out_; }
+          if (!need("int")) return out_;
+          if (eat(">")) break;
+          if (!need(",")) return out_;
+        } while (true);
+      }
+    } else if (!need("List") || !need("<") || !need("int") || !need(">")) {
       return out_;
+    }
+    if (!need("=")) return out_;
+    if (!out_.program.tuple && (!need("List") || !need(".") || !need("of")))
+      return out_;
+    if (!need("(")) return out_;
+    bool comma=false;
     while (peek()!=")") {
       if (out_.program.list.size()>=max_values) {
         fail(Error::budget); return out_;
@@ -421,7 +444,15 @@ class Parser {
       out_.program.list.push_back(*item);
       if (peek()==")") break;
       if (!need(",")) return out_;
-      if (peek()==")") { fail(Error::source); return out_; }
+      comma=true;
+      if (peek()==")") {
+        if (out_.program.tuple) break;
+        fail(Error::source); return out_;
+      }
+    }
+    if (out_.program.tuple &&
+        (out_.program.list.size()!=arity || (arity==1 && !comma))) {
+      fail(Error::source); return out_;
     }
     if (!need(")") || !need(";") || !need("return") ||
         !need("match") || !need("<") || !need("int") ||
@@ -464,13 +495,17 @@ struct Compiled {
   // not switch compiler profiles merely because a comment says "List<int>".
   const auto tokens=lex(source);
   const auto& ts=tokens.tokens;
+  bool tuple_type=false,tuple_arm=false;
   for (std::size_t i=0;i+3<ts.size();++i) {
+    if (ts[i].text=="Tuple" && ts[i+1].text=="<") tuple_type=true;
+    if (ts[i].text=="on" && ts[i+1].text=="Tuple" &&
+        ts[i+2].text=="." && ts[i+3].text=="of") tuple_arm=true;
     if (ts[i].text=="List" && ts[i+1].text=="<" &&
         ts[i+2].text=="int" && ts[i+3].text==">") return true;
     if (ts[i].text=="List" && ts[i+1].text=="." &&
         ts[i+2].text=="of" && ts[i+3].text=="(") return true;
   }
-  return false;
+  return tuple_type && tuple_arm;
 }
 [[nodiscard]] inline std::string int_text(std::int64_t value) {
   return value==std::numeric_limits<std::int64_t>::min() ?
@@ -611,7 +646,9 @@ inline void emit_interior(std::string& out,const Program& p) {
   if (source.size()>max_source) {
     const auto prefix=source.substr(0,max_source);
     result.candidate=prefix.find("List<int>")!=std::string_view::npos ||
-                     prefix.find("List.of(")!=std::string_view::npos;
+                     prefix.find("List.of(")!=std::string_view::npos ||
+                     (prefix.find("Tuple<")!=std::string_view::npos &&
+                      prefix.find("Tuple.of(")!=std::string_view::npos);
     if (result.candidate) {
       result.error=Error::budget;
       result.offset=max_source;
