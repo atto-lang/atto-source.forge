@@ -66,8 +66,11 @@ int main() {
        p::Error::binding);
   fail(substitute(std::string(base),"..., is int as val a","..., ..., is int as val a"),
        p::Error::source);
-  fail(substitute(std::string(base),"is int as val b, is int as val c",
-       "is int as val b, ..., is int as val c"),p::Error::unsupported);
+  const auto interior=p::compile(substitute(std::string(base),"is int as val b, is int as val c",
+       "is int as val b, ..., is int as val c"));
+  assert(interior.ok());
+  assert(interior.source.find("std::array<std::array<bool,6>,7> dp{}")!=std::string::npos);
+  assert(interior.source.find("positions[")!=std::string::npos);
   fail(substitute(std::string(base),"List.of(10, 20, 30, 40, 50)",
        "List.of(10, 20,)"),p::Error::source);
   fail(substitute(std::string(base),"..., is int as val a",
