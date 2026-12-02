@@ -68,6 +68,22 @@ try {
       assert.ifError(rejected.error);assert.equal(rejected.signal,null);assert.notEqual(rejected.status,0);assert.equal(rejected.stdout,'');assert.ok(rejected.stderr.trim()); negatives++;
     }
   }
+  for(const mark of ['^?','return?']){
+    extended.push(['pub fnc main(): int { '+mark+' Some(0); return 42; }',0,0]);
+    extended.push(['pub fnc main(): int { '+mark+' None; '+mark+' Some(42); return 1; }',42,0]);
+    extended.push(['pub fnc main(): int { '+mark+' Ok(0); return 42; }',0,0]);
+    extended.push(['fnc candidate(int x): Option<int> { return if x eq 0 then None else Some(x) fi; } pub fnc main(): int { '+mark+' candidate(0); '+mark+' candidate(42); return 1; }',42,0]);
+    extended.push(['fnc candidate(int x): Result<int,Error> { return trap (42 / x); } pub fnc main(): int { '+mark+' candidate(0); '+mark+' candidate(1); return 1; }',42,0]);
+    extended.push(['pub fnc main(): int { '+mark+' Some(1 / 0); return 42; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+' Ok(1 / 0); return 42; }',0,65538]);
+  }
+  for(const mark of ['^?=','return?=']){
+    for(const operand of ['Some(0)','None','Ok(0)']){
+      writeFileSync(join(dir,'guest.atto'),'pub fnc main(): int { '+mark+'0 '+operand+'; return 42; }');
+      const rejected=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
+      assert.ifError(rejected.error);assert.equal(rejected.signal,null);assert.notEqual(rejected.status,0);assert.equal(rejected.stdout,'');assert.ok(rejected.stderr.trim()); negatives++;
+    }
+  }
   for(const [source,expected,effect] of extended) {
     writeFileSync(join(dir,'guest.atto'),source);
     const asm=run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]);
@@ -81,6 +97,6 @@ try {
       run(join(dir,'guest'),[]); positives++;
     }
   }
-  assert.equal(positives,72);assert.equal(negatives,21);
+  assert.equal(positives,100);assert.equal(negatives,27);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
