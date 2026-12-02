@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'codegen/native.cpp'
+      - 'codegen/native.hpp'
       - 'CMakeLists.txt'
       - 'verification/formal/linked-object*.smt2'
       - 'verification/formal/persistent-linked-object-generation.smt2'
@@ -93,6 +94,11 @@ jobs:
             rc=0; "$work/provider-$lane" || rc=$?
             if [ "$lane" = edit ]; then test "$rc" = 43; else test "$rc" = 42; fi
             echo "FORGE_PROVIDER_NATIVE|$lane|$rc"
+            cc "$work/provider.c" "$work/provider-$lane.s.optimized.s" -o "$work/provider-$lane-optimized"
+            optimized_rc=0; "$work/provider-$lane-optimized" || optimized_rc=$?
+            test "$optimized_rc" = "$rc"
+            readelf -W -l "$work/provider-$lane-optimized" | awk '$1 == "GNU_STACK" { seen++; if ($7 != "RW") bad=1 } END { exit !(seen==1 && !bad) }'
+            echo "FORGE_PROVIDER_LAYOUT_DIFFERENTIAL|$lane|$rc|$optimized_rc"
           done
           cmp "$work/provider-cold.s" "$work/provider-warm.s"
           c++ -std=c++20 -I. compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
