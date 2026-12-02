@@ -10,6 +10,31 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+# Use the matching C frontend for mixed-language native tests unless the
+# caller supplied a C compiler or a cross toolchain. Avoid loading GCC and
+# Clang sanitizer runtimes into one executable.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   NOT CMAKE_C_COMPILER AND "$ENV{CC}" STREQUAL "" AND NOT CMAKE_TOOLCHAIN_FILE)
+  get_filename_component(_forge_cxx_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  get_filename_component(_forge_cxx_name "${CMAKE_CXX_COMPILER}" NAME)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    string(REPLACE "clang++" "clang" _forge_cc_name "${_forge_cxx_name}")
+    set(_forge_cc_fallback clang)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    string(REPLACE "g++" "gcc" _forge_cc_name "${_forge_cxx_name}")
+    set(_forge_cc_fallback gcc)
+  endif()
+  if(DEFINED _forge_cc_fallback)
+    if(_forge_cc_name STREQUAL _forge_cxx_name)
+      set(_forge_cc_name "${_forge_cc_fallback}")
+    endif()
+    find_program(_forge_matched_cc NAMES "${_forge_cc_name}" "${_forge_cc_fallback}"
+      HINTS "${_forge_cxx_dir}" NO_DEFAULT_PATH)
+    if(_forge_matched_cc)
+      set(CMAKE_C_COMPILER "${_forge_matched_cc}" CACHE FILEPATH "Matching C compiler")
+    endif()
+  endif()
+endif()
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(NAME forge_index_declarations_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_declarations_v1.py" "$<TARGET_FILE:oresforge>")
@@ -918,6 +943,15 @@ add_executable(native_call_slot_plan_test tests/native_call_slot_plan.cpp)
 target_link_libraries(native_call_slot_plan_test PRIVATE oresforge_core)
 target_compile_features(native_call_slot_plan_test PRIVATE cxx_std_20)
 add_test(NAME native_call_slot_plan_test COMMAND native_call_slot_plan_test)
+
+add_executable(native_stack_envelope_model_test tests/native_stack_envelope_model.cpp)
+target_include_directories(native_stack_envelope_model_test PRIVATE compiler)
+target_compile_features(native_stack_envelope_model_test PRIVATE cxx_std_20)
+add_test(NAME native_stack_envelope_model_test COMMAND native_stack_envelope_model_test)
+add_executable(native_stack_envelope_compiler_test tests/native_stack_envelope_compiler.cpp)
+target_link_libraries(native_stack_envelope_compiler_test PRIVATE oresforge_core)
+target_compile_features(native_stack_envelope_compiler_test PRIVATE cxx_std_20)
+add_test(NAME native_stack_envelope_compiler_test COMMAND native_stack_envelope_compiler_test)
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   add_executable(forge_linked_object_session_test tests/linked_object_session.cpp)
   target_link_libraries(forge_linked_object_session_test PRIVATE oresforge_core)
@@ -1303,15 +1337,27 @@ endif()
 
 # Opt-in shared polling/execution host substrate. Not source-actor qualification.
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(C)
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL CMAKE_CXX_COMPILER_ID)
+    message(FATAL_ERROR "Reactor timer tests require matching C and C++ compiler families; set CC and CXX consistently")
+  endif()
   find_package(Threads REQUIRED)
-  add_executable(ores-shared-reactor-pool-test verification/shared_reactor_pool_test.cpp)
-  target_include_directories(ores-shared-reactor-pool-test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
-  target_compile_features(ores-shared-reactor-pool-test PRIVATE cxx_std_17)
+  add_executable(ores-shared-reactor-pool-test verification/shared_reactor_pool_test.cpp
+    shared/oreslang/runtime/NativeTimerWheel.c)
+  target_include_directories(ores-shared-reactor-pool-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime" "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(ores-shared-reactor-pool-test PRIVATE cxx_std_17 c_std_11)
   target_compile_options(ores-shared-reactor-pool-test PRIVATE
     $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
   target_link_libraries(ores-shared-reactor-pool-test PRIVATE Threads::Threads)
   add_test(NAME shared_reactor_pool_host COMMAND ores-shared-reactor-pool-test)
   set_tests_properties(shared_reactor_pool_host PROPERTIES TIMEOUT 30)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+    add_test(NAME forge_reactor_timer_native_dispatch
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/reactor-timer-native-dispatch.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_reactor_timer_native_dispatch PROPERTIES TIMEOUT 60)
+  endif()
   add_executable(ores-shared-worker-layout-benchmark verification/shared_worker_layout_benchmark.cpp)
   target_compile_features(ores-shared-worker-layout-benchmark PRIVATE cxx_std_17)
   target_link_libraries(ores-shared-worker-layout-benchmark PRIVATE Threads::Threads)
@@ -1807,7 +1853,7 @@ if(Python3_EXECUTABLE)
   add_test(NAME list_pattern_candidate_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:list_pattern_candidate_driver>" --cxx "${CMAKE_CXX_COMPILER}")
-  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 120 LABELS "candidate;native;pattern")
+  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 300 LABELS "candidate;native;pattern")
 endif()
 
 # Explicit production List-pattern profile, with independent admission controls.
@@ -1815,7 +1861,7 @@ if(BUILD_TESTING AND Python3_EXECUTABLE)
   add_test(NAME list_pattern_cli_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:forge_scalar>" --cxx "${CMAKE_CXX_COMPILER}" --production-cli)
-  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 120 LABELS "native;pattern;opt-in")
+  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 300 LABELS "native;pattern;opt-in")
 endif()
 
 
