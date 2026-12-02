@@ -1,0 +1,51 @@
+name: Forge exact-head bounded native List pattern guests
+on:
+  pull_request:
+    paths:
+      - 'include/atto/list_pattern_guest.hpp'
+      - 'tests/list_pattern_frontend.cpp'
+      - 'verification/list_pattern_candidate_shared.py'
+      - 'CMakeLists.txt'
+      - '.github/workflows/list-pattern-exact-native.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.repository == 'atto-lang/atto-source.forge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source-local commit and tree
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='%H %T'
+      - name: Build actual native compiler and pattern frontend
+        run: |
+          cmake -S . -B build-pattern -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+          cmake --build build-pattern --target forge_scalar list_pattern_candidate_driver list_pattern_frontend_test --parallel 2
+      - name: Execute every native pattern lane and check receipts
+        run: |
+          set -euo pipefail
+          filter='^list_pattern_(frontend_test|candidate_shared_guests|cli_shared_guests)$'
+          ctest --test-dir build-pattern -N -R "$filter" | tee pattern-inventory.log
+          grep -Eq 'Total Tests: 3$' pattern-inventory.log
+          ctest --test-dir build-pattern -V -R "$filter" --no-tests=error | tee pattern-executed.log
+          grep -F 'FORGE_COUNTED_PATTERN_GUEST_PASS 11 production False' pattern-executed.log
+          grep -F 'FORGE_COUNTED_PATTERN_GUEST_PASS 11 production True' pattern-executed.log
+          grep -F 'FORGE_INTERIOR_DP_GUEST_PASS 124 production False' pattern-executed.log
+          grep -F 'FORGE_INTERIOR_DP_GUEST_PASS 124 production True' pattern-executed.log
+          grep -F 'PATTERN_CLI_ADMISSION_PASS negatives=16 strict_isolation=1' pattern-executed.log
+          echo 'FORGE_NATIVE_LIST_PATTERN=PASS scope=RESTRICTED_EXPLICIT_PROFILE'
