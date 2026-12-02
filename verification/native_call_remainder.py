@@ -55,3 +55,33 @@ with tempfile.TemporaryDirectory() as tmp:
         if p.returncode == 0 or p.stdout:
             raise RuntimeError(("invalid source admitted",text))
     print(f"FORGE_CANONICAL_REMAINDER_NATIVE_PASS cases={len(cases)} negatives={len(negatives)}")
+
+    # Cross-feature checks: immutable binding and remainder must compose.
+    mixed = [
+        ("const x = -17; return Integer.rem(x, 5);", "-2 0 0\n"),
+        ("const Integer = Integer.rem(9, 4); return Integer;", "1 0 0\n"),
+        ("const x = -9223372036854775808; return Integer.rem(x, -1);", "0 0 0\n"),
+        ("const x = Integer.rem(1, 0); return 42;", "0 0 65538\n"),
+        ("if true then return 42; fi const x = Integer.rem(1, 0); return x;", "42 0 0\n"),
+        ("const x = 9223372036854775807 + 1; return Integer.rem(x, 0);", "0 0 65537\n"),
+    ]
+    for body, want in mixed:
+        source.write_text("pub fnc main(): int { " + body + " }\n")
+        cmd = [compiler, "emit-call-asm", "x86_64", str(source)]
+        code = run(cmd)
+        if run(cmd) != code:
+            raise RuntimeError("nondeterministic mixed assembly")
+        assembly.write_bytes(code)
+        run(["cc","-std=c11","-Wall","-Wextra","-Werror",str(driver),str(assembly),"-o",str(executable)])
+        if run([str(executable)]) != want.encode():
+            raise RuntimeError(("mixed native outcome", body, want))
+    shadowed = [
+        "const Integer = 7; return Integer.rem(1, 2);",
+        "val int Integer = 7; return Integer.rem(1, 2);",
+    ]
+    for body in shadowed:
+        source.write_text("pub fnc main(): int { " + body + " }\n")
+        p = invoke([compiler,"emit-call-asm","x86_64",str(source)])
+        if p.returncode == 0 or p.stdout or b"Integer remainder intrinsic is shadowed" not in p.stderr:
+            raise RuntimeError(("shadowed intrinsic not correctly denied", body))
+    print(f"FORGE_REMAINDER_IMMUTABLE_COMPOSITION_PASS cases={len(mixed)} negatives={len(shadowed)}")
