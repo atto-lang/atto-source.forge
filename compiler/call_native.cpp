@@ -32,7 +32,7 @@ struct Token { std::string_view text; std::size_t offset=0; };
 // Predicate types are statically derived from verified opcode identity.
 // Scalar payloads, typed variants, and ordinary effects remain distinct.
 bool boolean_kind(Kind k) {
-  return k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
+  return k==Kind::BoolConditionalReturn || k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
          k==Kind::Less || k==Kind::LessEqual || k==Kind::Greater ||
          k==Kind::GreaterEqual || k==Kind::Equal || k==Kind::NotEqual;
 }
@@ -481,6 +481,8 @@ class Parser {
     int expression;
     int yes=-1, no=-1, after=-1;
     bool returning=false, falls=false;
+    bool conditional_return=false;
+    std::vector<std::pair<bool,std::int64_t>> selectors{};
   };
   bool flow_boundary() const {
     return token_.text.empty() || token_.text=="}" || token_.text=="fi" ||
@@ -530,22 +532,14 @@ class Parser {
         } while(list && take(","));
         if(list) expect("]");
       }
-      const auto operand=conditional_literal();
+      flow.expression=expr(d+1);
       expect(";");
-      if(operand.first!=current_->returns_bool)
+      if(is_boolean(flow.expression)!=current_->returns_bool)
         fail("conditional return operand type does not match callable return type");
-      if(explicit_selector && selectors.front().first!=operand.first)
+      if(explicit_selector && selectors.front().first!=current_->returns_bool)
         fail("conditional return selector type mismatch");
-      const bool approved=explicit_selector?
-        std::find(selectors.begin(),selectors.end(),operand)!=selectors.end():operand.second!=0;
-      // Preserve typed success/fallback branches, even when predicate constant.
-      // Ordinary flow lowering requires an explicit continuation.
-      flow.expression=add(Kind::Boolean,approved?1:0);
-      Flow yes{add(operand.first?Kind::Boolean:Kind::Constant,operand.second)};
-      yes.returning=true;
-      if(flows.size()>=kMaxNodesPerFunction) fail("callable control flow budget exceeded");
-      flow.yes=static_cast<int>(flows.size());
-      flows.push_back(yes);
+      flow.conditional_return=true;
+      flow.selectors=std::move(selectors);
       flow.falls=true;
       if(!flow_boundary()) {
         flow.after=parse_flow(flows,d+1);
@@ -633,6 +627,14 @@ class Parser {
     const int expression=clone_flow_expr(source,flow.expression,mapped,0);
     if(flow.returning) return expression;
     if(flow.after>=0) continuation.push_back(flow.after);
+    if(flow.conditional_return) {
+      const int fallback=lower_flow(flows,source,-1,continuation,d+1);
+      std::vector<int> children{expression,fallback};
+      for(const auto& selector:flow.selectors)
+        children.push_back(add(selector.first?Kind::Boolean:Kind::Constant,selector.second));
+      return add(current_->returns_bool?Kind::BoolConditionalReturn:Kind::ConditionalReturn,
+                 0,{},std::move(children));
+    }
     const int yes=lower_flow(flows,source,flow.yes,continuation,d+1);
     const int no=lower_flow(flows,source,flow.no,continuation,d+1);
     return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {expression,yes,no});
@@ -1033,6 +1035,13 @@ struct Evaluator {
       return visit(fn,n.children[1],args,depth,local);
     }
     if(n.kind==Kind::Parameter||n.kind==Kind::BoolParameter)return args[static_cast<std::size_t>(n.value)];
+    if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+      const auto operand=visit(fn,n.children[0],args,depth,local);
+      bool approved=n.children.size()==2 && operand!=0;
+      for(std::size_t i=2;i<n.children.size();++i)
+        approved=approved||operand==fn.nodes.at(static_cast<std::size_t>(n.children[i])).value;
+      return approved?operand:visit(fn,n.children[1],args,depth,local);
+    }
     if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return visit(fn,n.children[pred ? 1u:2u],args,depth,local);
@@ -1144,6 +1153,19 @@ struct Native {
          <<" .Lores_logical_end_"<<tag<<"\n";
       emit_node(fn,n.children[1]);
       out<<".Lores_logical_end_"<<tag<<":\n";
+    } else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+      const auto tag=label++;
+      emit_node(fn,n.children[0]);
+      if(n.children.size()==2) {
+        out<<"  testq %rax, %rax\n  jne .Lores_cond_return_"<<tag<<"\n";
+      } else {
+        for(std::size_t i=2;i<n.children.size();++i) {
+          const auto selector=fn.nodes.at(static_cast<std::size_t>(n.children[i])).value;
+          out<<"  movabsq $"<<selector<<", %r10\n  cmpq %r10, %rax\n  je .Lores_cond_return_"<<tag<<"\n";
+        }
+      }
+      emit_node(fn,n.children[1]);
+      out<<".Lores_cond_return_"<<tag<<":\n";
     } else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf) {
       const auto tag=label++;
       emit_node(fn,n.children[0]);
@@ -1359,7 +1381,7 @@ void verify(const Module& m) {
         case Kind::Constant: case Kind::Parameter: case Kind::BoolParameter: case Kind::Add:
         case Kind::Sub: case Kind::Mul: case Kind::Less: case Kind::LessEqual:
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
-        case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::Call:
+        case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
          case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
         default: throw std::runtime_error("unknown callable opcode");
@@ -1377,6 +1399,11 @@ void verify(const Module& m) {
       if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
+      else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+        if(n.children.size()<2||n.children.size()>66||n.value!=0)
+          throw std::runtime_error("invalid conditional return shape");
+        size=n.children.size();
+      }
       else if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall)size=n.children.size();
       if(n.children.size()!=size)throw std::runtime_error("callable operand arity mismatch");
       if(n.kind==Kind::Boolean && n.value!=0 && n.value!=1)
@@ -1384,6 +1411,24 @@ void verify(const Module& m) {
       const auto child_bool=[&](std::size_t pos) {
         return boolean_kind(fn.nodes.at(static_cast<std::size_t>(n.children.at(pos))).kind);
       };
+      if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
+        const bool expected=n.kind==Kind::BoolConditionalReturn;
+        if(expected!=fn.returns_bool||fn.returns_scalar_option||fn.returns_scalar_result)
+          throw std::runtime_error("conditional return callable type mismatch");
+        for(std::size_t j=0;j<2;++j) {
+          const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[j])).kind;
+          if(child_bool(j)!=expected||option_kind(k)||result_kind(k)||k==Kind::BindResult)
+            throw std::runtime_error("conditional return operand/fallback type mismatch");
+        }
+        std::vector<std::int64_t> seen;
+        for(std::size_t j=2;j<n.children.size();++j) {
+          const auto& selector=fn.nodes.at(static_cast<std::size_t>(n.children[j]));
+          if(selector.kind!=(expected?Kind::Boolean:Kind::Constant)||
+             std::find(seen.begin(),seen.end(),selector.value)!=seen.end())
+            throw std::runtime_error("invalid conditional return selector");
+          seen.push_back(selector.value);
+        }
+      }
       if(n.kind==Kind::Some||n.kind==Kind::Ok) {
         const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
         if(boolean_kind(k)||option_kind(k)||k==Kind::Trap||k==Kind::ResultCall||
