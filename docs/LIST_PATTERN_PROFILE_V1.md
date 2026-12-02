@@ -18,4 +18,8 @@ of the source parser or emitted code.
 
 ## Counted scalar parity candidate
 
-Bounded `...(N of int)`, `...(N of is int)`, `...(N of _)`, integer literal segments, and comma-separated counted groups expand into the existing fixed-width atom representation. Zero counts still validate their operands. Repeated binders, nested repetitions, interior rests and counts beyond the 16-fixed-atom profile remain rejected. Eleven matching Rust #974 source cases are exercised through isolated and explicit CLI native C++ guests; no general collection or default CLI support is implied.
+Bounded `...(N of int)`, `...(N of is int)`, `...(N of _)`, integer literal segments, and comma-separated counted groups expand into the existing fixed-width atom representation. Zero counts still validate their operands. Repeated binders, nested repetitions, counts beyond the 16-fixed-atom profile remain rejected. Eleven matching Rust #974 source cases are exercised through isolated and explicit CLI native C++ guests; no general collection or default CLI support is implied.
+
+## Interior-rest candidate
+
+Multiple separated rests use guest-native fixed-size suffix-feasibility arrays (at most 19 by 33 Boolean cells) and at most 16 fixed-position slots. Reconstruction chooses the earliest feasible split at each rest; a failed guard cannot retry. Checked arithmetic, exact source admission and explicit CLI routing remain unchanged. The native harness tests 124 input/pattern combinations per isolated or production lane against independent ordered recursion; execution evidence is pending.
