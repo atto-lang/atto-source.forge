@@ -26,8 +26,8 @@ prefix = b"OAID\x01" + field("tenant-a") + field("commerce") + field("shopping_c
 for key in (text("customer-42"), text("42"), unsigned(42), signed(42),
             unsigned(2**64 - 1), signed(-2**63),
             b"\x02" + uuid.UUID("018f1234-5678-7abc-8def-0123456789ab").bytes,
-            b"\x05\x03" + text("é") + unsigned(42) + signed(-1),
-            text("\ufeffx"), text("😀")):
+            b"\x05\x03" + text("\u00e9") + unsigned(42) + signed(-1),
+            text("\ufeffx"), text("\U0001f600")):
     emit(prefix + key)
 for i in range(10000):
     n = i * 0x9e3779b97f4a7c15 % 2**64
