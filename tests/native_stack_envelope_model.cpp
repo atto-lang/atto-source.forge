@@ -48,6 +48,23 @@ int main() {
     require(bound({Frame{256, 8, {0}}}, 0) == 278568);
     require(bound({Frame{1, 0, {}}}, 0) == 128);
     require(bound({Frame{4, 0, {0}}}, 0) == 16424);
+    // Exercise the full supported function, node, argument and depth bounds.
+    std::vector<Frame> chain(64, Frame{256, 8, {}});
+    for (std::size_t i = 0; i + 1 < chain.size(); ++i)
+        chain[i].calls.push_back(i + 1);
+    require(bound(chain, 0, 128) == 139264);
+    require(bound(chain, 0, 64) == 139264);
+    require(bound(chain, 0, 63) == 137128);
+    require(bound(chain, 63, 128) == 2176);
+    chain.back().calls.push_back(0);
+    require(bound(chain, 0, 128) == 278568);
+    std::vector<Frame> dense(64, Frame{256, 8, {}});
+    for (auto& f : dense)
+        for (std::size_t i = 0; i < 256; ++i) f.calls.push_back(i % 64);
+    require(bound(dense, 0, 128) == 278568);
+    // An unreachable maximum-size recursive component must not charge a leaf.
+    chain.front().calls.clear();
+    require(bound(chain, 0, 128) == 2176);
     unsigned denials = 0;
     auto reject = [&](const std::vector<Frame>& g, std::size_t entry, std::size_t depth) {
         try { (void)bound(g, entry, depth); }
@@ -59,7 +76,12 @@ int main() {
     reject({Frame{1,0,{1}}},0,1); reject({Frame{1,0,{0,0}}},0,1);
     reject({Frame{1,0,{}}},1,1); reject({Frame{1,0,{}}},0,0);
     reject({Frame{1,0,{}}},0,129);
-    require(denials == 9);
+    reject(std::vector<Frame>(65, Frame{1,0,{}}),0,1);
+    reject({Frame{1,0,{}},Frame{1,0,{2}}},0,1);
+    auto oversized = dense;
+    oversized[0].calls.push_back(0);
+    reject(oversized,0,128);
+    require(denials == 12);
     std::cout << "FRAME_ENVELOPE_MODEL graphs=" << graph_count << " cases=" << cases
-              << " denials=" << denials << " max=" << bound({Frame{256,8,{0}}},0) << '\n';
+              << " boundary_cases=7 denials=" << denials << " max=" << bound({Frame{256,8,{0}}},0) << '\n';
 }
