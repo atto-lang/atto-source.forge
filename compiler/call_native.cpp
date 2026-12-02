@@ -532,8 +532,31 @@ class Parser {
         } while(list && take(","));
         if(list) expect("]");
       }
-      flow.expression=expr(d+1);
+      if(!explicit_selector && (token_.text=="Some" || token_.text=="None"))
+        flow.expression=option_return(d+1);
+      else if(!explicit_selector && (token_.text=="Ok" || token_.text=="trap" || token_.text=="trap!"))
+        flow.expression=trapped_return(d+1);
+      else {
+        flow.expression=expr(d+1);
+        // Known typed call identity is authoritative; don't guess a tag
+        // from the scalar payload or admit forward-reference type erasure.
+        auto& operand=current_->nodes.at(static_cast<std::size_t>(flow.expression));
+        if(operand.kind==Kind::Call) {
+          const auto target=names_.find(operand.name);
+          if(target!=names_.end()) {
+            const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+            if(callee.returns_scalar_option) operand.kind=Kind::OptionCall;
+            else if(callee.returns_scalar_result) operand.kind=Kind::ResultCall;
+          }
+        }
+      }
       expect(";");
+      const auto operand_kind=current_->nodes.at(static_cast<std::size_t>(flow.expression)).kind;
+      const bool tagged=operand_kind==Kind::Some || operand_kind==Kind::None ||
+          operand_kind==Kind::OptionCall || operand_kind==Kind::OptionIf ||
+          operand_kind==Kind::Ok || operand_kind==Kind::Trap || operand_kind==Kind::ResultCall;
+      if(tagged && (explicit_selector || current_->returns_bool))
+        fail("tagged conditional return requires implicit approval and int payload result");
       if(is_boolean(flow.expression)!=current_->returns_bool)
         fail("conditional return operand type does not match callable return type");
       if(explicit_selector && selectors.front().first!=current_->returns_bool)
@@ -629,6 +652,18 @@ class Parser {
     if(flow.after>=0) continuation.push_back(flow.after);
     if(flow.conditional_return) {
       const int fallback=lower_flow(flows,source,-1,continuation,d+1);
+      const auto kind=current_->nodes.at(static_cast<std::size_t>(expression)).kind;
+      const bool option=kind==Kind::Some || kind==Kind::None ||
+                        kind==Kind::OptionCall || kind==Kind::OptionIf;
+      const bool result=kind==Kind::Ok || kind==Kind::Trap || kind==Kind::ResultCall;
+      if(option || result) {
+        if(!flow.selectors.empty() || current_->returns_bool)
+          fail("invalid tagged conditional return lowering");
+        // Existing verified match evaluates the tagged subject once and
+        // only reads the payload on its dominated success branch.
+        const int payload=add(option?Kind::OptionPayload:Kind::ResultPayload,expression);
+        return add(option?Kind::OptionMatch:Kind::ResultMatch,0,{}, {expression,payload,fallback});
+      }
       std::vector<int> children{expression,fallback};
       for(const auto& selector:flow.selectors)
         children.push_back(add(selector.first?Kind::Boolean:Kind::Constant,selector.second));
