@@ -267,10 +267,54 @@ class Parser {
   [[nodiscard]] bool parse_pattern() {
     if (!need("List") || !need(".") || !need("of") || !need("(")) return false;
     std::vector<Atom> sequence;
+    std::size_t source_items=0;
     while (peek()!=")") {
-      if (sequence.size()>=max_fixed+2) { fail(Error::budget); return false; }
+      if (++source_items>max_fixed+2 || sequence.size()>=max_fixed+2) {
+        fail(Error::budget); return false;
+      }
       Atom atom;
       if (eat("...")) {
+        if (eat("(")) {
+          std::size_t segments=0;
+          do {
+            if (++segments>max_fixed) { fail(Error::budget); return false; }
+            const auto count_text=peek();
+            if (count_text.empty() || count_text.front()<'0' ||
+                count_text.front()>'9') { fail(Error::source); return false; }
+            std::size_t count=0;
+            const auto [last,ec]=std::from_chars(count_text.data(),
+                count_text.data()+count_text.size(),count);
+            if (ec!=std::errc{} || last!=count_text.data()+count_text.size() ||
+                count>max_fixed) { fail(Error::budget); return false; }
+            ++at_;
+            if (!need("of")) return false;
+            Atom repeated;
+            if (eat("int") || eat("_")) {
+              repeated.kind=AtomKind::any;
+            } else if (eat("is")) {
+              if (!need("int")) return false;
+            } else if (peek()=="-" ||
+                       (!peek().empty() && peek().front()>='0' && peek().front()<='9')) {
+              const auto value=number();
+              if (!value) return false;
+              repeated.kind=AtomKind::literal; repeated.value=*value;
+            } else { fail(Error::unsupported); return false; }
+            // Validate even zero-width repeats; no named/repeated binding,
+            // nested pattern or unbounded rest is admitted in this profile.
+            if (eat("as")) { fail(Error::binding); return false; }
+            std::size_t fixed_count=0;
+            for (const auto& item:sequence)
+              if (item.kind!=AtomKind::rest) ++fixed_count;
+            if (fixed_count>max_fixed || count>max_fixed-fixed_count ||
+                count>max_fixed+2-sequence.size()) { fail(Error::budget); return false; }
+            for (std::size_t i=0;i<count;++i) sequence.push_back(repeated);
+          } while (eat(","));
+          if (!need(")")) return false;
+          if (peek()==")") break;
+          if (!need(",")) return false;
+          if (peek()==")") { fail(Error::source); return false; }
+          continue;
+        }
         atom.kind=AtomKind::rest;
       } else if (eat("_")) {
         atom.kind=AtomKind::any;
