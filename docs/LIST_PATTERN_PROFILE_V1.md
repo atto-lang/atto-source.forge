@@ -15,3 +15,7 @@ Verify CTest targets typed_pattern_fragment_test, list_pattern_frontend_test,
 list_pattern_candidate_shared_guests, and list_pattern_cli_shared_guests.
 The formal scripts/models are finite-domain checks, not a verified translation
 of the source parser or emitted code.
+
+## Counted scalar parity candidate
+
+Bounded `...(N of int)`, `...(N of is int)`, `...(N of _)`, integer literal segments, and comma-separated counted groups expand into the existing fixed-width atom representation. Zero counts still validate their operands. Repeated binders, nested repetitions, interior rests and counts beyond the 16-fixed-atom profile remain rejected. Eleven matching Rust #974 source cases are exercised through isolated and explicit CLI native C++ guests; no general collection or default CLI support is implied.
