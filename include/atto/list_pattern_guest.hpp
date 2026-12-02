@@ -100,7 +100,8 @@ struct Guard { std::size_t capture=0; std::string comparison; std::int64_t value
 struct Program {
   std::vector<std::int64_t> list;
   std::vector<Atom> fixed;
-  bool leading=false, trailing=false;
+  std::vector<Atom> sequence;
+  bool leading=false, trailing=false, interior=false;
   std::vector<Term> result;
   std::optional<Guard> guard;
   std::int64_t fallback=0;
@@ -351,9 +352,12 @@ class Parser {
     }
     out_.program.leading=!sequence.empty() && sequence.front().kind==AtomKind::rest;
     out_.program.trailing=sequence.size()>1 && sequence.back().kind==AtomKind::rest;
-    std::size_t rests=0;
-    for (const auto& atom:sequence) {
-      if (atom.kind==AtomKind::rest) { ++rests; continue; }
+    for (std::size_t i=0;i<sequence.size();++i) {
+      const auto& atom=sequence[i];
+      if (atom.kind==AtomKind::rest) {
+        if (i>0 && i+1<sequence.size()) out_.program.interior=true;
+        continue;
+      }
       if (atom.kind==AtomKind::capture) {
         for (const auto& previous:out_.program.fixed)
           if (previous.kind==AtomKind::capture && previous.name==atom.name) {
@@ -362,11 +366,10 @@ class Parser {
       }
       out_.program.fixed.push_back(atom);
     }
-    if (rests > static_cast<std::size_t>(out_.program.leading) +
-                static_cast<std::size_t>(out_.program.trailing)) {
-      fail(Error::unsupported); return false;
+    if (out_.program.fixed.size()>max_fixed || sequence.size()>max_fixed+2) {
+      fail(Error::budget); return false;
     }
-    if (out_.program.fixed.size()>max_fixed) { fail(Error::budget); return false; }
+    out_.program.sequence=std::move(sequence);
     return true;
   }
   [[nodiscard]] std::optional<std::size_t> captured(std::string_view text) const {
@@ -473,6 +476,68 @@ struct Compiled {
   return value==std::numeric_limits<std::int64_t>::min() ?
       "std::numeric_limits<std::int64_t>::min()" : std::to_string(value);
 }
+// Emit bounded suffix DP in the guest, not a compile-time match or
+// runtime source interpreter. All generated offsets and dimensions are
+// compiler-owned; only checked signed integers are interpolated.
+inline void emit_interior(std::string& out,const Program& p) {
+  const auto m=p.sequence.size(), n=p.list.size();
+  const auto row=[](std::size_t i) { return "dp["+std::to_string(i)+"]"; };
+  out+="  std::array<std::array<bool,"+std::to_string(n+1)+">,"+
+       std::to_string(m+1)+"> dp{};\n";
+  out+="  "+row(m)+"["+std::to_string(n)+"]=true;\n";
+  for (std::size_t i=m;i-->0;) {
+    const auto& a=p.sequence[i];
+    if (a.kind==AtomKind::rest) {
+      out+="  "+row(i)+"[values.size()]="+row(i+1)+"[values.size()];\n"
+           "  for(std::size_t j=values.size();j-->0;) "+
+           row(i)+"[j]="+row(i+1)+"[j]||"+row(i)+"[j+1];\n";
+    } else {
+      out+="  for(std::size_t j=0;j<values.size();++j) "+row(i)+"[j]=";
+      if (a.kind==AtomKind::literal) out+="(values[j]=="+int_text(a.value)+")&&";
+      out+=row(i+1)+"[j+1];\n";
+    }
+  }
+  out+="  if(dp[0][0]) {\n"
+       "    std::size_t cursor=0;\n"
+       "    std::array<std::size_t,"+std::to_string(p.fixed.size())+"> positions{};\n"
+       "    (void)positions;\n";
+  std::size_t fixed_index=0;
+  for (std::size_t i=0;i<m;++i) {
+    if (p.sequence[i].kind==AtomKind::rest) {
+      // Shortest feasible split. The explicit bounds check also prevents
+      // out-of-range access should a future emitter violate the DP invariant.
+      out+="    while(cursor<values.size()&&!"+row(i+1)+"[cursor]) ++cursor;\n"
+           "    if(cursor>values.size()||!"+row(i+1)+"[cursor]) return 71;\n";
+    } else {
+      out+="    if(cursor>=values.size()) return 71;\n"
+           "    positions["+std::to_string(fixed_index++)+"]=cursor++;\n";
+    }
+  }
+  out+="    if(cursor!=values.size()) return 71;\n";
+  const auto captured=[](std::size_t index) {
+    return "values[positions["+std::to_string(index)+"]]";
+  };
+  if (p.guard) {
+    out+="    if("+captured(p.guard->capture)+p.guard->comparison+
+         int_text(p.guard->value)+") {\n";
+  }
+  const auto operand=[&](const Term& t) {
+    return t.capture ? captured(*t.capture) : int_text(t.value);
+  };
+  out+="    auto total=atto::forge::i64{"+operand(p.result[0])+"};\n";
+  for (std::size_t i=1;i<p.result.size();++i) {
+    const auto temp="sum"+std::to_string(i);
+    out+="    auto "+temp+"=atto::forge::checked_add(total,"+operand(p.result[i])+");\n"
+         "    if(!"+temp+"){std::fputs(\"E_OVERFLOW\\n\",stderr);return 70;}\n"
+         "    total=*"+temp+";\n";
+  }
+  out+="    std::printf(\"%lld\\n\",static_cast<long long>(total));\n"
+       "    return 0;\n";
+  if (p.guard) out+="    }\n";
+  out+="  }\n";
+  // Guard failure falls directly into the ordinary fallback, not a retry.
+}
+
 [[nodiscard]] inline std::string emit(const Program& p) {
   std::string out="#include <atto/checked_i64.hpp>\n"
       "#include <array>\n#include <cstdint>\n#include <cstdio>\n"
@@ -490,7 +555,9 @@ struct Compiled {
     out+="  std::printf(\"%lld\\n\",static_cast<long long>("+int_text(p.fallback)+"));\n"
          "  return 0;\n";
   };
-  if (n>=fixed) {
+  if (p.interior) {
+    emit_interior(out,p);
+  } else if (n>=fixed) {
     out+="  for (std::size_t start=0;start<="+std::to_string(n-fixed)+";++start) {\n";
     if (!p.leading) out+="    if(start!=0) continue;\n";
     if (!p.trailing) out+="    if(start+"+std::to_string(fixed)+"!=values.size()) continue;\n";

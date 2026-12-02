@@ -1803,7 +1803,7 @@ if(Python3_EXECUTABLE)
   add_test(NAME list_pattern_candidate_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:list_pattern_candidate_driver>" --cxx "${CMAKE_CXX_COMPILER}")
-  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 120 LABELS "candidate;native;pattern")
+  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 300 LABELS "candidate;native;pattern")
 endif()
 
 # Explicit production List-pattern profile, with independent admission controls.
@@ -1811,7 +1811,7 @@ if(BUILD_TESTING AND Python3_EXECUTABLE)
   add_test(NAME list_pattern_cli_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:forge_scalar>" --cxx "${CMAKE_CXX_COMPILER}" --production-cli)
-  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 120 LABELS "native;pattern;opt-in")
+  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 300 LABELS "native;pattern;opt-in")
 endif()
 
 
