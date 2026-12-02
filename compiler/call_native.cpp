@@ -1426,10 +1426,7 @@ std::string emit_asm(const Module& m,Arch arch) {
 // Separate assembly generated only at compiler-owned function boundaries.
 // Local branch/return labels restart per object; cross-function names are
 // exact byte encodings, never numeric declaration slots or textual rewrites.
-ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
-  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
-  building_=true;
-  struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+std::vector<std::string> plan_linked_partitions(std::string_view source) {
   if(source.size()>65536)throw std::runtime_error("E_FORGE_OBJECT: source budget");
   // Namespace metadata is not retained by this parser: reject it rather
   // than advertise package-qualified identity. All scalar bodies checked.
@@ -1446,6 +1443,13 @@ ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
     parts.push_back(n.out.str());
   }
   Native entry{m,true};entry.emit_entry();entry.emit_tail();parts.push_back(entry.out.str());
+  return parts;
+}
+ObjectGeneration LinkedObjectSession::build(std::string_view source,bool cold) {
+  if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
+  building_=true;
+  struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
   std::size_t total=0;

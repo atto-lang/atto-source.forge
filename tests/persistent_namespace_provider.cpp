@@ -30,8 +30,16 @@ int main(int argc,char**argv){
  Secret master{};master.fill(7);auto record=ledger_record("tenant/provider",1,master);auto pin=hash(record);
  auto build=[&](auto items,bool cold=false){auto [m,s]=pins(items);return compile_cached_namespace_provider(argv[1],items,m,s,"billing","get",2,"tenant/provider",compiler,toolchain,record,pin,master,cold);};
  auto result=build(inputs,lane=="cold");require(result.reused==(lane=="warm"));
- auto clean=oresforge::compile_namespace_provider(inputs[0].source,"billing","get",oresforge::Arch::X86_64,2);
+ // Persistent bytes must match a fresh emission in the same audited layout.
+ auto program=oresforge::admit_namespace_provider(inputs[0].source,"billing","get",2);
+ auto clean=oresforge::emit_cache_scalar_asm(program);
  require(result.bytes==Bytes(clean.begin(),clean.end()));
+ // Independently emit the normal optimized layout for native differential execution.
+ auto optimized=oresforge::compile_namespace_provider(inputs[0].source,"billing","get",oresforge::Arch::X86_64,2);
+ {std::ofstream out(std::string(argv[4])+".optimized.s",std::ios::binary);
+  out.write(optimized.data(),optimized.size());require(bool(out));}
+ std::array<std::int64_t,2> args{5,8};
+ require(oresforge::interpret(program,args)==(lane=="edit"?43:42));
  if(lane=="warm"){
   auto stale=inputs;stale[1].source=other;
   auto [m,s]=pins(stale);
@@ -49,5 +57,5 @@ int main(int argc,char**argv){
   auto changed=build(renamed);require(!changed.reused&&changed.bytes==result.bytes);
  }
  std::ofstream out(argv[4],std::ios::binary);out.write(reinterpret_cast<const char*>(result.bytes.data()),result.bytes.size());require(bool(out));
- std::cout<<"FORGE_BOUND_PROVIDER|"<<lane<<"|"<<(result.reused?"hit":"compiled")<<"|clean-equivalent\n";
+ std::cout<<"FORGE_BOUND_PROVIDER|"<<lane<<"|"<<(result.reused?"hit":"compiled")<<"|same-layout-cold-equivalent\n";
 }

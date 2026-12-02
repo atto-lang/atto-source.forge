@@ -1,6 +1,7 @@
 #include "compiler/persistent_assembly.hpp"
 #include "compiler/scalar_assembly_admission.hpp"
 #include "compiler/frontend.hpp"
+#include "compiler/call_native.hpp"
 #include "compiler/namespace_provider.hpp"
 #include <map>
 #include <set>
@@ -39,10 +40,8 @@ static std::optional<Bytes> read_slot(int root,const std::string& name){
  Bytes b(static_cast<std::size_t>(s.st_size));std::size_t p=0;while(p<b.size()){auto n=read(f.fd,b.data()+p,b.size()-p);require(n>0);p+=static_cast<std::size_t>(n);}
  unsigned char extra;require(read(f.fd,&extra,1)==0);return b;
 }
-static void publish(int root,const std::string& name,const Bytes& b){
- // Separate open-file description serializes cooperating writers.
- Fd lock(openat(root,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));require(lock.fd>=0);
- require(flock(lock.fd,LOCK_EX|LOCK_NB)==0);
+// Caller holds the cooperative exclusive directory lock.
+static void publish_locked(int root,const std::string& name,const Bytes& b){
  require(b.size()>=112&&b.size()<=112+4*1024*1024);
  // Cold rebuild is not permission to replace a symlink, FIFO, hard link
  // or malformed physical slot. Validate again under the writer lock.
@@ -56,6 +55,12 @@ static void publish(int root,const std::string& name,const Bytes& b){
  try{std::size_t p=0;while(p<b.size()){auto n=write(f.fd,b.data()+p,b.size()-p);require(n>0);p+=static_cast<std::size_t>(n);}
  require(fsync(f.fd)==0);require(owns_pending());require(renameat(root,".pending",root,name.c_str())==0);require(fsync(root)==0);}
  catch(...){if(owns_pending())unlinkat(root,".pending",0);throw;}
+}
+
+static void publish(int root,const std::string& name,const Bytes& b){
+ Fd lock(openat(root,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));require(lock.fd>=0);
+ require(flock(lock.fd,LOCK_EX|LOCK_NB)==0);
+ publish_locked(root,name,b);
 }
 
 struct Wipe {Secret value;~Wipe(){OPENSSL_cleanse(value.data(),value.size());}};
@@ -79,7 +84,7 @@ AssemblyBuild compile_cached_assembly(const fs::path& root,std::string_view sour
  Fd dir(open_root(root));struct stat st{};require(fstat(dir.fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&077)==0);
  if(!cold){auto b=read_slot(dir.fd,name);if(b){Secret actual{};std::copy_n(b->begin()+8,32,actual.begin());auto a=hex(actual);require(a[0]==k[0]);
  auto payload=verify(a,*b,secret.value);if(a==k){audit_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}}}
- auto assembly=emit_runtime_asm(parse_runtime_source(std::string(source)),Arch::X86_64);
+ auto assembly=emit_cache_scalar_asm(parse_runtime_source(std::string(source)));
  audit_scalar_assembly(assembly);
  Bytes bytes(assembly.begin(),assembly.end());publish(dir.fd,name,seal(k,bytes,secret.value));return {std::move(bytes),false};
 }
@@ -140,9 +145,99 @@ AssemblyBuild compile_cached_namespace_provider(const fs::path& root,
   Secret actual{};std::copy_n(b->begin()+8,32,actual.begin());auto a=hex(actual);require(a[0]==k[0]);
   auto payload=verify(a,*b,secret.value);if(a==k){audit_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}
  }}
- auto assembly=emit_runtime_asm(*program,Arch::X86_64);
+ auto assembly=emit_cache_scalar_asm(*program);
  audit_scalar_assembly(assembly);
  Bytes bytes(assembly.begin(),assembly.end());publish(dir.fd,slot,seal(k,bytes,secret.value));
  return {std::move(bytes),false};
+}
+
+namespace {
+constexpr std::size_t LinkedLimit=4u*1024u*1024u, ObjectLimit=1024u*1024u;
+constexpr std::string_view LinkedMagic="ATTO-FORGE-LINKED-OBJECT-V1";
+using LinkedEntries=std::map<std::string,Bytes>;
+void append_u32(Bytes& out,std::size_t n){
+ require(n<=LinkedLimit);for(int i=3;i>=0;--i)out.push_back(static_cast<std::uint8_t>(n>>(8*i)));
+}
+std::size_t read_u32(std::span<const std::uint8_t>& in){
+ require(in.size()>=4);std::size_t n=0;
+ for(auto v:in.first(4))n=(n<<8)|v;
+ in=in.subspan(4);return n;
+}
+std::span<const std::uint8_t> linked_field(std::span<const std::uint8_t>& in){
+ auto n=read_u32(in);require(n>0&&n<=ObjectLimit&&n<=in.size());
+ auto r=in.first(n);in=in.subspan(n);return r;
+}
+LinkedEntries decode_linked(std::span<const std::uint8_t> in){
+ require(in.size()<=LinkedLimit&&in.size()>=LinkedMagic.size()+4);
+ require(std::equal(LinkedMagic.begin(),LinkedMagic.end(),in.begin()));
+ in=in.subspan(LinkedMagic.size());
+ auto n=read_u32(in);require(n<=65);
+ LinkedEntries entries;
+ for(std::size_t i=0;i<n;++i){
+  auto k=linked_field(in),v=linked_field(in);
+  std::string key(reinterpret_cast<const char*>(k.data()),k.size());
+  require(entries.empty()||entries.rbegin()->first<key);
+  entries.emplace(std::move(key),Bytes(v.begin(),v.end()));
+ }
+ require(in.empty());return entries;
+}
+std::optional<Bytes> encode_linked(const LinkedEntries& entries){
+ if(entries.size()>65)return std::nullopt;
+ Bytes out(LinkedMagic.begin(),LinkedMagic.end());append_u32(out,entries.size());
+ for(const auto& [k,v]:entries){
+  if(k.empty()||v.empty()||k.size()>ObjectLimit||v.size()>ObjectLimit||
+     out.size()+8+k.size()+v.size()>LinkedLimit)return std::nullopt;
+  append_u32(out,k.size());out.insert(out.end(),k.begin(),k.end());
+  append_u32(out,v.size());out.insert(out.end(),v.begin(),v.end());
+ }
+ return out;
+}
+}
+calls::ObjectGeneration compile_cached_linked_objects(const fs::path& root,
+ std::string_view source,std::string_view scope,std::string_view unit,std::string_view compiler,
+ std::string_view toolchain,std::span<const std::uint8_t> record,const Secret& pin,
+ const Secret& master,const LinkedAssembler& assemble,bool cold){
+ if(!assemble)throw std::invalid_argument("assembler required");
+ Wipe secret{ledger_admit(scope,record,pin,master)};
+ // Current compiler-owned checked assembly, never serialized guest IR.
+ auto parts=calls::plan_linked_partitions(source);
+ auto target=digest("linux-x86_64"),config=digest("closed-linked-native-call-objects-v1"),
+  sources=digest("generation-by-exact-assembly-partition-v1"),bindings=digest("checked-local-calls");
+ auto k=encode(Input{"linked-native-object-generation-v1",scope,"source-unit",unit,compiler,toolchain,
+  target,config,sources,bindings,std::nullopt,{}});
+ auto name="slot-"+k.substr(0,1);
+ Fd dir(open_root(root));struct stat st{};require(fstat(dir.fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&077)==0);
+ // One cooperating writer holds a separate descriptor from read through
+ // assembly and publication. This is not monotonic source revision ordering.
+ Fd lock(openat(dir.fd,".",O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC));require(lock.fd>=0);
+ require(flock(lock.fd,LOCK_EX|LOCK_NB)==0);
+ auto old=read_slot(dir.fd,name);LinkedEntries prior;
+ std::optional<Bytes> old_payload;
+ if(!cold&&old){
+  Secret actual{};std::copy_n(old->begin()+8,32,actual.begin());auto a=hex(actual);
+  require(a[0]==k[0]);auto payload=verify(a,*old,secret.value);
+  if(a==k){prior=decode_linked(payload);old_payload=std::move(payload);}
+ }
+ calls::ObjectGeneration result{};LinkedEntries next;
+ std::size_t total=LinkedMagic.size()+4;bool retain=true;
+ for(const auto& part:parts){
+  auto hit=prior.find(part);Bytes bytes;
+  if(hit!=prior.end()){bytes=hit->second;++result.reused;}
+  else{bytes=assemble(part);++result.compiled;}
+  require(!bytes.empty()&&bytes.size()<=ObjectLimit);
+  total+=8+part.size()+bytes.size();
+  if(part.empty()||part.size()>ObjectLimit||total>LinkedLimit){retain=false;next.clear();}
+  if(retain)require(next.emplace(part,bytes).second);
+  result.objects.push_back(std::move(bytes));
+ }
+ if(retain){
+  auto payload=encode_linked(next);require(payload.has_value());
+  if(!old_payload||*old_payload!=*payload)publish_locked(dir.fd,name,seal(k,*payload,secret.value));
+  result.retained=true;
+ }
+ // Oversized successful generations leave the last persisted generation
+ // intact. Caller must link the complete returned object set; no linker
+ // transaction or hostile-signer authority is implied by this receipt.
+ return result;
 }
 }
