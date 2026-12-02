@@ -32,6 +32,21 @@ int main() {
     require(!emit_asm(recursive,oresforge::Arch::X86_64).empty());
     const auto unrelated = parse("fnc f(int n):int{if n eq 0 then return 42; fi return f(n-1);} fnc main():int{return 42;}");
     require(native_stack_envelope(unrelated) == native_stack_envelope(leaf));
+    // Composition regression: new scalar operations use existing value slots,
+    // and do not introduce a native call edge for Integer.rem.
+    const auto local_rem = parse("fnc main():int{const int x=44; return Integer.rem(x,3);}");
+    const auto frame = [](std::size_t nodes) {
+        return 16u + ((8u * (9u + nodes) + 15u) / 16u) * 16u;
+    };
+    require(interpret(local_rem,{}) == 2);
+    require(native_stack_envelope(local_rem) == 32u + frame(local_rem.functions.at(local_rem.entry).nodes.size()));
+    require(!emit_asm(local_rem,oresforge::Arch::X86_64).empty());
+    const auto local_call_rem = parse("fnc leaf():int{return 44;} fnc main():int{const int x=leaf(); return Integer.rem(x,3);}");
+    require(interpret(local_call_rem,{}) == 2);
+    require(local_call_rem.functions.size() == 2);
+    require(native_stack_envelope(local_call_rem) == 32u + frame(local_call_rem.functions.at(local_call_rem.entry).nodes.size()) +
+            frame(local_call_rem.functions.at(local_call_rem.entry == 0 ? 1 : 0).nodes.size()));
+    require(!emit_asm(local_call_rem,oresforge::Arch::X86_64).empty());
     bool denied = false;
     try { (void)native_stack_envelope(Module{}); }
     catch (const std::runtime_error&) { denied = true; }

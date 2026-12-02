@@ -695,6 +695,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_native_canonical_remainder
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_remainder.py"
+        "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_canonical_remainder PROPERTIES TIMEOUT 180 LABELS "native;arithmetic;parity")
     add_test(NAME oresforge_native_scalar_abi_allocation
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_scalar_abi_allocation.py"
         --compiler "$<TARGET_FILE:oresforge>")
