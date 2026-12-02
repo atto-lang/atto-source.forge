@@ -321,9 +321,12 @@ class Parser {
               if (!ty) return false;
               if (out_.program.tuple) repeated.boolean_type=*ty;
             } else if (out_.program.tuple && (peek()=="true" || peek()=="false")) {
+              bool boolean=false;
+              const auto value=scalar_value(boolean);
+              if (!value || !boolean) return false;
               repeated.kind=AtomKind::literal;
               repeated.boolean_type=true;
-              repeated.value=eat("true") ? 1 : (eat("false"),0);
+              repeated.value=*value;
             } else if (peek()=="-" ||
                        (!peek().empty() && peek().front()>='0' && peek().front()<='9')) {
               const auto value=number();
@@ -362,8 +365,11 @@ class Parser {
           atom.name=*n;
         }
       } else if (out_.program.tuple && (peek()=="true" || peek()=="false")) {
+        bool boolean=false;
+        const auto value=scalar_value(boolean);
+        if (!value || !boolean) return false;
         atom.kind=AtomKind::literal; atom.boolean_type=true;
-        atom.value=eat("true") ? 1 : (eat("false"),0);
+        atom.value=*value;
       } else if (peek()=="-" ||
                  (!peek().empty() && peek().front()>='0' && peek().front()<='9')) {
         const auto value=number();
