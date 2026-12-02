@@ -137,9 +137,49 @@ with tempfile.TemporaryDirectory(prefix="forge-pattern-parity-") as d:
         if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
             raise RuntimeError(("interior witness/guard",i,expected,result))
     print("FORGE_INTERIOR_DP_GUEST_PASS",len(matrix),"production",a.production_cli)
+    tuples=[
+        ("int,int,int","7,7,8","...(2 of 7), is int","42",42),
+        ("int,int,int","7,8,7","...(2 of 7), is int","42",9),
+        ("int,int","1,2","is int","42",9),
+        ("int,int","1,2","is int, is int, is int","42",9),
+        ("int,int","1,2","is int as val x, is int as val y","x + y",3),
+        ("int","42,","is int as val x","x",42),
+        ("","","...(0 of int)","42",42),
+        ("int","1,","...(0 of int)","42",9),
+        ("int,int","1,2","...(2 of int)","42",42),
+    ]
+    for i,(ty,values,pat,expr,expected) in enumerate(tuples):
+        src=tmp/("tuple-"+str(i)+".atto");cpp=src.with_suffix(".cpp");exe=src.with_suffix(".exe")
+        src.write_text("pub fnc main(): int { val items: Tuple<"+ty+"> = ("+
+            values+"); return match<int> items over on Tuple.of("+pat+") -> "+
+            expr+", on _ -> 9 end; }")
+        if a.production_cli:
+            checked=run([driver,"--check","--list-pattern-v1",str(src)])
+            if (checked.returncode,checked.stdout,checked.stderr)!=(0,b"",b""):
+                raise RuntimeError(("tuple check",i,checked))
+            emitted=run([driver,"--list-pattern-v1",str(src),"-o",str(cpp)])
+            if (emitted.returncode,emitted.stdout,emitted.stderr)!=(0,b"",b"") or not cpp.is_file():
+                raise RuntimeError(("tuple emit",i,emitted))
+        else:
+            emitted=run([driver,str(src)])
+            if emitted.returncode or emitted.stderr: raise RuntimeError(("tuple isolated emit",i,emitted))
+            cpp.write_bytes(emitted.stdout)
+        built=run([a.cxx,"-std=c++20","-Wall","-Wextra","-Werror","-pedantic",
+                   "-I"+str(root/"include"),str(cpp),"-o",str(exe)])
+        if built.returncode: raise RuntimeError(("tuple native build",i,built))
+        result=run([str(exe)])
+        if (result.returncode,result.stdout,result.stderr)!=(0,(str(expected)+"\n").encode(),b""):
+            raise RuntimeError(("tuple mismatch",i,expected,result))
+    print("FORGE_FIXED_INT_TUPLE_GUEST_PASS",len(tuples),"production",a.production_cli)
     if a.production_cli:
         base=(root/"fixtures/list-pattern-guest/list-pattern-rest-60.atto").read_text()
+        tuple_base="pub fnc main(): int { val items: Tuple<int,int> = (7,7); return match<int> items over on Tuple.of(...(2 of 7)) -> 42, on _ -> 9 end; }"
         cases=[
+            ("tuple-rest",tuple_base.replace("...(2 of 7)","..."),"E_PATTERN_SOURCE"),
+            ("tuple-arity",tuple_base.replace("(7,7)","(7)"),"E_PATTERN_SOURCE"),
+            ("tuple-singleton-comma",tuple_base.replace("Tuple<int,int>","Tuple<int>").replace("(7,7)","(7)"),"E_PATTERN_SOURCE"),
+            ("tuple-repeat-capture",tuple_base.replace("...(2 of 7)","...(0 of int as val x)"),"E_PATTERN_BINDING"),
+            ("tuple-nonint",tuple_base.replace("Tuple<int,int>","Tuple<int,bool>"),"E_UNSUPPORTED"),
             ("duplicate",base.replace("as val b","as val a"),"E_PATTERN_BINDING"),
             ("unbound",base.replace("a + b + c","a + missing + c"),"E_PATTERN_BINDING"),
             ("wrong-type",base.replace("is int as val b","is bool as val b"),"E_UNSUPPORTED"),
