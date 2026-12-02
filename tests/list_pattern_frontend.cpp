@@ -117,6 +117,16 @@ int main() {
       "when a > 0 -> a + b, on _ -> 0 end; }";
   assert(p::compile(guard).ok());
 
+  const std::string tuple=
+      "pub fnc main(): int { val items: Tuple<int,int> = (7,7); "
+      "return match<int> items over on Tuple.of(...(2 of 7)) -> 42, on _ -> 9 end; }";
+  assert(p::compile(tuple).ok());
+  fail(substitute(tuple,"...(2 of 7)","..."),p::Error::source);
+  fail(substitute(tuple,"(7,7)","(7)"),p::Error::source);
+  fail(substitute(tuple,"...(2 of 7)","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(tuple,"Tuple<int,int>","Tuple<int,bool>"),p::Error::unsupported);
+  assert(!p::is_candidate("pub fnc main(): int { val a: Tuple<int,int> = (1,2); return 42; }"));
+
   // Bounded denial: no user string or bytecode is ever embedded in generated C++.
   fail(std::string(base)+std::string(17*1024,'x'),p::Error::budget);
 }
