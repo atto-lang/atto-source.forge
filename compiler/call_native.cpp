@@ -224,7 +224,7 @@ class Parser {
       if(at_<text_.size() && text_[at_]=='=') ++at_;
     } else if (c=='^' && at_<text_.size() && text_[at_]=='^') {
       ++at_;
-    } else if (std::string_view("()+-*/{}[];:,<>=^?&!").find(c)==std::string_view::npos) {
+    } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos) {
       at_=begin;
       fail("invalid character");
     }
@@ -875,6 +875,17 @@ class Parser {
       const std::string name=identifier();
       const auto binding=std::find_if(payload_bindings_.rbegin(),payload_bindings_.rend(),
           [&](const auto& entry){return entry.first==name;});
+      if (take(".")) {
+        if(name!="Integer")fail("unsupported qualified callable");
+        if(binding!=payload_bindings_.rend() || (local_source_>=0 && name==local_name_) ||
+           std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+          fail("Integer remainder intrinsic is shadowed");
+        expect("rem"); expect("(");
+        const int lhs=expr(d+1); expect(",");
+        const int rhs=expr(d+1); expect(")");
+        require_integer(lhs); require_integer(rhs);
+        return add(Kind::Remainder,0,{}, {lhs,rhs});
+      }
       if (!take("(")) {
         if(binding!=payload_bindings_.rend()) {
           const auto kind=current_->nodes.at(static_cast<std::size_t>(binding->second)).kind;
@@ -965,6 +976,12 @@ std::int64_t checked(Kind k,std::int64_t a,std::int64_t b) {
       if(a==std::numeric_limits<std::int64_t>::min() && b==-1)
         throw ArithmeticFailure(ArithmeticStatus::Overflow,"i64 division overflow");
       return a/b;
+    case Kind::Remainder:
+      if(b==0) throw ArithmeticFailure(ArithmeticStatus::DivisionByZero,"i64 remainder by zero");
+      // C++ signed % and x86 idiv are undefined/faulting for MIN/-1.
+      // Every dividend has zero remainder for divisor -1.
+      if(b==-1) return 0;
+      return a%b;
     case Kind::Less: return a<b;
     case Kind::LessEqual: return a<=b;
     case Kind::Greater: return a>b;
@@ -1229,6 +1246,18 @@ struct Native {
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
         out<<"  testq %rdx, %rdx\n  jne "<<variant_target<<"\n";
+    } else if(n.kind==Kind::Remainder) {
+      emit_node(fn,n.children[0]);
+      emit_node(fn,n.children[1]);
+      const auto tag=label++;
+      out<<"  movq "<<value_slot(n.children[1])<<", %r11\n"
+         <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::DivisionByZero)<<", %r9d\n"
+         <<"  testq %r11, %r11\n  je "<<effect_target<<"\n"
+         <<"  cmpq $-1, %r11\n  jne .Lores_rem_safe_"<<tag<<"\n"
+         <<"  xorl %eax, %eax\n  jmp .Lores_rem_done_"<<tag<<"\n"
+         <<".Lores_rem_safe_"<<tag<<":\n  movq "<<value_slot(n.children[0])<<", %rax\n"
+         <<"  cqto\n  idivq %r11\n  movq %rdx, %rax\n"
+         <<".Lores_rem_done_"<<tag<<":\n";
     } else if(n.kind==Kind::Div) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -1418,7 +1447,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -1524,6 +1553,19 @@ void verify(const Module& m) {
           throw std::runtime_error("Boolean Xor intrinsic is shadowed by a source declaration");
       } else if(n.kind==Kind::Equal||n.kind==Kind::NotEqual) {
         if(child_bool(0)!=child_bool(1)) throw std::runtime_error("comparison operand type mismatch");
+      } else if(n.kind==Kind::Remainder) {
+        if(n.value!=0 || child_bool(0)||child_bool(1) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind==Kind::BindResult ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind==Kind::BindResult)
+          throw std::runtime_error("Integer.rem requires two int operands");
+        if(std::any_of(m.functions.begin(),m.functions.end(),
+                       [](const Function& f){return f.name=="Integer";}) ||
+           std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
+          throw std::runtime_error("Integer remainder intrinsic is shadowed");
       } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
