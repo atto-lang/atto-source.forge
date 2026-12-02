@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 
 namespace oresforge::jit::perf {
 
@@ -35,6 +36,18 @@ constexpr std::uint64_t saturating_increment(std::uint64_t value) noexcept {
     return value == std::numeric_limits<std::uint64_t>::max() ? value : value + 1;
 }
 
+struct CounterObservation {
+    std::uint64_t count = 0;
+    bool saturated = false;
+};
+
+// A shared pure transition allows actual machine-width boundary tests.
+constexpr CounterObservation advance_counter(CounterObservation value) noexcept {
+    if (value.count == std::numeric_limits<std::uint64_t>::max()) value.saturated = true;
+    else ++value.count;
+    return value;
+}
+
 enum class Outcome {
     disabled,
     unsampled,
@@ -56,18 +69,26 @@ public:
         const int slot = probe_slot(id);
         if (slot < 0) return Outcome::unknown_probe;
         auto& count = counters_[static_cast<std::size_t>(slot)];
-        count = saturating_increment(count);
+        count = advance_counter(count);
         return Outcome::recorded;
+    }
+
+    // Recorded means admitted; exact until a further increment exceeds MAX.
+    // No reset on disable/enable. Unknown probe is not an observed zero.
+    std::optional<CounterObservation> observation(std::uint32_t id) const noexcept {
+        const int slot = probe_slot(id);
+        if (slot < 0) return std::nullopt;
+        return counters_[static_cast<std::size_t>(slot)];
     }
 
     std::uint64_t count(std::uint32_t id) const noexcept {
         const int slot = probe_slot(id);
-        return slot < 0 ? 0 : counters_[static_cast<std::size_t>(slot)];
+        return slot < 0 ? 0 : counters_[static_cast<std::size_t>(slot)].count;
     }
 
 private:
     bool enabled_;
-    std::array<std::uint64_t, 7> counters_{{}};
+    std::array<CounterObservation, 7> counters_{{}};
 };
 
 } // namespace oresforge::jit::perf

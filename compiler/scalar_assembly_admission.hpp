@@ -9,7 +9,7 @@
 namespace oresforge::cache {
 // Closed x86-64 runtime emitter grammar, not a general assembler, source
 // equivalence proof or machine-code verifier. No assembler directives other
-// than the exact fixed header/footer; sequential initialized stack slots.
+// than the exact fixed header/footer; sequential initialized stack slots and immutable incoming ABI registers.
 inline void audit_scalar_assembly(std::string_view input) {
     auto deny=[](){throw std::runtime_error("E_ASM_ADMISSION: restricted scalar assembly");};
     if(input.empty()||input.size()>4*1024*1024||input.back()!='\n')deny();
@@ -34,15 +34,22 @@ inline void audit_scalar_assembly(std::string_view input) {
     };
     exact(".text");exact(".globl oresforge_entry");
     exact(".type oresforge_entry, @function");exact("oresforge_entry:");
-    auto frame=integer(middle(next(),"  subq $",", %rsp"));
-    if(frame<16||frame>32768||frame%16)deny();
+    // Match the current leaf emitter: parameters are read-only registers,
+    // and only computed values occupy initialized stack slots.
+    std::int64_t frame=0;
+    if(pos<lines.size()&&lines[pos].starts_with("  subq $")){
+        frame=integer(middle(next(),"  subq $",", %rsp"));
+        if(frame<16||frame>32768||frame%16)deny();
+    }
     std::int64_t count=0;
     auto load=[&](std::string_view line,std::string_view pre){
-        auto n=integer(middle(line,pre,"(%rsp), %rax"));
+        auto operand=middle(line,pre,", %rax");
+        if(operand=="%rdi"||operand=="%rsi"||operand=="%rdx"||operand=="%rcx")return;
+        auto n=integer(middle(operand,"","(%rsp)"));
         if(n<0||n%8||n/8>=count)deny();
     };
-    auto store=[&](std::string_view line,std::string_view pre){
-        auto n=integer(middle(line,pre,"(%rsp)"));
+    auto store=[&](std::string_view line){
+        auto n=integer(middle(line,"  movq %rax, ","(%rsp)"));
         if(count>=4095||n!=count*8||n>=frame)deny();
         ++count;
     };
@@ -50,26 +57,27 @@ inline void audit_scalar_assembly(std::string_view input) {
         auto line=next();
         if(line.starts_with("  movabs $")){
             (void)integer(middle(line,"  movabs $",", %rax"));
-            store(next(),"  movq %rax, ");
+            store(next());
             continue;
         }
-        bool parameter=false;
-        for(auto pre:{"  movq %rdi, ","  movq %rsi, ","  movq %rdx, ","  movq %rcx, "})
-            if(line.starts_with(pre)){store(line,pre);parameter=true;break;}
-        if(parameter)continue;
         load(line,"  movq ");
         auto op=next();
-        if(op.starts_with("  addq $")){
-            if(integer(middle(op,"  addq $",", %rsp"))!=frame||
-               ((count+1)*8+15)/16*16!=frame)deny();
-            exact("  ret");break;
+        if(op=="  ret"||op.starts_with("  addq $")){
+            if(((count*8+15)/16)*16!=frame)deny();
+            if(frame==0){if(op!="  ret")deny();}
+            else {
+                if(!op.starts_with("  addq $")||
+                   integer(middle(op,"  addq $",", %rsp"))!=frame)deny();
+                exact("  ret");
+            }
+            break;
         }
         if(op.starts_with("  addq "))load(op,"  addq ");
         else if(op.starts_with("  subq "))load(op,"  subq ");
         else if(op.starts_with("  imulq "))load(op,"  imulq ");
         else deny();
         exact("  jo .Loresforge_overflow");
-        store(next(),"  movq %rax, ");
+        store(next());
     }
     exact(".Loresforge_overflow:");exact("  ud2");
     exact(".size oresforge_entry, .-oresforge_entry");

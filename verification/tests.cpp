@@ -750,6 +750,21 @@ int main() {
            "typed helper preserves inclusive bound");
     ensure(calls::interpret(bool_helper,std::array<std::int64_t,1>{128})==0,
            "typed helper rejects out of range");
+    auto mixed_bool=calls::parse(
+      "fnc choose(bool b,int x):int{return b ? x : 7;}"
+      " fnc main():int{return choose(x:42,b:true);}");
+    ensure(calls::interpret(mixed_bool,std::array<std::int64_t,0>{})==42,
+           "Boolean formal type follows named slot binding");
+    auto wrong_bool_formal=mixed_bool;
+    wrong_bool_formal.functions[0].boolean_parameters[0]=false;
+    reject_diagnostic([&] { calls::verify(wrong_bool_formal); },"callable parameter type mismatch");
+    auto short_formal_inventory=mixed_bool;
+    short_formal_inventory.functions[0].boolean_parameters.pop_back();
+    reject_diagnostic([&] { calls::verify(short_formal_inventory); },"invalid callable formal type inventory");
+    auto wrong_named_type=mixed_bool;
+    for(auto& n:wrong_named_type.functions[1].nodes)
+      if(n.kind==calls::Kind::Boolean) n.kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(wrong_named_type); },"int is not a Boolean argument");
     auto wrong_bool_return=bool_helper;
     wrong_bool_return.functions[0].returns_bool=false;
     reject_diagnostic([&] { calls::verify(wrong_bool_return); },"callable int return cannot be Boolean or Result");
