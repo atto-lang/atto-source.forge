@@ -66,14 +66,23 @@ int main() {
        p::Error::binding);
   fail(substitute(std::string(base),"..., is int as val a","..., ..., is int as val a"),
        p::Error::source);
-  fail(substitute(std::string(base),"is int as val b, is int as val c",
-       "is int as val b, ..., is int as val c"),p::Error::unsupported);
+  const auto interior=p::compile(substitute(std::string(base),"is int as val b, is int as val c",
+       "is int as val b, ..., is int as val c"));
+  assert(interior.ok());
+  assert(interior.source.find("std::array<std::array<bool,6>,7> dp{}")!=std::string::npos);
+  assert(interior.source.find("positions[")!=std::string::npos);
   fail(substitute(std::string(base),"List.of(10, 20, 30, 40, 50)",
        "List.of(10, 20,)"),p::Error::source);
   fail(substitute(std::string(base),"..., is int as val a",
        "pattern.of<int>(\"...\"), is int as val a"),p::Error::unsupported);
   fail(substitute(std::string(base),"..., is int as val a",
-       "...(3 of int), is int as val a"),p::Error::unsupported);
+       "...(3 of bool), is int as val a"),p::Error::unsupported);
+  assert(p::compile(substitute(std::string(base),"...",
+       "...(2 of int)")).ok());
+  fail(substitute(std::string(base),"...","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(std::string(base),"...","...(17 of int)"),p::Error::budget);
+  fail(substitute(std::string(base),"...","...(0 of bool)"),p::Error::unsupported);
+  fail(substitute(std::string(base),"...","...(-1 of int)"),p::Error::source);
   fail(substitute(std::string(base),"is int as val b","is bool as val b"),
        p::Error::unsupported);
   fail(substitute(std::string(base),"val items: List<int>","let items: List<int>"),
@@ -107,6 +116,29 @@ int main() {
       "return match<int> items over on List.of(...,is int as val a,is int as val b,...) "
       "when a > 0 -> a + b, on _ -> 0 end; }";
   assert(p::compile(guard).ok());
+
+  const std::string tuple=
+      "pub fnc main(): int { val items: Tuple<int,int> = (7,7); "
+      "return match<int> items over on Tuple.of(...(2 of 7)) -> 42, on _ -> 9 end; }";
+  assert(p::compile(tuple).ok());
+  fail(substitute(tuple,"...(2 of 7)","..."),p::Error::source);
+  fail(substitute(tuple,"(7,7)","(7)"),p::Error::source);
+  fail(substitute(tuple,"...(2 of 7)","...(0 of int as val x)"),p::Error::binding);
+  fail(substitute(tuple,"Tuple<int,int>","Tuple<int,string>"),p::Error::unsupported);
+  fail(substitute(tuple,"Tuple<int,int>","Tuple<int,bool>"),p::Error::type);
+  const std::string typed=
+      "pub fnc main(): int { val items: Tuple<int,bool> = (42,true); "
+      "return match<int> items over on Tuple.of(is int as val x, is bool as val flag) "
+      "when flag eq true -> x, on _ -> 9 end; }";
+  const auto typed_guest=p::compile(typed);
+  assert(typed_guest.ok());
+  assert(typed_guest.source.find("const bool item1=true;")!=std::string::npos);
+  assert(typed_guest.source.find("std::array<")==std::string::npos);
+  fail(substitute(typed,"flag eq true","flag > true"),p::Error::type);
+  fail(substitute(typed,"flag eq true","flag eq 1"),p::Error::type);
+  fail(substitute(typed,"-> x,","-> flag,"),p::Error::type);
+  fail(substitute(typed,"is bool as val flag","is bool as val x"),p::Error::binding);
+  assert(!p::is_candidate("pub fnc main(): int { val a: Tuple<int,int> = (1,2); return 42; }"));
 
   // Bounded denial: no user string or bytecode is ever embedded in generated C++.
   fail(std::string(base)+std::string(17*1024,'x'),p::Error::budget);

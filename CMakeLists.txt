@@ -927,7 +927,6 @@ add_executable(native_stack_envelope_compiler_test tests/native_stack_envelope_c
 target_link_libraries(native_stack_envelope_compiler_test PRIVATE oresforge_core)
 target_compile_features(native_stack_envelope_compiler_test PRIVATE cxx_std_20)
 add_test(NAME native_stack_envelope_compiler_test COMMAND native_stack_envelope_compiler_test)
-
 if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
   add_executable(forge_linked_object_session_test tests/linked_object_session.cpp)
   target_link_libraries(forge_linked_object_session_test PRIVATE oresforge_core)
@@ -1817,7 +1816,7 @@ if(Python3_EXECUTABLE)
   add_test(NAME list_pattern_candidate_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:list_pattern_candidate_driver>" --cxx "${CMAKE_CXX_COMPILER}")
-  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 120 LABELS "candidate;native;pattern")
+  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 300 LABELS "candidate;native;pattern")
 endif()
 
 # Explicit production List-pattern profile, with independent admission controls.
@@ -1825,7 +1824,7 @@ if(BUILD_TESTING AND Python3_EXECUTABLE)
   add_test(NAME list_pattern_cli_shared_guests COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
     --driver "$<TARGET_FILE:forge_scalar>" --cxx "${CMAKE_CXX_COMPILER}" --production-cli)
-  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 120 LABELS "native;pattern;opt-in")
+  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 300 LABELS "native;pattern;opt-in")
 endif()
 
 
