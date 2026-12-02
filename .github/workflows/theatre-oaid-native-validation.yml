@@ -4,6 +4,8 @@ on:
     paths:
       - 'runtime/actor_identity_v1.hpp'
       - 'verification/actor_identity_v1_test.cpp'
+      - 'runtime/actor_identity_encode_v1.hpp'
+      - 'verification/actor_identity_encode_v1_test.cpp'
       - '.github/workflows/theatre-oaid-native-validation.yml'
 permissions:
   contents: read
@@ -34,4 +36,6 @@ jobs:
           pkg-config --modversion icu-uc
           "$CXX" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=undefined -I. verification/actor_identity_v1_test.cpp $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/oaid-test"
           "$RUNNER_TEMP/oaid-test"
-          echo 'NATIVE_HOST_VALIDATOR_ONLY; compiled Atto guests NOT_EXECUTED'
+          "$CXX" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=undefined -I. verification/actor_identity_encode_v1_test.cpp $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/oaid-encode-test"
+          "$RUNNER_TEMP/oaid-encode-test"
+          echo 'NATIVE_HOST_CODEC_ONLY; compiled Atto guests NOT_EXECUTED'
