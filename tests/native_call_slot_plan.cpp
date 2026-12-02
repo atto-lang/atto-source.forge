@@ -49,4 +49,34 @@ int main() {
     invalid(m,[](Module& x){call(x).actual_labels.clear();},"invalid callable slot permutation");
     invalid(m,[](Module& x){auto& n=x.functions.at(static_cast<std::size_t>(x.entry)).nodes.front();n.formal_sources={0};},"unexpected callable target or slot metadata");
     std::cout<<"FORGE_NATIVE_CALL_SLOT_PLAN_PASS mutations=10 boundaries=30\n";
+    const auto locals=parse("fnc main():int { const x=20; val int y=x+1; return y+y; }");
+    require(interpret(locals,{})==42,"immutable local value");
+    require(!emit_asm(locals,Arch::X86_64).empty(),"immutable local assembly");
+    const auto lazy=parse("fnc main():int { if true then return 42; fi const x=9223372036854775807+1; return x; }");
+    require(interpret(lazy,{})==42,"skipped initializer must not overflow");
+    const auto eager=parse("fnc main():int { const x=9223372036854775807+1; return 42; }");
+    rejects([&]{(void)interpret(eager,{});},"overflow");
+    auto find_local=[](Module& x)->Node& {
+        auto& nodes=x.functions.at(static_cast<std::size_t>(x.entry)).nodes;
+        auto it=std::find_if(nodes.rbegin(),nodes.rend(),[](const Node& n){return n.kind==Kind::IntLocal;});
+        require(it!=nodes.rend(),"missing immutable read");
+        return *it;
+    };
+    invalid(locals,[&](Module& x){find_local(x).value=-1;},"invalid immutable int local source");
+    invalid(locals,[&](Module& x){find_local(x).value=999;},"invalid immutable int local source");
+    invalid(locals,[&](Module& x){find_local(x).value=1;},"immutable int local outside binding continuation");
+
+    const auto nested=parse("fnc main():int { const x=20; const y=x+1; return y+y; }");
+    invalid(nested,[](Module& x){
+        auto& nodes=x.functions.at(static_cast<std::size_t>(x.entry)).nodes;
+        auto binding=std::find_if(nodes.begin(),nodes.end(),[](const Node& n){return n.kind==Kind::BindInt;});
+        require(binding!=nodes.end(),"missing inner binding");
+        // First IntLocal reads outer x inside y's initializer. Referencing
+        // y's own initializer is a forward reference, not an initialized read.
+        auto read=std::find_if(nodes.begin(),nodes.end(),[](const Node& n){return n.kind==Kind::IntLocal;});
+        require(read!=nodes.end(),"missing initializer read");
+        read->value=binding->children[0];
+    },"invalid immutable int local source");
+    std::cout<<"FORGE_IMMUTABLE_LOCAL_IR_PASS mutations=4 boundaries=12\n";
+
 }

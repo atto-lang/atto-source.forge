@@ -130,6 +130,7 @@ class Parser {
   Function* current_=nullptr;
   std::string local_name_;
   int local_source_=-1;
+  std::map<std::string,int> int_locals_;
   std::vector<std::pair<std::string,int>> payload_bindings_;
 
   [[noreturn]] void fail(const char* message) const {
@@ -317,7 +318,7 @@ class Parser {
     names_[name]=index;
     module_.functions.push_back({name,{},{}});
     current_=&module_.functions.back();
-    local_name_.clear(); local_source_=-1; payload_bindings_.clear();
+    local_name_.clear(); local_source_=-1; payload_bindings_.clear(); int_locals_.clear();
     expect("(");
     if (token_.text!=")") {
       do {
@@ -481,7 +482,7 @@ class Parser {
     int expression;
     int yes=-1, no=-1, after=-1;
     bool returning=false, falls=false;
-    bool conditional_return=false;
+    bool conditional_return=false, binding=false;
     std::vector<std::pair<bool,std::int64_t>> selectors{};
   };
   bool flow_boundary() const {
@@ -511,11 +512,35 @@ class Parser {
     return token_.text=="^?" || token_.text=="return?" ||
            token_.text=="^?=" || token_.text=="return?=";
   }
-  int parse_flow(std::vector<Flow>& flows,std::size_t d) {
+  int parse_flow(std::vector<Flow>& flows,std::size_t d,bool allow_bindings=false) {
     depth(d);
     Flow flow{-1};
     const bool prefixed=take("do");
-    if(!prefixed && conditional_marker()) {
+    if(!prefixed && (token_.text=="const" || token_.text=="val")) {
+      if(!allow_bindings || current_->returns_bool)
+        fail("ordinary immutable local requires function-level int callable");
+      next();
+      take("int");
+      const auto name=identifier();
+      if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
+         name=="const" || name=="let" || name=="set" || name=="fnc" ||
+         name=="pub" || name=="define" || name=="if" || name=="then" ||
+         name=="else" || name=="do" || name=="return" || name=="while" ||
+         name=="loop" || name=="break" || name=="continue" ||
+         int_locals_.contains(name) ||
+         std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+        fail("invalid or duplicate immutable int local");
+      expect("=");
+      flow.expression=expr(d+1);
+      require_integer(flow.expression);
+      expect(";");
+      flow.binding=true;
+      if(flow_boundary()) fail("immutable local requires terminal continuation");
+      int_locals_.emplace(name,flow.expression);
+      flow.after=parse_flow(flows,d+1,allow_bindings);
+      int_locals_.erase(name);
+      flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+    } else if(!prefixed && conditional_marker()) {
       const bool explicit_selector=token_.text.back()=='=';
       next();
       std::vector<std::pair<bool,std::int64_t>> selectors;
@@ -565,7 +590,7 @@ class Parser {
       flow.selectors=std::move(selectors);
       flow.falls=true;
       if(!flow_boundary()) {
-        flow.after=parse_flow(flows,d+1);
+        flow.after=parse_flow(flows,d+1,allow_bindings);
         flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
       }
     } else if(prefixed || token_.text=="if") {
@@ -589,7 +614,7 @@ class Parser {
       flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls ||
                  flow.no<0 || flows.at(static_cast<std::size_t>(flow.no)).falls;
       if(flow.falls && !flow_boundary()) {
-        flow.after=parse_flow(flows,d+1);
+        flow.after=parse_flow(flows,d+1,allow_bindings);
         flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
       }
     } else if(take("guard")) {
@@ -608,7 +633,7 @@ class Parser {
       if(flows.at(static_cast<std::size_t>(flow.no)).falls)
         fail("guard_failure_requires_return: scalar guard failure must return from callable");
       expect(braced?"}":"end");
-      flow.yes=parse_flow(flows,d+1);
+      flow.yes=parse_flow(flows,d+1,allow_bindings);
       flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls;
     } else {
       flow.expression=terminal_return(d+1);
@@ -626,7 +651,7 @@ class Parser {
     depth(d);
     Node node=source.at(static_cast<std::size_t>(id));
     for(auto& child:node.children) child=clone_flow_expr(source,child,mapped,d+1);
-    if(node.kind==Kind::OptionPayload || node.kind==Kind::ResultPayload || node.kind==Kind::Local) {
+    if(node.kind==Kind::OptionPayload || node.kind==Kind::ResultPayload || node.kind==Kind::Local || node.kind==Kind::IntLocal) {
       const auto found=mapped.find(static_cast<int>(node.value));
       if(found==mapped.end()) fail("callable continuation has an unbound payload");
       node.value=found->second;
@@ -638,7 +663,7 @@ class Parser {
     return out;
   }
   int lower_flow(const std::vector<Flow>& flows,const std::vector<Node>& source,
-                 int id,std::vector<int> continuation,std::size_t d) {
+                 int id,std::vector<int> continuation,std::size_t d,std::map<int,int> mapped={}) {
     depth(d);
     if(id<0) {
       if(continuation.empty()) fail("unexpected token: callable path requires terminal return");
@@ -646,12 +671,15 @@ class Parser {
       continuation.pop_back();
     }
     const Flow& flow=flows.at(static_cast<std::size_t>(id));
-    std::map<int,int> mapped;
     const int expression=clone_flow_expr(source,flow.expression,mapped,0);
     if(flow.returning) return expression;
+    if(flow.binding) {
+      const int suffix=lower_flow(flows,source,flow.after,continuation,d+1,mapped);
+      return add(Kind::BindInt,0,{}, {expression,suffix});
+    }
     if(flow.after>=0) continuation.push_back(flow.after);
     if(flow.conditional_return) {
-      const int fallback=lower_flow(flows,source,-1,continuation,d+1);
+      const int fallback=lower_flow(flows,source,-1,continuation,d+1,mapped);
       const auto kind=current_->nodes.at(static_cast<std::size_t>(expression)).kind;
       const bool option=kind==Kind::Some || kind==Kind::None ||
                         kind==Kind::OptionCall || kind==Kind::OptionIf;
@@ -670,13 +698,13 @@ class Parser {
       return add(current_->returns_bool?Kind::BoolConditionalReturn:Kind::ConditionalReturn,
                  0,{},std::move(children));
     }
-    const int yes=lower_flow(flows,source,flow.yes,continuation,d+1);
-    const int no=lower_flow(flows,source,flow.no,continuation,d+1);
+    const int yes=lower_flow(flows,source,flow.yes,continuation,d+1,mapped);
+    const int no=lower_flow(flows,source,flow.no,continuation,d+1,mapped);
     return add(current_->returns_bool?Kind::BoolIf:Kind::If,0,{}, {expression,yes,no});
   }
   int terminal_body(std::size_t d) {
     std::vector<Flow> flows;
-    const int root=parse_flow(flows,d);
+    const int root=parse_flow(flows,d,true);
     if(flows.at(static_cast<std::size_t>(root)).falls)
       fail("unexpected token: callable path requires terminal return");
     // The same budgets are applied again to the expanded tree: a source
@@ -881,6 +909,8 @@ class Parser {
           const bool result=kind==Kind::Trap||kind==Kind::ResultCall||kind==Kind::Ok;
           return add(result?Kind::ResultPayload:Kind::OptionPayload,binding->second);
         }
+        if(const auto local=int_locals_.find(name);local!=int_locals_.end())
+          return add(Kind::IntLocal,local->second);
         if(local_source_>=0 && name==local_name_)
           return add(Kind::Local,local_source_);
         auto& params=current_->parameters;
@@ -890,6 +920,7 @@ class Parser {
         return add(bool_formal(*current_,i)?Kind::BoolParameter:Kind::Parameter,static_cast<std::int64_t>(i));
       }
       if(binding!=payload_bindings_.rend())fail("Option payload is not callable");
+      if(int_locals_.contains(name))fail("immutable int local is not callable");
       if(local_source_>=0 && name==local_name_)
         fail("scalar Result local is not callable");
       std::vector<int> args;
@@ -1034,6 +1065,14 @@ struct Evaluator {
     }
     if(n.kind==Kind::Ok)return visit(fn,n.children[0],args,depth,local);
     if(n.kind==Kind::Local)return local.value;
+    if(n.kind==Kind::IntLocal)return local.payloads.at(static_cast<int>(n.value));
+    if(n.kind==Kind::BindInt) {
+      const auto value=visit(fn,n.children[0],args,depth,local);
+      local.payloads.emplace(n.children[0],value);
+      const auto result=visit(fn,n.children[1],args,depth,local);
+      local.payloads.erase(n.children[0]);
+      return result;
+    }
     if(n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)
       return local.payloads.at(static_cast<int>(n.value));
     if(n.kind==Kind::ResultMatch) {
@@ -1161,9 +1200,9 @@ struct Native {
          <<failure<<":\n  xorl %r9d, %r9d\n";
       emit_node(fn,n.children[2]);
       out<<".Lores_result_end_"<<tag<<":\n";
-    } else if(n.kind==Kind::Local||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload) {
+    } else if(n.kind==Kind::Local||n.kind==Kind::IntLocal||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload) {
       out<<"  movq "<<value_slot(static_cast<int>(n.value))<<", %rax\n";
-    } else if(n.kind==Kind::BindResult) {
+    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
     } else if(n.kind==Kind::Trap) {
@@ -1418,7 +1457,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -1431,7 +1470,7 @@ void verify(const Module& m) {
           throw std::runtime_error("callable AST shared node");
       }
       std::size_t size=2;
-      if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
+      if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::IntLocal||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
       else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
@@ -1497,6 +1536,17 @@ void verify(const Module& m) {
       }
       if(n.kind==Kind::Trap && child_bool(0))
         throw std::runtime_error("scalar trap must be an int or Result operand");
+      if(n.kind==Kind::BindInt) {
+        if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
+           n.value!=0 || child_bool(0) || child_bool(1) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
+           result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind==Kind::BindResult ||
+           fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind==Kind::BindResult)
+          throw std::runtime_error("invalid immutable scalar int binding");
+      }
       if(n.kind==Kind::BindResult) {
         if(!fn.returns_scalar_result || i!=static_cast<std::size_t>(fn.result) ||
            fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind!=Kind::ResultCall ||
@@ -1605,6 +1655,21 @@ void verify(const Module& m) {
           if(n.kind==Kind::Trap)throw std::runtime_error("scalar trap must be a terminal Result boundary");
           throw std::runtime_error("scalar Result value requires return or postfix propagation");
         }
+      }
+      if(n.kind==Kind::IntLocal) {
+        if(n.value<0 || static_cast<std::uint64_t>(n.value)>=i)
+          throw std::runtime_error("invalid immutable int local source");
+        bool dominated=false;
+        int current=static_cast<int>(i);
+        for(int owner_id=parent[i];owner_id>=0;owner_id=parent[static_cast<std::size_t>(owner_id)]) {
+          const auto& owner=fn.nodes[static_cast<std::size_t>(owner_id)];
+          if(owner.kind==Kind::BindInt && owner.children[0]==n.value && owner.children[1]==current) {
+            dominated=true;
+            break;
+          }
+          current=owner_id;
+        }
+        if(!dominated)throw std::runtime_error("immutable int local outside binding continuation");
       }
       if(n.kind==Kind::Local) {
         const auto& root=fn.nodes[static_cast<std::size_t>(fn.result)];
