@@ -14,7 +14,8 @@
 namespace oresforge::sequence_native {
 class Parser {
   struct Index { bool dynamic; std::int64_t value; };
-  struct Op { Index index; bool write; std::int64_t value; };
+  enum class Sort { None, Asc, Desc };
+  struct Op { Index index; bool write; std::int64_t value; Sort sort=Sort::None; };
   std::vector<std::string> tokens_;
   std::size_t at_=0;
   std::int64_t selected_=0;
@@ -76,8 +77,16 @@ class Parser {
       if(eat("stdio")){
         need(".");need("println");need("(");need(root);
         auto i=index(binding);need(")");need(";");ops_.push_back({i,false,0});
+      }else if(array&&eat("Integer")){
+        need(".");need("sort");need("(");need(root);need(")");need(";");ops_.push_back({{false,0},false,0,Sort::Asc});
       }else if(array&&eat(root)){
-        auto i=index(binding);need("=");auto v=number();need(";");ops_.push_back({i,true,v});
+        if(eat(".")){
+          const auto sort=eat("sort")?Sort::Asc:eat("sort_desc")?Sort::Desc:Sort::None;
+          if(sort==Sort::None)bad();
+          need("(");need(")");need(";");ops_.push_back({{false,0},false,0,sort});
+        }else{
+          auto i=index(binding);need("=");auto v=number();need(";");ops_.push_back({i,true,v});
+        }
       }else bad();
     }
     need(";");need("}");if(at_!=tokens_.size()||ops_.empty())bad();
@@ -109,6 +118,20 @@ class Parser {
       out<<"  movabsq $"<<cells_[i]<<", %rax\n  movq %rax, -"<<(i+2)*8<<"(%rbp)\n";
     for(std::size_t k=0;k<ops_.size();++k){
       const auto& op=ops_[k];
+      if(op.sort!=Sort::None){
+        // Strict adjacent compare-exchanges. Equal keys never swap. Signed
+        // condition codes, not subtraction-based comparison; fixed frame slots.
+        for(std::size_t pass=1;pass<cells_.size();++pass){
+          for(std::size_t j=0;j<cells_.size()-pass;++j){
+            const auto left=(j+2)*8, right=(j+3)*8;
+            const auto label=".Lseq_sort_"+std::to_string(k)+"_"+std::to_string(pass)+"_"+std::to_string(j);
+            out<<"  movq -"<<left<<"(%rbp), %rax\n  movq -"<<right<<"(%rbp), %rdx\n  cmpq %rdx, %rax\n"
+               <<(op.sort==Sort::Asc?"  jle ":"  jge ")<<label<<"\n"
+               <<"  movq %rdx, -"<<left<<"(%rbp)\n  movq %rax, -"<<right<<"(%rbp)\n"<<label<<":\n";
+          }
+        }
+        continue;
+      }
       if(op.index.dynamic)out<<"  movq -8(%rbp), %rax\n";
       else out<<"  movabsq $"<<op.index.value<<", %rax\n";
       out<<"  cmpq $0, %rax\n  jl .Lseq_denied\n  cmpq $"<<cells_.size()<<", %rax\n  jge .Lseq_denied\n";
