@@ -5,7 +5,7 @@
 #include "runtime/durable_retention_quota_v1.hpp"
 #include "runtime/durable_snapshot_v1.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
-#include "runtime/durable_compaction_progress_v1.hpp"
+#include "runtime/durable_compaction_rows_v1.hpp"
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -1017,6 +1017,7 @@ class SqliteCommandInbox final {
       const auto snap=read_verified_snapshot(id,timeline,version(id));
       if(!snap)throw std::runtime_error("COMPACTION_REQUIRES_SNAPSHOT");
       CompactionProgressV1 result{through,0,0};
+      CompactionRowsV1 rows(db_,id.tenant,id.actor,id.slot);
       std::uint64_t last=0;
       for(auto seq=before+1;;++seq){
         const auto turn=validate_settled_turn(id,current,producer,seq,snap->version);
@@ -1024,27 +1025,11 @@ class SqliteCommandInbox final {
         if(r.first_version<=last)throw std::runtime_error("COMPACTION_RANGE_ORDER");
         last=r.last_version;
         verify_exclusive_turn(id,producer,seq,r);
-        {
-          Statement s(db_,"DELETE FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version=? AND ack IS NOT NULL");
-          bind_identity(s,id);s.integer(4,r.first_version);s.step();
-          if(sqlite3_changes(db_)!=static_cast<int>(turn.effects))throw std::runtime_error("COMPACTION_EFFECT_COUNT");
-        }
-        {
-          Statement s(db_,"DELETE FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?");
-          bind_identity(s,id);s.text(4,producer_op(producer,seq));s.step();
-          if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_RECEIPT_COUNT");
-        }
-        {
-          Statement s(db_,"DELETE FROM durable_producer_turns_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=? AND sequence=?");
-          bind_identity(s,id);s.text(4,producer);s.integer(5,seq);s.step();
-          if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_MANIFEST_COUNT");
-        }
+        rows.erase_turn(producer,seq,r.first_version,turn.effects);
         ++result.commands;result.effects+=turn.effects;
         if(seq==through)break;
       }
-      Statement s(db_,"INSERT INTO durable_producer_compaction_v1 VALUES(?,?,?,?,?) ON CONFLICT(tenant,actor,slot,producer) DO UPDATE SET through=excluded.through WHERE durable_producer_compaction_v1.through=?");
-      bind_identity(s,id);s.text(4,producer);s.integer(5,through);s.integer(6,before);s.step();
-      if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_CURSOR_CONFLICT");
+      rows.advance(producer,before,through);
       sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
