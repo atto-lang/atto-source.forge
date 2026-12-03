@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <utility>
 
 namespace oresforge::readonly_native {
 inline constexpr std::string_view marker="// atto-ownership: borrow-default-v1";
@@ -20,9 +21,10 @@ inline bool selected(std::string_view s) {
   return first==marker;
 }
 class Parser {
-  struct Helper { std::string name; bool forward; std::size_t index; };
+  struct Helper { std::string name; bool forward; std::size_t index; std::vector<std::pair<bool,std::size_t>> rest; };
   std::vector<std::string> tokens_;
   std::size_t at_=0;
+  bool borrow_default_=false;
   std::vector<std::string> fields_;
   std::vector<std::int64_t> values_;
   std::vector<Helper> helpers_;
@@ -50,10 +52,18 @@ class Parser {
     if(r.ec!=std::errc{}||r.ptr!=n.data()+n.size())bad();
     return v;
   }
-  std::size_t call(const std::string& owner) {
+  std::size_t call(const std::string& owner,bool allow_bare) {
     auto n=name();auto f=std::find_if(helpers_.begin(),helpers_.end(),[&](const auto& h){return h.name==n;});
     if(f==helpers_.end())bad();
-    need("(");need(owner);need(")");return static_cast<std::size_t>(f-helpers_.begin());
+    need("(");
+    if(peek()=="borrow!")need("borrow!");
+    else if(!allow_bare)bad();
+    need(owner);need(")");return static_cast<std::size_t>(f-helpers_.begin());
+  }
+  void result_type(){if(peek()=="->")need("->");else need(":");need("int");}
+  std::size_t field(const std::string& owner){
+    need(owner);need(".");auto f=name();auto it=std::find(fields_.begin(),fields_.end(),f);
+    if(it==fields_.end())bad();return static_cast<std::size_t>(it-fields_.begin());
   }
   void parse() {
     need("define");need("class");auto cls=name();need("as");
@@ -69,28 +79,39 @@ class Parser {
       if(helpers_.size()>=8)bad();
       need("fnc");auto h=name();
       if(h==cls||std::any_of(helpers_.begin(),helpers_.end(),[&](const auto& f){return f.name==h;}))bad();
-      need("(");need(cls);auto p=name();need(")");need(":");need("int");need("{");need("return");
+      need("(");
+      // Only existing readonly incoming loans may be forwarded bare.
+      // Unmarked programs must opt in explicitly for EVERY formal.
+      if(peek()=="borrow!")need("borrow!");
+      else if(!borrow_default_)bad();
+      need(cls);auto p=name();need(")");result_type();need("{");need("return");
       if(peek()==p){
-        need(p);need(".");auto f=name();auto it=std::find(fields_.begin(),fields_.end(),f);
-        if(it==fields_.end())bad();
-        helpers_.push_back({h,false,static_cast<std::size_t>(it-fields_.begin())});
+        Helper leaf{h,false,field(p),{}};
+        while(peek()=="+"||peek()=="-"){
+          if(leaf.rest.size()>=7)bad();
+          bool sub=pop()=="-";leaf.rest.emplace_back(sub,field(p));
+        }
+        helpers_.push_back(std::move(leaf));
       }else{
-        auto target=call(p);helpers_.push_back({h,true,target});
+        auto target=call(p,true);helpers_.push_back({h,true,target,{}});
       }
       need(";");need("}");
     }
     if(helpers_.empty())bad();
-    need("pub");need("fnc");need("main");need("(");need(")");need(":");need("int");need("{");
-    need("let");auto p=name();need("=");need("new");need(cls);need("(");need(")");need(";");
-    need("return");calls_.push_back(call(p));
+    need("pub");need("fnc");need("main");need("(");need(")");result_type();need("{");
+    need("let");
+    if(peek()==cls&&at_+1<tokens_.size()&&tokens_[at_+1]!="=")need(cls);
+    auto p=name();need("=");need("new");need(cls);need("(");need(")");need(";");
+    need("return");calls_.push_back(call(p,borrow_default_));
     while(peek()=="+"||peek()=="-"){
       if(calls_.size()>=8)bad();
-      subtract_.push_back(pop()=="-");calls_.push_back(call(p));
+      subtract_.push_back(pop()=="-");calls_.push_back(call(p,borrow_default_));
     }
     need(";");need("}");if(at_!=tokens_.size())bad();
   }
   explicit Parser(std::string_view s) {
-    if(!selected(s)||s.size()>65536)bad();
+    borrow_default_=selected(s);
+    if(s.size()>65536)bad();
     oresforge::source::validate_utf8(s);
     // Restrict to ASCII tokens; comments cannot hide Unicode controls or
     // alternate line boundaries. Only line comments are admitted.
@@ -100,8 +121,16 @@ class Parser {
       if(space(c)){++i;continue;}
       if(s.substr(i,2)=="//"){i+=2;while(i<s.size()&&s[i]!='\n'&&s[i]!='\r')++i;continue;}
       auto start=i++;
-      if(letter(c)){while(i<s.size()&&(letter(s[i])||digit(s[i])||s[i]=='_'))++i;}
+      if(letter(c)){
+        while(i<s.size()&&(letter(s[i])||digit(s[i])||s[i]=='_'))++i;
+        // The bang is part of the ownership token only when attached, with
+        // a separator before the operand. No spaced bang or mutable upgrade.
+        if(s.substr(start,i-start)=="borrow"&&i<s.size()&&s[i]=='!'){
+          ++i;if(i>=s.size()||!space(s[i]))bad();
+        }
+      }
       else if(digit(c)){while(i<s.size()&&digit(s[i]))++i;}
+      else if(c=='-'&&i<s.size()&&s[i]=='>')++i;
       else if(std::string_view("{}():;,.=+-").find(c)==std::string_view::npos)bad();
       tokens_.emplace_back(s.substr(start,i-start));
       if(tokens_.size()>1024)bad();
@@ -120,7 +149,12 @@ class Parser {
       for(std::size_t i=0;i<helpers_.size();++i){
         const auto& h=helpers_[i];out<<".Lro_"<<i<<":\n";
         if(h.forward)out<<"  jmp .Lro_"<<h.index<<"\n";
-        else out<<"  movq "<<h.index*8<<"(%rdi), %rax\n  ret\n";
+        else {
+          out<<"  movq "<<h.index*8<<"(%rdi), %rax\n";
+          for(auto [sub,index]:h.rest)
+            out<<"  "<<(sub?"subq":"addq")<<" "<<index*8<<"(%rdi), %rax\n  jo .Lro_overflow\n";
+          out<<"  ret\n";
+        }
       }
       out<<".globl oresforge_entry\n.type oresforge_entry,@function\noresforge_entry:\n  pushq %r12\n  pushq %r13\n  subq $"<<aligned+8<<", %rsp\n  movq %rsp, %r12\n";
       for(std::size_t i=0;i<values_.size();++i)out<<"  movabsq $"<<values_[i]<<", %rax\n  movq %rax, "<<i*8<<"(%r12)\n";
@@ -131,7 +165,13 @@ class Parser {
       for(std::size_t i=0;i<helpers_.size();++i){
         const auto& h=helpers_[i];out<<".Lro_"<<i<<":\n";
         if(h.forward)out<<"  b .Lro_"<<h.index<<"\n";
-        else out<<"  ldr x0, [x0, #"<<h.index*8<<"]\n  ret\n";
+        else if(h.rest.empty())out<<"  ldr x0, [x0, #"<<h.index*8<<"]\n  ret\n";
+        else {
+          out<<"  ldr x9, [x0, #"<<h.index*8<<"]\n";
+          for(auto [sub,index]:h.rest)
+            out<<"  ldr x10, [x0, #"<<index*8<<"]\n  "<<(sub?"subs":"adds")<<" x9, x9, x10\n  b.vs .Lro_overflow\n";
+          out<<"  mov x0, x9\n  ret\n";
+        }
       }
       out<<".globl oresforge_entry\n.type oresforge_entry,%function\noresforge_entry:\n  stp x29, x30, [sp, #-16]!\n  stp x19, x20, [sp, #-16]!\n  sub sp, sp, #"<<aligned<<"\n  mov x19, sp\n";
       for(std::size_t i=0;i<values_.size();++i){arm_const(out,values_[i]);out<<"  str x9, [x19, #"<<i*8<<"]\n";}
