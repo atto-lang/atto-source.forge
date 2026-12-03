@@ -1,0 +1,14 @@
+define class Data as
+  pub let int x = 20;
+  pub let int y = 22;
+end
+fnc sum_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+  return a.x + b.y + c.x + d.y - e.x - f.y;
+}
+fnc forward_six(borrow! Data a, borrow! Data b, borrow! Data c, borrow! Data d, borrow! Data e, borrow! Data f) -> int {
+  return sum_six(a, b, c, d, e, f);
+}
+pub fnc main() -> int {
+  let Data data = new Data();
+  return forward_six(borrow! data, borrow! data, borrow! data, borrow! data, borrow! data, borrow! data);
+}
