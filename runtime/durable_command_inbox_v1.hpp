@@ -3,7 +3,7 @@
 // The matching Java/LLVM path uses the same big-endian batch framing.
 #include <sqlite3.h>
 #include "runtime/durable_retention_quota_v1.hpp"
-#include "runtime/durable_snapshot_v1.hpp"
+#include "runtime/durable_journal_chain_v2.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
 #include "runtime/durable_compaction_rows_v1.hpp"
 #include <cstdint>
@@ -251,6 +251,8 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_producers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,timeline TEXT NOT NULL,accepted INTEGER NOT NULL CHECK(accepted>=0),settled INTEGER NOT NULL CHECK(settled>=0 AND settled<=accepted),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producer_turns_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),first_version INTEGER NOT NULL CHECK(first_version>0),last_version INTEGER NOT NULL CHECK(last_version>=first_version),effects INTEGER NOT NULL CHECK(effects BETWEEN 0 AND 16),PRIMARY KEY(tenant,actor,slot,producer,sequence)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producer_compaction_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,through INTEGER NOT NULL CHECK(through>0),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_journal_base_v2(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>=0),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),PRIMARY KEY(tenant,actor,slot)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_snapshots_v2(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version>0),schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 4294967295),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),state BLOB NOT NULL CHECK(length(state)<=1048576),PRIMARY KEY(tenant,actor,slot)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_snapshots_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 16384),schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 4294967295),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),state BLOB NOT NULL CHECK(length(state)<=1048576),PRIMARY KEY(tenant,actor,slot)) STRICT");
       sql("CREATE INDEX IF NOT EXISTS durable_outbox_pending_v1 ON durable_outbox_v1(tenant,actor,slot,first_version,ordinal) WHERE ack IS NULL");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
@@ -733,22 +735,50 @@ class SqliteCommandInbox final {
   }
 
  private:
+  std::optional<JournalBaseV2> read_journal_base(const Identity& id,const std::string& timeline,std::uint64_t head){
+    Statement b(db_,"SELECT timeline,version,anchor,digest FROM durable_journal_base_v2 WHERE tenant=? AND actor=? AND slot=?");
+    bind_identity(b,id);
+    if(b.step()==SQLITE_DONE){
+      Statement orphan(db_,"SELECT 1 FROM durable_snapshots_v2 WHERE tenant=? AND actor=? AND slot=?");
+      bind_identity(orphan,id);if(orphan.step()==SQLITE_ROW)throw std::runtime_error("ORPHAN_JOURNAL_SNAPSHOT");
+      return std::nullopt;
+    }
+    if(timer_key_column(b.value,0)!=timeline||sqlite3_column_type(b.value,1)!=SQLITE_INTEGER)
+      throw std::runtime_error("CORRUPT_JOURNAL_BASE");
+    const auto v=sqlite3_column_int64(b.value,1);
+    if(v<0||static_cast<std::uint64_t>(v)>head)throw std::runtime_error("CORRUPT_JOURNAL_BASE");
+    auto a=owned(b.value,2,32),d=owned(b.value,3,32);
+    if(a.size()!=32||d.size()!=32)throw std::runtime_error("CORRUPT_JOURNAL_BASE");
+    JournalBaseV2 base{static_cast<std::uint64_t>(v),{}};
+    std::copy(a.begin(),a.end(),base.anchor.begin());
+    const auto digest=journal_base_digest_v2(id.tenant,id.actor,id.slot,timeline,base);
+    if(!std::equal(d.begin(),d.end(),digest.begin())||(!base.version&&base.anchor!=journal_genesis_v2(id.tenant,id.actor,id.slot,timeline)))
+      throw std::runtime_error("JOURNAL_BASE_INTEGRITY_FAILURE");
+    Statement prefix(db_,"SELECT 1 FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version<=? LIMIT 1");
+    bind_identity(prefix,id);prefix.integer(4,base.version);
+    if(prefix.step()==SQLITE_ROW)throw std::runtime_error("JOURNAL_PREFIX_PRESENT");
+    Statement legacy(db_,"SELECT 1 FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
+    bind_identity(legacy,id);if(legacy.step()==SQLITE_ROW)throw std::runtime_error("MIXED_SNAPSHOT_FORMAT");
+    return base;
+  }
   std::optional<DurableSnapshotV1> read_verified_snapshot(const Identity& id,const std::string& timeline,std::uint64_t head){
-    Statement s(db_,"SELECT timeline,version,schema,anchor,digest,state FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
+    const auto base=read_journal_base(id,timeline,head);
+    Statement s(db_,base?"SELECT timeline,version,schema,anchor,digest,state FROM durable_snapshots_v2 WHERE tenant=? AND actor=? AND slot=?":"SELECT timeline,version,schema,anchor,digest,state FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
     bind_identity(s,id);
-    if(s.step()==SQLITE_DONE)return std::nullopt;
+    if(s.step()==SQLITE_DONE){if(base)throw std::runtime_error("MISSING_INCREMENTAL_SNAPSHOT");return std::nullopt;}
     if(timer_key_column(s.value,0)!=timeline)throw std::runtime_error("SNAPSHOT_TIMELINE_CONFLICT");
     if(sqlite3_column_type(s.value,1)!=SQLITE_INTEGER||sqlite3_column_type(s.value,2)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_SNAPSHOT");
     const auto v=sqlite3_column_int64(s.value,1),schema=sqlite3_column_int64(s.value,2);
-    if(v<1||static_cast<std::uint64_t>(v)>head||static_cast<std::uint64_t>(v)>snapshot_max_events_v1||
+    if(v<1||static_cast<std::uint64_t>(v)>head||(!base&&static_cast<std::uint64_t>(v)>snapshot_max_events_v1)||(base&&static_cast<std::uint64_t>(v)<base->version)||
        schema<1||static_cast<std::uint64_t>(schema)>UINT32_MAX)throw std::runtime_error("CORRUPT_SNAPSHOT");
     const auto a=owned(s.value,3,32),d=owned(s.value,4,32);
     if(a.size()!=32||d.size()!=32)throw std::runtime_error("CORRUPT_SNAPSHOT");
     DurableSnapshotV1 result{timeline,static_cast<std::uint64_t>(v),static_cast<std::uint32_t>(schema),{},{},owned(s.value,5,snapshot_max_bytes_v1)};
     std::copy(a.begin(),a.end(),result.anchor.begin());std::copy(d.begin(),d.end(),result.digest.begin());
     if(s.step()!=SQLITE_DONE)throw std::runtime_error("CORRUPT_SNAPSHOT");
-    if(journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,result.version)!=result.anchor||
-       snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,result.version,result.schema,result.anchor,result.state)!=result.digest)
+    const auto anchor=base?journal_extend_v2(db_,id.tenant,id.actor,id.slot,timeline,*base,result.version):journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,result.version);
+    const auto digest=base?snapshot_digest_v2(id.tenant,id.actor,id.slot,timeline,result.version,result.schema,result.anchor,result.state):snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,result.version,result.schema,result.anchor,result.state);
+    if(anchor!=result.anchor||digest!=result.digest)
       throw std::runtime_error("SNAPSHOT_INTEGRITY_FAILURE");
     return result;
   }
@@ -770,7 +800,7 @@ class SqliteCommandInbox final {
   DurableSnapshotV1 save_snapshot(const Identity& id,std::uint64_t current,std::uint64_t generation,const std::string& timeline,
                                   std::uint64_t expected,std::uint32_t schema,const std::vector<std::uint8_t>& state){
     verify_id(id,timeline);
-    if(!generation||!expected||expected>snapshot_max_events_v1||!schema||state.size()>snapshot_max_bytes_v1)
+    if(!generation||!expected||expected>INT64_MAX||!schema||state.size()>snapshot_max_bytes_v1)
       throw std::invalid_argument("INVALID_SNAPSHOT");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
@@ -782,9 +812,10 @@ class SqliteCommandInbox final {
         sql("COMMIT");return *prior;
       }
       if(head!=expected||(prior&&prior->version>expected))throw std::runtime_error("VERSION_CONFLICT");
-      auto anchor=journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,expected);
-      auto digest=snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,expected,schema,anchor,state);
-      Statement s(db_,"INSERT INTO durable_snapshots_v1 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state");
+      const auto base=read_journal_base(id,timeline,head);
+      auto anchor=base?journal_extend_v2(db_,id.tenant,id.actor,id.slot,timeline,*base,expected):journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,expected);
+      auto digest=base?snapshot_digest_v2(id.tenant,id.actor,id.slot,timeline,expected,schema,anchor,state):snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,expected,schema,anchor,state);
+      Statement s(db_,base?"INSERT INTO durable_snapshots_v2 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state":"INSERT INTO durable_snapshots_v1 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state");
       bind_identity(s,id);s.text(4,timeline);s.integer(5,expected);s.integer(6,schema);
       s.blob(7,{anchor.begin(),anchor.end()});s.blob(8,{digest.begin(),digest.end()});s.blob(9,state);s.step();
       sql("COMMIT");return {timeline,expected,schema,anchor,digest,state};
@@ -810,6 +841,8 @@ class SqliteCommandInbox final {
     Statement snap(db_,"SELECT timeline FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
     bind_identity(snap,id);
     if(snap.step()==SQLITE_ROW&&timer_key_column(snap.value,0)!=timeline)throw std::runtime_error("SNAPSHOT_TIMELINE_CONFLICT");
+    Statement base(db_,"SELECT timeline FROM durable_journal_base_v2 WHERE tenant=? AND actor=? AND slot=?");
+    bind_identity(base,id);if(base.step()==SQLITE_ROW&&timer_key_column(base.value,0)!=timeline)throw std::runtime_error("JOURNAL_TIMELINE_CONFLICT");
   }
   std::uint64_t compacted_through(const Identity& id,const std::string& producer){
     Statement s(db_,"SELECT through FROM durable_producer_compaction_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=?");
@@ -1031,6 +1064,76 @@ class SqliteCommandInbox final {
       }
       rows.advance(producer,before,through);
       sql("COMMIT");return result;
+    }catch(...){rollback();throw;}
+  }
+
+  // One-way explicit v1 -> v2 migration. Requires a verified current-head
+  // snapshot; no data deletion except replacement of that snapshot format.
+  DurableSnapshotV1 enable_incremental_journal(const Identity& id,std::uint64_t current,std::uint64_t generation,const std::string& timeline){
+    verify_id(id,timeline);if(!generation)throw std::invalid_argument("INVALID_SNAPSHOT_AUTHORITY");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      const auto head=version(id);auto snap=read_verified_snapshot(id,timeline,head);
+      if(!snap)throw std::runtime_error("INCREMENTAL_REQUIRES_SNAPSHOT");
+      if(read_journal_base(id,timeline,head)){sql("COMMIT");return *snap;}
+      if(snap->version!=head)throw std::runtime_error("INCREMENTAL_REQUIRES_CURRENT_SNAPSHOT");
+      JournalBaseV2 base{0,journal_genesis_v2(id.tenant,id.actor,id.slot,timeline)};
+      const auto bd=journal_base_digest_v2(id.tenant,id.actor,id.slot,timeline,base);
+      snap->anchor=journal_extend_v2(db_,id.tenant,id.actor,id.slot,timeline,base,head);
+      snap->digest=snapshot_digest_v2(id.tenant,id.actor,id.slot,timeline,head,snap->schema,snap->anchor,snap->state);
+      {
+        Statement s(db_,"INSERT INTO durable_journal_base_v2 VALUES(?,?,?,?,?,?,?)");
+        bind_identity(s,id);s.text(4,timeline);s.integer(5,0);s.blob(6,{base.anchor.begin(),base.anchor.end()});s.blob(7,{bd.begin(),bd.end()});s.step();
+      }
+      {
+        Statement s(db_,"INSERT INTO durable_snapshots_v2 VALUES(?,?,?,?,?,?,?,?,?)");
+        bind_identity(s,id);s.text(4,timeline);s.integer(5,head);s.integer(6,snap->schema);s.blob(7,{snap->anchor.begin(),snap->anchor.end()});s.blob(8,{snap->digest.begin(),snap->digest.end()});s.blob(9,snap->state);s.step();
+      }
+      {
+        Statement s(db_,"DELETE FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
+        bind_identity(s,id);s.step();if(sqlite3_changes(db_)!=1)throw std::runtime_error("SNAPSHOT_MIGRATION_CONFLICT");
+      }
+      sql("COMMIT");return *snap;
+    }catch(...){rollback();throw;}
+  }
+  // Only a prefix unreferenced by all known retained receipts/effects may be
+  // removed. A legacy command or consumed timer may pin the prefix forever.
+  // The base and deletion commit together; never reset the logical head.
+  JournalBaseV2 truncate_journal(const Identity& id,std::uint64_t current,std::uint64_t generation,const std::string& timeline,std::uint64_t expected,std::uint64_t through){
+    verify_id(id,timeline);
+    if(!generation||expected>through||through>INT64_MAX)throw std::invalid_argument("INVALID_JOURNAL_TRUNCATION");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      const auto head=version(id);const auto base=read_journal_base(id,timeline,head);
+      if(!base)throw std::runtime_error("INCREMENTAL_JOURNAL_REQUIRED");
+      const auto snap=read_verified_snapshot(id,timeline,head);
+      if(!snap||through>snap->version)throw std::runtime_error("TRUNCATION_SNAPSHOT_COVERAGE");
+      if(through==base->version){sql("COMMIT");return *base;}
+      if(expected!=base->version||through<expected||through-expected>256)throw std::runtime_error("JOURNAL_TRUNCATION_CONFLICT");
+      // Reject malformed references as well as live references into the prefix.
+      const char* guards[]={
+        "SELECT 1 FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND (typeof(first_version)<>'integer' OR typeof(last_version)<>'integer' OR first_version<=? OR last_version<first_version) LIMIT 1",
+        "SELECT 1 FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=2 AND (typeof(first_version)<>'integer' OR typeof(last_version)<>'integer' OR first_version<=? OR last_version<first_version) LIMIT 1",
+        "SELECT 1 FROM durable_producer_turns_v1 WHERE tenant=? AND actor=? AND slot=? AND (first_version<=? OR last_version<first_version) LIMIT 1",
+        "SELECT 1 FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version<=? LIMIT 1"};
+      for(const auto* q:guards){Statement s(db_,q);bind_identity(s,id);s.integer(4,through);if(s.step()==SQLITE_ROW)throw std::runtime_error("JOURNAL_PREFIX_REFERENCED");}
+      JournalBaseV2 next{through,journal_extend_v2(db_,id.tenant,id.actor,id.slot,timeline,*base,through)};
+      const auto digest=journal_base_digest_v2(id.tenant,id.actor,id.slot,timeline,next);
+      {
+        Statement s(db_,"DELETE FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>? AND version<=?");
+        bind_identity(s,id);s.integer(4,expected);s.integer(5,through);s.step();
+        if(sqlite3_changes(db_)!=static_cast<int>(through-expected))throw std::runtime_error("JOURNAL_TRUNCATION_ROW_COUNT");
+      }
+      {
+        Statement s(db_,"UPDATE durable_journal_base_v2 SET version=?5,anchor=?6,digest=?7 WHERE tenant=?1 AND actor=?2 AND slot=?3 AND timeline=?4 AND version=?8");
+        bind_identity(s,id);s.text(4,timeline);s.integer(5,through);s.blob(6,{next.anchor.begin(),next.anchor.end()});s.blob(7,{digest.begin(),digest.end()});s.integer(8,expected);s.step();
+        if(sqlite3_changes(db_)!=1)throw std::runtime_error("JOURNAL_TRUNCATION_CONFLICT");
+      }
+      // Verify the surviving suffix still produces the exact saved snapshot.
+      if(!read_verified_snapshot(id,timeline,head))throw std::runtime_error("MISSING_INCREMENTAL_SNAPSHOT");
+      sql("COMMIT");return next;
     }catch(...){rollback();throw;}
   }
 
