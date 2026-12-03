@@ -80,7 +80,8 @@ std::vector<std::string> tokenize(std::string_view text) {
       while (at < text.size() && digit(text[at])) ++at;
     } else if (text.substr(at, 2) == "|>" ||
                text.substr(at, 2) == "<|" ||
-               text.substr(at, 2) == "->") {
+               text.substr(at, 2) == "->" ||
+               text.substr(at, 2) == "=>") {
       at += 2;
     } else if (std::string_view{"(){}:.,;+-*/=|"}.find(c) != std::string_view::npos) {
       ++at;
@@ -214,6 +215,15 @@ struct Parser {
               }
             }
             need("|");
+            // This existing immediate tuple stage has an i64 result ABI.
+            // Admit explicit result constraints, never a cast or new closure.
+            if (eat("(")) {
+              if (!eat(":") && !eat("=>")) fail("E_PARSE");
+              if (!eat("int")) fail("E_TYPE");
+              need(")");
+            } else if (eat(":") || eat("=>")) {
+              if (!eat("int")) fail("E_TYPE");
+            }
             need("->");
             auto body = expr(precedence + 1, depth + 1);
             lhs = Expr{Expr::Kind::tuple_pattern, 0, "",
