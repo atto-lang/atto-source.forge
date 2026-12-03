@@ -3,6 +3,7 @@
 // The matching Java/LLVM path uses the same big-endian batch framing.
 #include <sqlite3.h>
 #include "runtime/durable_retention_quota_v1.hpp"
+#include "runtime/durable_retained_bytes_v1.hpp"
 #include "runtime/durable_journal_truncation_rows_v2.hpp"
 #include "runtime/durable_recovery_tail_v1.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
@@ -350,6 +351,9 @@ class SqliteCommandInbox final {
     inbox.integer(6,expected);inbox.blob(7,request);inbox.integer(8,first);
     inbox.integer(9,last);inbox.blob(10,batch);inbox.blob(11,reply);inbox.step();
     append_outbox(id,first,effects,generation);
+    require_retained_bytes_v1(db_,RetainedBytesV1::Command,id.tenant,id.actor);
+    require_retained_bytes_v1(db_,RetainedBytesV1::Event,id.tenant,id.actor);
+    if(!effects.empty())require_retained_bytes_v1(db_,RetainedBytesV1::Outbox,id.tenant,id.actor);
     return {first,last,reply,false};
   }
  public:
@@ -448,6 +452,8 @@ class SqliteCommandInbox final {
       }
       Statement s(db_,"INSERT INTO durable_timers_v1(tenant,actor,slot,timer,due,payload,phase) VALUES(?,?,?,?,?,?,0)");
       bind_timer(s,id,timer);s.integer(5,due);s.blob(6,payload);s.step();
+      if(!retained_bytes_scope_fits_v1(db_,RetainedBytesV1::Timer,id.tenant,&id.actor)||
+         !retained_bytes_scope_fits_v1(db_,RetainedBytesV1::Timer,id.tenant,nullptr)){rollback();return TimerStatus::Full;}
       sql("COMMIT");return TimerStatus::Scheduled;
     }catch(...){rollback();throw;}
   }
@@ -573,6 +579,9 @@ class SqliteCommandInbox final {
       finish.text(5,id.tenant);finish.text(6,id.actor);finish.text(7,id.slot);finish.text(8,timer);finish.step();
       if(sqlite3_changes(db_)!=1)throw std::runtime_error("TIMER_PHASE_CONFLICT");
       append_outbox(id,first,effects,generation);
+      require_retained_bytes_v1(db_,RetainedBytesV1::Timer,id.tenant,id.actor);
+      require_retained_bytes_v1(db_,RetainedBytesV1::Event,id.tenant,id.actor);
+      if(!effects.empty())require_retained_bytes_v1(db_,RetainedBytesV1::Outbox,id.tenant,id.actor);
       sql("COMMIT");return {first,last,reply,false};
     }catch(...){rollback();throw;}
   }
@@ -825,6 +834,7 @@ class SqliteCommandInbox final {
       Statement s(db_,base?"INSERT INTO durable_snapshots_v2 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state":"INSERT INTO durable_snapshots_v1 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state");
       bind_identity(s,id);s.text(4,timeline);s.integer(5,expected);s.integer(6,schema);
       s.blob(7,{anchor.begin(),anchor.end()});s.blob(8,{digest.begin(),digest.end()});s.blob(9,state);s.step();
+      require_retained_bytes_v1(db_,RetainedBytesV1::Snapshot,id.tenant,id.actor);
       sql("COMMIT");return {timeline,expected,schema,anchor,digest,state};
     }catch(...){rollback();throw;}
   }
