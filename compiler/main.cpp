@@ -1,5 +1,6 @@
 #include "compiler/frontend.hpp"
 #include "compiler/readonly_native.hpp"
+#include "compiler/sequence_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/index_declarations_v1.hpp"
@@ -141,6 +142,12 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    // Explicit bounded sequence guest lane; leave existing callable profile unchanged.
+    if (argc==4 && std::string(argv[1])=="emit-sequence-asm") {
+      std::cout<<oresforge::sequence_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]));
+      std::cout.flush();
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-call-asm") {
       const auto arch=oresforge::parse_arch(argv[2]);
       auto program=oresforge::calls::parse(read_file(argv[3]));
@@ -211,7 +218,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
