@@ -107,27 +107,36 @@ class Parser {
     }
     parse();
   }
-  std::string emit()const{
+  std::string emit(bool heap32)const{
     std::ostringstream out;
-    const auto frame=((cells_.size()+1)*8+15)/16*16;
+    const auto frame=heap32?16:((cells_.size()+1)*8+15)/16*16;
     out<<".section .rodata\n.Lseq_fmt:\n  .asciz \"%lld\\n\"\n.text\n"
        <<".Lseq_selector:\n  movabsq $"<<selected_<<", %rax\n  ret\n"
        <<".globl atto_sequence_run\n.hidden atto_sequence_run\n.type atto_sequence_run,@function\natto_sequence_run:\n"
        <<"  pushq %rbp\n  movq %rsp, %rbp\n  subq $"<<frame<<", %rsp\n  movq %rdi, -8(%rbp)\n";
-    for(std::size_t i=0;i<cells_.size();++i)
-      out<<"  movabsq $"<<cells_[i]<<", %rax\n  movq %rax, -"<<(i+2)*8<<"(%rbp)\n";
+    if(heap32)out<<"  movq $"<<cells_.size()*8<<", %rdi\n  call atto_sequence_heap32_acquire@PLT\n  testq %rax, %rax\n  je .Lseq_heap_denied\n  movq %rax, -16(%rbp)\n";
+    for(std::size_t i=0;i<cells_.size();++i){
+      out<<"  movabsq $"<<cells_[i]<<", %rax\n";
+      if(heap32)out<<"  movq -16(%rbp), %rdx\n  movq %rax, "<<i*8<<"(%rdx)\n";
+      else out<<"  movq %rax, -"<<(i+2)*8<<"(%rbp)\n";
+    }
     for(std::size_t k=0;k<ops_.size();++k){
       const auto& op=ops_[k];
       if(op.sort!=Sort::None){
-        // Strict adjacent compare-exchanges. Equal keys never swap. Signed
-        // condition codes, not subtraction-based comparison; fixed frame slots.
+        // Compare adjacent signed i64 cells, without calls or subtraction.
+        // Heap32 uses the live lent span; never address stack cells in this mode.
+        // r8 is caller-saved and no call occurs in the compare-exchange loop.
+        if(heap32)out<<"  movq -16(%rbp), %r8\n";
         for(std::size_t pass=1;pass<cells_.size();++pass){
           for(std::size_t j=0;j<cells_.size()-pass;++j){
-            const auto left=(j+2)*8, right=(j+3)*8;
+            const auto address=[heap32](std::size_t i){
+              return heap32?std::to_string(i*8)+"(%r8)":"-"+std::to_string((i+2)*8)+"(%rbp)";
+            };
+            const auto left=address(j),right=address(j+1);
             const auto label=".Lseq_sort_"+std::to_string(k)+"_"+std::to_string(pass)+"_"+std::to_string(j);
-            out<<"  movq -"<<left<<"(%rbp), %rax\n  movq -"<<right<<"(%rbp), %rdx\n  cmpq %rdx, %rax\n"
+            out<<"  movq "<<left<<", %rax\n  movq "<<right<<", %rdx\n  cmpq %rdx, %rax\n"
                <<(op.sort==Sort::Asc?"  jle ":"  jge ")<<label<<"\n"
-               <<"  movq %rdx, -"<<left<<"(%rbp)\n  movq %rax, -"<<right<<"(%rbp)\n"<<label<<":\n";
+               <<"  movq %rdx, "<<left<<"\n  movq %rax, "<<right<<"\n"<<label<<":\n";
           }
         }
         continue;
@@ -139,22 +148,34 @@ class Parser {
       out<<"  jmp .Lseq_denied\n";
       for(std::size_t i=0;i<cells_.size();++i){
         out<<".Lseq_"<<k<<"_"<<i<<":\n";
-        if(op.write)out<<"  movabsq $"<<op.value<<", %rax\n  movq %rax, -"<<(i+2)*8<<"(%rbp)\n";
-        else out<<"  movq -"<<(i+2)*8<<"(%rbp), %rsi\n  leaq .Lseq_fmt(%rip), %rdi\n  xorl %eax, %eax\n  call printf@PLT\n";
+        if(heap32)out<<"  movq -16(%rbp), %rdx\n";
+        if(op.write){
+          out<<"  movabsq $"<<op.value<<", %rax\n";
+          if(heap32)out<<"  movq %rax, "<<i*8<<"(%rdx)\n";
+          else out<<"  movq %rax, -"<<(i+2)*8<<"(%rbp)\n";
+        }else{
+          if(heap32)out<<"  movq "<<i*8<<"(%rdx), %rsi\n";
+          else out<<"  movq -"<<(i+2)*8<<"(%rbp), %rsi\n";
+          out<<"  leaq .Lseq_fmt(%rip), %rdi\n  xorl %eax, %eax\n  call printf@PLT\n";
+        }
         out<<"  jmp .Lseq_next_"<<k<<"\n";
       }
       out<<".Lseq_next_"<<k<<":\n";
     }
-    out<<"  xorl %eax, %eax\n  leave\n  ret\n.Lseq_denied:\n  movl $10, %eax\n  leave\n  ret\n"
-       <<".size atto_sequence_run, .-atto_sequence_run\n.globl main\n.type main,@function\nmain:\n"
+    if(heap32)out<<"  movq -16(%rbp), %rdi\n  call atto_sequence_heap32_release@PLT\n";
+    out<<"  xorl %eax, %eax\n  leave\n  ret\n.Lseq_denied:\n";
+    if(heap32)out<<"  movq -16(%rbp), %rdi\n  call atto_sequence_heap32_release@PLT\n";
+    out<<"  movl $10, %eax\n  leave\n  ret\n";
+    if(heap32)out<<".Lseq_heap_denied:\n  movl $12, %eax\n  leave\n  ret\n";
+    out<<".size atto_sequence_run, .-atto_sequence_run\n.globl main\n.type main,@function\nmain:\n"
        <<"  subq $8, %rsp\n  call .Lseq_selector\n  movq %rax, %rdi\n  call atto_sequence_run\n  addq $8, %rsp\n  ret\n"
        <<".size main, .-main\n.section .note.GNU-stack,\"\",@progbits\n";
     return out.str();
   }
 public:
-  static std::string compile(std::string_view s,Arch arch){
+  static std::string compile(std::string_view s,Arch arch,bool heap32=false){
     if(arch!=Arch::X86_64)bad();
-    return Parser(s).emit();
+    return Parser(s).emit(heap32);
   }
 };
 }
