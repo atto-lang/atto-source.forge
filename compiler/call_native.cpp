@@ -130,7 +130,11 @@ class Parser {
   Function* current_=nullptr;
   std::string local_name_;
   int local_source_=-1;
-  std::map<std::string,int> int_locals_;
+  struct IntBinding {
+    int source;
+    bool writable;
+  };
+  std::map<std::string, IntBinding, std::less<>> int_locals_;
   std::vector<std::pair<std::string,int>> payload_bindings_;
 
   [[noreturn]] void fail(const char* message) const {
@@ -516,11 +520,16 @@ class Parser {
     depth(d);
     Flow flow{-1};
     const bool prefixed=take("do");
-    if(!prefixed && (token_.text=="const" || token_.text=="val")) {
+    if(!prefixed && (token_.text=="const" || token_.text=="val" || token_.text=="let")) {
       if(!allow_bindings || current_->returns_bool)
         fail("ordinary immutable local requires function-level int callable");
+      const bool writable=token_.text=="let";
       next();
-      take("int");
+      if(writable) {
+        expect("int");
+      } else {
+        take("int");
+      }
       const auto name=identifier();
       if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
          name=="const" || name=="let" || name=="set" || name=="fnc" ||
@@ -536,7 +545,7 @@ class Parser {
       expect(";");
       flow.binding=true;
       if(flow_boundary()) fail("immutable local requires terminal continuation");
-      int_locals_.emplace(name,flow.expression);
+      int_locals_.emplace(name,IntBinding{flow.expression,writable});
       flow.after=parse_flow(flows,d+1,allow_bindings);
       int_locals_.erase(name);
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
@@ -604,18 +613,45 @@ class Parser {
       // A semicolon is only admitted with do, not as an empty statement.
       else if(take(";")) expect("do");
       else if(!take("do")) expect("then");
-      flow.yes=parse_flow(flows,d+1);
-      if(braced) expect("}");
-      if(take("else")) {
-        if(braced) expect("{");
-        flow.no=parse_flow(flows,d+1);
+      const bool explicit_set=take("set");
+      const auto legacy_target=int_locals_.find(token_.text);
+      if(explicit_set || (legacy_target!=int_locals_.end() && legacy_target->second.writable)) {
+        if(!allow_bindings || current_->returns_bool)
+          fail("guarded update requires function-level int callable");
+        const auto name=identifier();
+        const auto binding=int_locals_.find(name);
+        if(binding==int_locals_.end() || !binding->second.writable)
+          fail("guarded update requires a mutable int local");
+        expect("=");
+        const int updated=expr(d+1);
+        require_integer(updated);
+        expect(";");
         expect(braced?"}":"fi");
-      } else if(!braced) expect("fi");
-      flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls ||
-                 flow.no<0 || flows.at(static_cast<std::size_t>(flow.no)).falls;
-      if(flow.falls && !flow_boundary()) {
+        if(flow_boundary()) fail("guarded update requires terminal continuation");
+        const int previous=binding->second.source;
+        const int unchanged=add(Kind::IntLocal,previous);
+        // Bind one new version. The old value is reused and the RHS is
+        // evaluated only when the guard succeeds.
+        flow.expression=add(Kind::If,0,{}, {flow.expression,updated,unchanged});
+        flow.binding=true;
+        binding->second.source=flow.expression;
         flow.after=parse_flow(flows,d+1,allow_bindings);
+        binding->second.source=previous;
         flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+      } else {
+        flow.yes=parse_flow(flows,d+1);
+        if(braced) expect("}");
+        if(take("else")) {
+          if(braced) expect("{");
+          flow.no=parse_flow(flows,d+1);
+          expect(braced?"}":"fi");
+        } else if(!braced) expect("fi");
+        flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls ||
+                   flow.no<0 || flows.at(static_cast<std::size_t>(flow.no)).falls;
+        if(flow.falls && !flow_boundary()) {
+          flow.after=parse_flow(flows,d+1,allow_bindings);
+          flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+        }
       }
     } else if(take("guard")) {
       flow.expression=logical_or(d+1);
@@ -924,7 +960,7 @@ class Parser {
           return add(result?Kind::ResultPayload:Kind::OptionPayload,binding->second);
         }
         if(const auto local=int_locals_.find(name);local!=int_locals_.end())
-          return add(Kind::IntLocal,local->second);
+          return add(Kind::IntLocal,local->second.source);
         if(local_source_>=0 && name==local_name_)
           return add(Kind::Local,local_source_);
         auto& params=current_->parameters;

@@ -2,6 +2,8 @@ name: Native Atto compute and DSP guests
 on:
   pull_request:
     paths:
+      - 'compiler/call_native.cpp'
+      - 'compiler/call_native.hpp'
       - 'fixtures/vrtl-scalars/**'
       - 'verification/vrtl_scalar_native.sh'
       - '.github/workflows/vrtl-scalars-native.yml'
@@ -26,7 +28,7 @@ jobs:
           test "$(git hash-object fixtures/vrtl-scalars/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
           test "$(git hash-object fixtures/vrtl-scalars/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
           test "$(git hash-object fixtures/vrtl-scalars/dsp_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
-          git rev-parse HEAD HEAD^{tree}
+          git rev-parse HEAD 'HEAD^{tree}'
           c++ --version
           cmake --version
       - name: Build native compiler

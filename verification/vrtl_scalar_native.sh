@@ -19,10 +19,28 @@ for name in compute dsp dsp_const_set; do
   if [[ "$name" = dsp_const_set ]]; then entry=dsp; fi
   printf '\npub fnc main(): int { return vrtl_%s_fixture(); }\n' "$entry" >> "$work/$name.atto"
 done
+cat > "$work/guarded_update.atto" <<'ATTO'
+fnc choose(bool enabled): int {
+  let int value = 10;
+  if enabled then set value = value + 2; fi
+  if value eq 12 then value = value + 30; fi
+  return value;
+}
+fnc lazy(int x): int {
+  let int value = 42;
+  if x neq 0 then set value = 9223372036854775807 + x; fi
+  return value;
+}
+pub fnc main(): int {
+  if choose(false) neq 10 then return 1; fi
+  if choose(true) neq 42 then return 2; fi
+  return lazy(0);
+}
+ATTO
 # Execute all lanes independently; preserve failure rather than skip DSP
 # after a compute admission error.
 failures=0
-for name in compute dsp dsp_const_set; do
+for name in compute dsp dsp_const_set guarded_update; do
   # Explicit checks are essential because bash disables errexit in if tests.
   if (set -euo pipefail
       "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.s" || exit 1
@@ -44,3 +62,16 @@ for name in compute dsp dsp_const_set; do
   fi
 done
 test "$failures" = 0
+for body in \
+  'const value = 1; if true then set value = 42; fi return value;' \
+  'let int value = 1; if true then set value = false; fi return value;' \
+  'if true then set missing = 42; fi return 42;' \
+  'let int value = 1; value = 42; return value;'; do
+  printf 'pub fnc main(): int { %s }\n' "$body" > "$work/reject.atto"
+  status=0
+  "$compiler" emit-call-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.err" || status=$?
+  test "$status" = 1
+  test ! -s "$work/reject.s"
+  test -s "$work/reject.err"
+done
+echo 'VRTL_FORGE_GUARDED_UPDATE rejections=4'
