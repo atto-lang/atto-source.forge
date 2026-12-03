@@ -198,7 +198,7 @@ int main(){
       SqliteCommandInbox s(audit_path);
       require(rejects([&]{s.enqueue_timer(id,1,"b",0);}),"scheduled partial receipt rejected");
       require(rejects([&]{s.pump_due_timers(id,1,0);}),"batch malformed receipt rollback");
-      require(s.list_timers(id,1)[0].status==S::Scheduled,"first timer not partially admitted");
+      require(rejects([&]{s.list_timers(id,1);}),"inspection rejects malformed receipt");
     }
     raw_sql(audit_path,"UPDATE durable_timers_v1 SET first_version=NULL WHERE timer='b'");
     {
