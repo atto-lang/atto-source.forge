@@ -2050,7 +2050,7 @@ class Parser {
   }
   [[nodiscard]] std::optional<std::size_t> leading_lambda_body(){
     using Slot=std::pair<std::string_view,std::size_t>;
-    std::vector<Slot> captures,formals_scope;
+    std::vector<Slot> captures;
     std::vector<std::string_view> formals;
     std::vector<std::size_t> effects;
     auto identifier=[&]()->std::optional<std::string_view>{
@@ -2106,7 +2106,7 @@ class Parser {
     auto end=pos_;
     if(begin==end||!take(Kind::semicolon))return std::nullopt;
     if(block&&(!take(Kind::rbrace)||!take(Kind::semicolon)))return std::nullopt;
-    if(!name("return")||!name(callable)||!take(Kind::lparen))return std::nullopt;
+    if(!name("return"))return std::nullopt;
     std::size_t budget=0;
     const std::vector<Slot> empty;
     auto scalar=[&](const auto& self,const std::vector<Slot>& scope,unsigned depth,int min)->std::optional<std::size_t>{
@@ -2140,22 +2140,55 @@ class Parser {
         if(!left)return std::nullopt;
       }
     };
-    for(std::size_t i=0;i<formals.size();++i){
-      if(i&&!take(Kind::comma))return std::nullopt;
-      auto actual=scalar(scalar,empty,0,0);
-      if(!actual)return std::nullopt;
-      formals_scope.emplace_back(formals[i],*actual);effects.push_back(*actual);
-    }
-    if(!take(Kind::rparen)||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
-    const auto terminal=pos_;
-    // Formals shadow captures; capture slots retain the original literal.
-    for(const auto& c:captures)if(!contains(formals_scope,c.first))formals_scope.push_back(c);
-    if(formals_scope.size()>8)return std::nullopt;
-    pos_=begin;budget=0;
-    auto root=scalar(scalar,formals_scope,0,0);
-    if(!root||pos_!=end)return std::nullopt;
-    pos_=terminal;
-    // Even unused actuals must be evaluated once and checked before the body.
+    // Parse the terminal expression in source order. Each call gets its
+    // own argument slots and body instance; never substitute an argument
+    // expression in place of a slot or hoist a later call before an earlier
+    // checked operation. All instances share the same admission budget.
+    std::size_t calls=0;
+    auto terminal_expr=[&](const auto& self,unsigned depth,int min)->std::optional<std::size_t>{
+      if(++budget>128||depth>16)return std::nullopt;
+      std::optional<std::size_t> left;
+      if(take(Kind::lparen)){
+        left=self(self,depth+1,0);
+        if(!left||!take(Kind::rparen))return std::nullopt;
+      }else{
+        if(!name(callable)||!take(Kind::lparen)||++calls>16)return std::nullopt;
+        std::vector<Slot> scope;
+        std::vector<std::size_t> arguments;
+        for(std::size_t i=0;i<formals.size();++i){
+          if(i&&!take(Kind::comma))return std::nullopt;
+          auto actual=scalar(scalar,empty,0,0);
+          if(!actual)return std::nullopt;
+          scope.emplace_back(formals[i],*actual);arguments.push_back(*actual);
+        }
+        if(!take(Kind::rparen))return std::nullopt;
+        const auto resume=pos_;
+        for(const auto& c:captures)if(!contains(scope,c.first))scope.push_back(c);
+        if(scope.size()>8)return std::nullopt;
+        pos_=begin;
+        left=scalar(scalar,scope,0,0);
+        if(!left||pos_!=end)return std::nullopt;
+        pos_=resume;
+        // Preserve checked evaluation even for unused formal parameters.
+        for(auto i=arguments.rbegin();i!=arguments.rend();++i){
+          left=append(Node{Op::sequence,*i,*left,0});
+          if(!left)return std::nullopt;
+        }
+      }
+      for(;;){
+        auto k=current().kind;
+        int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
+        if(precedence<min)return left;
+        if(++budget>128)return std::nullopt;
+        ++pos_;
+        auto rhs=self(self,depth+1,precedence+1);
+        if(!rhs)return std::nullopt;
+        left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
+        if(!left)return std::nullopt;
+      }
+    };
+    auto root=terminal_expr(terminal_expr,0,0);
+    if(!root||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
     for(auto i=effects.rbegin();i!=effects.rend();++i){
       root=append(Node{Op::sequence,*i,*root,0});
       if(!root)return std::nullopt;
