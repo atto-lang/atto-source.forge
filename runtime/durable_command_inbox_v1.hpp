@@ -5,6 +5,7 @@
 #include "runtime/durable_retention_quota_v1.hpp"
 #include "runtime/durable_snapshot_v1.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
+#include "runtime/durable_compaction_progress_v1.hpp"
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -249,6 +250,7 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_outbox_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,first_version INTEGER NOT NULL CHECK(first_version>0),ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 15),destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 128),payload BLOB NOT NULL CHECK(length(payload)<=65536),ack BLOB CHECK(ack IS NULL OR length(ack) BETWEEN 1 AND 4096),PRIMARY KEY(tenant,actor,slot,first_version,ordinal)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,timeline TEXT NOT NULL,accepted INTEGER NOT NULL CHECK(accepted>=0),settled INTEGER NOT NULL CHECK(settled>=0 AND settled<=accepted),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producer_turns_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),first_version INTEGER NOT NULL CHECK(first_version>0),last_version INTEGER NOT NULL CHECK(last_version>=first_version),effects INTEGER NOT NULL CHECK(effects BETWEEN 0 AND 16),PRIMARY KEY(tenant,actor,slot,producer,sequence)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_producer_compaction_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,through INTEGER NOT NULL CHECK(through>0),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_snapshots_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 16384),schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 4294967295),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),state BLOB NOT NULL CHECK(length(state)<=1048576),PRIMARY KEY(tenant,actor,slot)) STRICT");
       sql("CREATE INDEX IF NOT EXISTS durable_outbox_pending_v1 ON durable_outbox_v1(tenant,actor,slot,first_version,ordinal) WHERE ack IS NULL");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
@@ -809,13 +811,24 @@ class SqliteCommandInbox final {
     bind_identity(snap,id);
     if(snap.step()==SQLITE_ROW&&timer_key_column(snap.value,0)!=timeline)throw std::runtime_error("SNAPSHOT_TIMELINE_CONFLICT");
   }
+  std::uint64_t compacted_through(const Identity& id,const std::string& producer){
+    Statement s(db_,"SELECT through FROM durable_producer_compaction_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=?");
+    bind_identity(s,id);s.text(4,producer);
+    if(s.step()==SQLITE_DONE)return 0;
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_int64(s.value,0)<=0)
+      throw std::runtime_error("CORRUPT_COMPACTION_CURSOR");
+    return static_cast<std::uint64_t>(sqlite3_column_int64(s.value,0));
+  }
   std::optional<ProducerProgressV1> read_producer(const Identity& id,const std::string& producer){
     Statement s(db_,"SELECT accepted,settled FROM durable_producers_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=?");
     bind_identity(s,id);s.text(4,producer);
-    if(s.step()==SQLITE_DONE)return std::nullopt;
+    if(s.step()==SQLITE_DONE){
+      if(compacted_through(id,producer)!=0)throw std::runtime_error("ORPHAN_COMPACTION_CURSOR");
+      return std::nullopt;
+    }
     if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_PRODUCER");
     const auto a=sqlite3_column_int64(s.value,0),h=sqlite3_column_int64(s.value,1);
-    if(h<0||a<h)throw std::runtime_error("CORRUPT_PRODUCER");
+    if(h<0||a<h||compacted_through(id,producer)>static_cast<std::uint64_t>(h))throw std::runtime_error("CORRUPT_PRODUCER");
     return ProducerProgressV1{static_cast<std::uint64_t>(a),static_cast<std::uint64_t>(h)};
   }
   std::optional<unsigned> producer_manifest(const Identity& id,const std::string& producer,std::uint64_t sequence,const Receipt* receipt){
@@ -902,6 +915,39 @@ class SqliteCommandInbox final {
     }catch(...){rollback();throw;}
   }
 
+ private:
+  struct SettledTurnV1 { Receipt receipt; unsigned effects; };
+  SettledTurnV1 validate_settled_turn(const Identity& id,std::uint64_t current,const std::string& producer,
+                                      std::uint64_t seq,std::uint64_t snapshot_version){
+    const auto op=producer_op(producer,seq);
+    std::vector<std::uint8_t> request;
+    {
+      Statement row(db_,"SELECT request FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?");
+      bind_identity(row,id);row.text(4,op);
+      if(row.step()!=SQLITE_ROW)throw std::runtime_error("INCOMPLETE_PRODUCER_RECEIPT");
+      request=owned(row.value,0,65536);
+    }
+    auto r=lookup(id,current,op,request);
+    if(!r||r->last_version>snapshot_version)
+      throw std::runtime_error("SETTLEMENT_SNAPSHOT_COVERAGE");
+    const auto expected_effects=producer_manifest(id,producer,seq,&*r);
+    if(!expected_effects)throw std::runtime_error("INCOMPLETE_PRODUCER_MANIFEST");
+    Statement effects(db_,"SELECT first_version,ordinal,ack FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version>=? AND first_version<=? ORDER BY first_version,ordinal LIMIT 17");
+    bind_identity(effects,id);effects.integer(4,r->first_version);effects.integer(5,r->last_version);
+    unsigned ordinal=0;
+    while(effects.step()==SQLITE_ROW){
+      if(ordinal>=16||sqlite3_column_type(effects.value,0)!=SQLITE_INTEGER||
+         sqlite3_column_type(effects.value,1)!=SQLITE_INTEGER||
+         sqlite3_column_int64(effects.value,0)!=static_cast<sqlite3_int64>(r->first_version)||
+         sqlite3_column_int64(effects.value,1)!=ordinal++)
+        throw std::runtime_error("CORRUPT_OUTBOX");
+      if(sqlite3_column_type(effects.value,2)==SQLITE_NULL||owned(effects.value,2,4096).empty())
+        throw std::runtime_error("SETTLEMENT_PENDING_EFFECT");
+    }
+    if(ordinal!=*expected_effects)throw std::runtime_error("INCOMPLETE_PRODUCER_OUTBOX");
+    return {*r,*expected_effects};
+  }
+ public:
   // Trusted settlement assertion from the authenticated producer. This only
   // advances the replay floor; does not delete receipts/events/effects.
   // At most 32 newly settled sequences per transaction.
@@ -919,42 +965,87 @@ class SqliteCommandInbox final {
       const auto snap=read_verified_snapshot(id,timeline,version(id));
       if(!snap)throw std::runtime_error("SETTLEMENT_REQUIRES_SNAPSHOT");
       std::uint64_t previous_last=0;
-      // Validate all newly settled receipts, their journal and every retained
-      // effect receipt. Future deletion needs complete origin manifests.
+      // Validate receipts, contiguous journal and acknowledged effect inventory.
       for(auto seq=p->settled+1;;++seq){
-        const auto op=producer_op(producer,seq);
-        std::vector<std::uint8_t> request;
-        {
-          Statement row(db_,"SELECT request FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?");
-          bind_identity(row,id);row.text(4,op);
-          if(row.step()!=SQLITE_ROW)throw std::runtime_error("INCOMPLETE_PRODUCER_RECEIPT");
-          request=owned(row.value,0,65536);
-        }
-        auto r=lookup(id,current,op,request);
-        if(!r||r->last_version>snap->version||r->first_version<=previous_last)
-          throw std::runtime_error("SETTLEMENT_SNAPSHOT_COVERAGE");
-        previous_last=r->last_version;
-        const auto expected_effects=producer_manifest(id,producer,seq,&*r);
-        if(!expected_effects)throw std::runtime_error("INCOMPLETE_PRODUCER_MANIFEST");
-        Statement effects(db_,"SELECT first_version,ordinal,ack FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version>=? AND first_version<=? ORDER BY first_version,ordinal LIMIT 17");
-        bind_identity(effects,id);effects.integer(4,r->first_version);effects.integer(5,r->last_version);
-        unsigned ordinal=0;
-        while(effects.step()==SQLITE_ROW){
-          if(ordinal>=16||sqlite3_column_type(effects.value,0)!=SQLITE_INTEGER||
-             sqlite3_column_type(effects.value,1)!=SQLITE_INTEGER||
-             sqlite3_column_int64(effects.value,0)!=static_cast<sqlite3_int64>(r->first_version)||
-             sqlite3_column_int64(effects.value,1)!=ordinal++)
-            throw std::runtime_error("CORRUPT_OUTBOX");
-          if(sqlite3_column_type(effects.value,2)==SQLITE_NULL||owned(effects.value,2,4096).empty())
-            throw std::runtime_error("SETTLEMENT_PENDING_EFFECT");
-        }
-        if(ordinal!=*expected_effects)throw std::runtime_error("INCOMPLETE_PRODUCER_OUTBOX");
+        const auto turn=validate_settled_turn(id,current,producer,seq,snap->version);
+        if(turn.receipt.first_version<=previous_last)throw std::runtime_error("SETTLEMENT_SNAPSHOT_COVERAGE");
+        previous_last=turn.receipt.last_version;
         if(seq==through)break;
       }
       Statement s(db_,"UPDATE durable_producers_v1 SET settled=? WHERE tenant=? AND actor=? AND slot=? AND producer=? AND settled=? AND accepted=?");
       s.integer(1,through);s.text(2,id.tenant);s.text(3,id.actor);s.text(4,id.slot);s.text(5,producer);s.integer(6,p->settled);s.integer(7,p->accepted);s.step();
       if(sqlite3_changes(db_)!=1)throw std::runtime_error("PRODUCER_SETTLEMENT_CONFLICT");
       sql("COMMIT");return {p->accepted,through};
+    }catch(...){rollback();throw;}
+  }
+
+ private:
+  void verify_exclusive_turn(const Identity& id,const std::string& producer,std::uint64_t seq,const Receipt& r){
+    // An outbox identity belongs to exactly one event interval. Do not delete
+    // effects if another command, consumed timer or manifest claims that range.
+    {
+      Statement s(db_,"SELECT 1 FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op<>? AND first_version<=? AND last_version>=? LIMIT 1");
+      bind_identity(s,id);s.text(4,producer_op(producer,seq));s.integer(5,r.last_version);s.integer(6,r.first_version);
+      if(s.step()==SQLITE_ROW)throw std::runtime_error("COMPACTION_SHARED_COMMAND_RANGE");
+    }
+    {
+      Statement s(db_,"SELECT 1 FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=2 AND first_version<=? AND last_version>=? LIMIT 1");
+      bind_identity(s,id);s.integer(4,r.last_version);s.integer(5,r.first_version);
+      if(s.step()==SQLITE_ROW)throw std::runtime_error("COMPACTION_SHARED_TIMER_RANGE");
+    }
+    {
+      Statement s(db_,"SELECT 1 FROM durable_producer_turns_v1 WHERE tenant=? AND actor=? AND slot=? AND NOT(producer=? AND sequence=?) AND first_version<=? AND last_version>=? LIMIT 1");
+      bind_identity(s,id);s.text(4,producer);s.integer(5,seq);s.integer(6,r.last_version);s.integer(7,r.first_version);
+      if(s.step()==SQLITE_ROW)throw std::runtime_error("COMPACTION_SHARED_MANIFEST_RANGE");
+    }
+  }
+ public:
+  // Reclaim only settled sequenced receipts and acknowledged outbound rows.
+  // Journal, snapshots, arbitrary-ID commands, timers and replay floor remain.
+  // No network send or callbacks; storage worker only.
+  CompactionProgressV1 compact_producer_receipts(const Identity& id,std::uint64_t current,std::uint64_t generation,
+      const std::string& timeline,const std::string& producer,std::uint64_t expected,std::uint64_t through){
+    verify_producer(id,timeline,producer);
+    if(!generation||through>INT64_MAX||expected>through)throw std::invalid_argument("INVALID_COMPACTION");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      auto p=read_producer(id,producer);if(!p)throw std::runtime_error("UNKNOWN_PRODUCER");
+      const auto before=compacted_through(id,producer);
+      if(!compaction_fits_v1(p->accepted,p->settled,before,expected,through))throw std::runtime_error("COMPACTION_CURSOR_CONFLICT");
+      if(through==before){sql("COMMIT");return {before,0,0};}
+      const auto snap=read_verified_snapshot(id,timeline,version(id));
+      if(!snap)throw std::runtime_error("COMPACTION_REQUIRES_SNAPSHOT");
+      CompactionProgressV1 result{through,0,0};
+      std::uint64_t last=0;
+      for(auto seq=before+1;;++seq){
+        const auto turn=validate_settled_turn(id,current,producer,seq,snap->version);
+        const auto& r=turn.receipt;
+        if(r.first_version<=last)throw std::runtime_error("COMPACTION_RANGE_ORDER");
+        last=r.last_version;
+        verify_exclusive_turn(id,producer,seq,r);
+        {
+          Statement s(db_,"DELETE FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version=? AND ack IS NOT NULL");
+          bind_identity(s,id);s.integer(4,r.first_version);s.step();
+          if(sqlite3_changes(db_)!=static_cast<int>(turn.effects))throw std::runtime_error("COMPACTION_EFFECT_COUNT");
+        }
+        {
+          Statement s(db_,"DELETE FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?");
+          bind_identity(s,id);s.text(4,producer_op(producer,seq));s.step();
+          if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_RECEIPT_COUNT");
+        }
+        {
+          Statement s(db_,"DELETE FROM durable_producer_turns_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=? AND sequence=?");
+          bind_identity(s,id);s.text(4,producer);s.integer(5,seq);s.step();
+          if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_MANIFEST_COUNT");
+        }
+        ++result.commands;result.effects+=turn.effects;
+        if(seq==through)break;
+      }
+      Statement s(db_,"INSERT INTO durable_producer_compaction_v1 VALUES(?,?,?,?,?) ON CONFLICT(tenant,actor,slot,producer) DO UPDATE SET through=excluded.through WHERE durable_producer_compaction_v1.through=?");
+      bind_identity(s,id);s.text(4,producer);s.integer(5,through);s.integer(6,before);s.step();
+      if(sqlite3_changes(db_)!=1)throw std::runtime_error("COMPACTION_CURSOR_CONFLICT");
+      sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
 
