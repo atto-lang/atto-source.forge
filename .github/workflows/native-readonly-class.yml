@@ -1,7 +1,7 @@
 name: Native readonly class ABI exact head
 on:
   pull_request:
-    paths: [compiler/readonly_native.hpp, compiler/main.cpp, .github/workflows/native-readonly-class.yml]
+    paths: [compiler/readonly_native.hpp, compiler/main.cpp, tests/fixtures/canonical-formal-forwarding/**, tests/canonical-formal-forwarding.sh, .github/workflows/native-readonly-class.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -70,3 +70,6 @@ jobs:
             test ! -s "$work/$name.s"
           done
           sha256sum "$work/guest.s" "$work/arm.o"
+
+      - name: Execute canonical explicit readonly formal forwarding
+        run: bash tests/canonical-formal-forwarding.sh "$PWD/build/oresforge"
