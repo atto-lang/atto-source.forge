@@ -3,6 +3,7 @@
 // The matching Java/LLVM path uses the same big-endian batch framing.
 #include <sqlite3.h>
 #include "runtime/durable_retention_quota_v1.hpp"
+#include "runtime/durable_snapshot_v1.hpp"
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -28,6 +29,13 @@ struct OutboxEffect { std::string destination; std::vector<std::uint8_t> payload
 struct OutboxId { std::uint64_t first_version; unsigned ordinal; };
 struct OutboxItem { OutboxId id; OutboxEffect effect; };
 enum class OutboxAck { Recorded, Duplicate };
+struct DurableSnapshotV1 {
+  std::string timeline;
+  std::uint64_t version;
+  std::uint32_t schema;
+  SnapshotDigestV1 anchor,digest;
+  std::vector<std::uint8_t> state;
+};
 
 class SqliteCommandInbox final {
   sqlite3* db_=nullptr;
@@ -237,6 +245,7 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
       sql("CREATE TABLE IF NOT EXISTS durable_timers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,due INTEGER NOT NULL CHECK(due>=0),payload BLOB NOT NULL CHECK(length(payload)<=65536),phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),first_version INTEGER,last_version INTEGER,event_batch BLOB,reply BLOB,PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_outbox_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,first_version INTEGER NOT NULL CHECK(first_version>0),ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 15),destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 128),payload BLOB NOT NULL CHECK(length(payload)<=65536),ack BLOB CHECK(ack IS NULL OR length(ack) BETWEEN 1 AND 4096),PRIMARY KEY(tenant,actor,slot,first_version,ordinal)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_snapshots_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 16384),schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 4294967295),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),state BLOB NOT NULL CHECK(length(state)<=1048576),PRIMARY KEY(tenant,actor,slot)) STRICT");
       sql("CREATE INDEX IF NOT EXISTS durable_outbox_pending_v1 ON durable_outbox_v1(tenant,actor,slot,first_version,ordinal) WHERE ack IS NULL");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_slot_due_v1 ON durable_timers_v1(tenant,actor,slot,phase,due,timer)");
@@ -706,6 +715,65 @@ class SqliteCommandInbox final {
       s.blob(1,receipt);s.text(2,id.tenant);s.text(3,id.actor);s.text(4,id.slot);s.integer(5,delivery.first_version);s.integer(6,delivery.ordinal);s.step();
       if(sqlite3_changes(db_)!=1)throw std::runtime_error("OUTBOX_ACK_CONFLICT");
       sql("COMMIT");return OutboxAck::Recorded;
+    }catch(...){rollback();throw;}
+  }
+
+ private:
+  std::optional<DurableSnapshotV1> read_verified_snapshot(const Identity& id,const std::string& timeline,std::uint64_t head){
+    Statement s(db_,"SELECT timeline,version,schema,anchor,digest,state FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
+    bind_identity(s,id);
+    if(s.step()==SQLITE_DONE)return std::nullopt;
+    if(timer_key_column(s.value,0)!=timeline)throw std::runtime_error("SNAPSHOT_TIMELINE_CONFLICT");
+    if(sqlite3_column_type(s.value,1)!=SQLITE_INTEGER||sqlite3_column_type(s.value,2)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_SNAPSHOT");
+    const auto v=sqlite3_column_int64(s.value,1),schema=sqlite3_column_int64(s.value,2);
+    if(v<1||static_cast<std::uint64_t>(v)>head||static_cast<std::uint64_t>(v)>snapshot_max_events_v1||
+       schema<1||static_cast<std::uint64_t>(schema)>UINT32_MAX)throw std::runtime_error("CORRUPT_SNAPSHOT");
+    const auto a=owned(s.value,3,32),d=owned(s.value,4,32);
+    if(a.size()!=32||d.size()!=32)throw std::runtime_error("CORRUPT_SNAPSHOT");
+    DurableSnapshotV1 result{timeline,static_cast<std::uint64_t>(v),static_cast<std::uint32_t>(schema),{},{},owned(s.value,5,snapshot_max_bytes_v1)};
+    std::copy(a.begin(),a.end(),result.anchor.begin());std::copy(d.begin(),d.end(),result.digest.begin());
+    if(s.step()!=SQLITE_DONE)throw std::runtime_error("CORRUPT_SNAPSHOT");
+    if(journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,result.version)!=result.anchor||
+       snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,result.version,result.schema,result.anchor,result.state)!=result.digest)
+      throw std::runtime_error("SNAPSHOT_INTEGRITY_FAILURE");
+    return result;
+  }
+ public:
+  // Snapshot version is a verified prefix, NOT a producer settlement horizon.
+  // The trusted reducer is responsible for producing the correct state bytes.
+  // No event or receipt is deleted. Caller supplies the durable timeline.
+  std::optional<DurableSnapshotV1> load_snapshot(const Identity& id,std::uint64_t current,std::uint64_t generation,const std::string& timeline){
+    verify_id(id,timeline);
+    if(!generation)throw std::invalid_argument("INVALID_SNAPSHOT_AUTHORITY");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);
+      const auto head=version(id);
+      auto result=read_verified_snapshot(id,timeline,head);
+      sql("COMMIT");return result;
+    }catch(...){rollback();throw;}
+  }
+  DurableSnapshotV1 save_snapshot(const Identity& id,std::uint64_t current,std::uint64_t generation,const std::string& timeline,
+                                  std::uint64_t expected,std::uint32_t schema,const std::vector<std::uint8_t>& state){
+    verify_id(id,timeline);
+    if(!generation||!expected||expected>snapshot_max_events_v1||!schema||state.size()>snapshot_max_bytes_v1)
+      throw std::invalid_argument("INVALID_SNAPSHOT");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);
+      const auto head=version(id);
+      auto prior=read_verified_snapshot(id,timeline,head);
+      if(prior&&prior->version==expected){
+        if(prior->schema!=schema||prior->state!=state)throw std::runtime_error("SNAPSHOT_RETRY_CONFLICT");
+        sql("COMMIT");return *prior;
+      }
+      if(head!=expected||(prior&&prior->version>expected))throw std::runtime_error("VERSION_CONFLICT");
+      auto anchor=journal_anchor_v1(db_,id.tenant,id.actor,id.slot,timeline,expected);
+      auto digest=snapshot_digest_v1(id.tenant,id.actor,id.slot,timeline,expected,schema,anchor,state);
+      Statement s(db_,"INSERT INTO durable_snapshots_v1 VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version,schema=excluded.schema,anchor=excluded.anchor,digest=excluded.digest,state=excluded.state");
+      bind_identity(s,id);s.text(4,timeline);s.integer(5,expected);s.integer(6,schema);
+      s.blob(7,{anchor.begin(),anchor.end()});s.blob(8,{digest.begin(),digest.end()});s.blob(9,state);s.step();
+      sql("COMMIT");return {timeline,expected,schema,anchor,digest,state};
     }catch(...){rollback();throw;}
   }
 
