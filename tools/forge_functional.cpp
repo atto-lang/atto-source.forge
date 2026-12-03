@@ -30,7 +30,7 @@ namespace {
 struct Reject { std::string code; };
 [[noreturn]] void fail(const char* code) { throw Reject{code}; }
 struct Expr {
-  enum class Kind { lit, ref, add, sub, mul, call, tuple, tuple_pattern } kind;
+  enum class Kind { lit, ref, add, sub, mul, call, tuple, tuple_pattern, closed_call } kind;
   i64 number = 0;
   std::string name;
   std::vector<Expr> args;
@@ -78,6 +78,8 @@ std::vector<std::string> tokenize(std::string_view text) {
     } else if (digit(c)) {
       ++at;
       while (at < text.size() && digit(text[at])) ++at;
+    } else if (text.substr(at, 3) == "•") {
+      at += 3;
     } else if (text.substr(at, 2) == "|>" ||
                text.substr(at, 2) == "<|" ||
                text.substr(at, 2) == "->" ||
@@ -95,6 +97,10 @@ struct Parser {
   std::vector<std::string> tokens;
   std::size_t at = 0;
   bool allow_stdio;
+  std::string closed_name;
+  std::vector<Expr> closed_slots;
+  std::optional<Expr> closed_body;
+  unsigned closed_calls = 0;
   explicit Parser(std::string_view s, bool grant) : tokens(tokenize(s)), allow_stdio(grant) {}
   const std::string& peek() const { return tokens.at(at); }
   bool eat(std::string_view tok) {
@@ -111,7 +117,7 @@ struct Parser {
     // ordinary callable symbols, even if it does not implement those effects.
     // Keep this synchronized with atto-spec and the JS/Cranelift subsets.
     static const std::set<std::string> reserved = {
-      "pub","fnc","int","return","val","let","true","false","bool",
+      "pub","fnc","int","return","val","const","let","true","false","bool",
       "actor","unsafe","await","async","susp","suspends","critical",
       "trap","panic","raise","throw","borrow","take","share","copy",
       "drop","pin","rt","io","stdio","process","spawn","select",
@@ -120,6 +126,60 @@ struct Parser {
     if (reserved.contains(result)) fail("E_NAME");
     ++at;
     return result;
+  }
+  bool leading_result() {
+    if (eat("<")) {
+      if (!eat("int")) fail("E_TYPE");
+      need(">");
+      return true;
+    }
+    if (at + 1 < tokens.size() && tokens[at + 1] == "•") {
+      if (!eat("int")) fail("E_TYPE");
+      need("•");
+      return true;
+    }
+    return false;
+  }
+  void check_closed_body(const Expr& e, const std::set<std::string>& params) {
+    if (e.kind == Expr::Kind::lit) return;
+    if (e.kind == Expr::Kind::ref) {
+      if (!params.contains(e.name)) fail("E_SYMBOL");
+      return;
+    }
+    if (e.kind != Expr::Kind::add && e.kind != Expr::Kind::sub &&
+        e.kind != Expr::Kind::mul) fail("E_UNSUPPORTED");
+    for (const auto& arg : e.args) check_closed_body(arg, params);
+  }
+  void parse_closed_binding(const std::vector<Binding>& locals) {
+    auto n = name();
+    if (n == "main" || n == "_") fail("E_NAME");
+    for (const auto& local : locals)
+      if (local.name == n) fail("E_DUP_LOCAL");
+    need("=");
+    if (!leading_result()) fail("E_PARSE");
+    need("|");
+    std::set<std::string> params;
+    if (!eat("|")) {
+      do {
+        std::string p;
+        if (eat("int")) p = name();
+        else { p = name(); need(":"); if (!eat("int")) fail("E_TYPE"); }
+        if (p == "_" || p == "self" || p == "arguments" || !params.insert(p).second)
+          fail("E_DUP_PARAM");
+        if (closed_slots.size() >= 8) fail("E_LIMIT");
+        closed_slots.push_back(Expr{Expr::Kind::ref, 0, std::move(p), {}});
+      } while (eat(","));
+      need("|");
+    }
+    need("->");
+    const bool block = eat("{");
+    if (block) need("return");
+    auto body = expr(0, 0);
+    if (block) { need(";"); need("}"); }
+    need(";");
+    check_closed_body(body, params);
+    closed_name = std::move(n);
+    closed_body = std::move(body);
   }
   std::vector<Expr> arguments(int depth) {
     need("(");
@@ -175,7 +235,15 @@ struct Parser {
       fail("E_TYPE");
     } else {
       std::string symbol = name();
-      if (peek() == "(")
+      if (closed_body && symbol == closed_name) {
+        if (peek() != "(") fail("E_UNSUPPORTED");
+        if (++closed_calls > 16) fail("E_LIMIT");
+        auto args = arguments(depth);
+        if (args.size() != closed_slots.size()) fail("E_ARITY");
+        lhs = Expr{Expr::Kind::closed_call, 0, "",
+          {Expr{Expr::Kind::tuple, 0, "", std::move(args)},
+           Expr{Expr::Kind::tuple, 0, "", closed_slots}, *closed_body}};
+      } else if (peek() == "(")
         lhs = Expr{Expr::Kind::call, 0, std::move(symbol), arguments(depth)};
       else lhs = Expr{Expr::Kind::ref, 0, std::move(symbol), {}};
     }
@@ -191,7 +259,9 @@ struct Parser {
         if (!current_direction.empty() && current_direction != op) fail("E_MIXED_PIPE");
         current_direction = op;
         if (op == "|>") {
-          if (eat("|")) {
+          const bool prefix = leading_result();
+          if (prefix || peek() == "|") {
+            need("|");
             need("(");
             std::vector<Expr> slots;
             std::set<std::string> names;
@@ -217,13 +287,15 @@ struct Parser {
             need("|");
             // This existing immediate tuple stage has an i64 result ABI.
             // Admit explicit result constraints, never a cast or new closure.
-            bool annotated = false;
+            bool annotated = prefix;
             if (eat("(")) {
+              if (annotated) fail("E_PARSE");
               annotated = true;
               if (!eat(":") && !eat("=>")) fail("E_PARSE");
               if (!eat("int")) fail("E_TYPE");
               need(")");
             } else if (eat(":") || eat("=>")) {
+              if (annotated) fail("E_PARSE");
               annotated = true;
               if (!eat("int")) fail("E_TYPE");
             }
@@ -241,6 +313,7 @@ struct Parser {
             continue;
           }
           auto target = name();
+          if (closed_body && target == closed_name) fail("E_UNSUPPORTED");
           auto args = peek() == "(" ? arguments(depth + 1) : std::vector<Expr>{};
           if (args.size() >= 8) fail("E_ARITY");
           args.insert(args.begin(), std::move(lhs));
@@ -273,6 +346,10 @@ struct Parser {
       if (locals.size() >= 4) fail("E_LIMIT");
       locals.push_back(Binding{std::move(n), std::move(v)});
     }
+    if (eat("const")) {
+      if (function_name != "main") fail("E_UNSUPPORTED");
+      parse_closed_binding(locals);
+    }
     while (eat("stdio")) {
       if (!allow_stdio || function_name != "main") fail("E_PERMISSION");
       need(".");
@@ -288,6 +365,11 @@ struct Parser {
     Expr answer = expr(0, 0);
     need(";");
     need("}");
+    if (closed_body && closed_calls == 0) fail("E_UNSUPPORTED");
+    closed_body.reset();
+    closed_name.clear();
+    closed_slots.clear();
+    closed_calls = 0;
     return answer;
   }
   std::vector<Function> parse() {
@@ -336,6 +418,7 @@ void check_expr(const Expr& e, const std::vector<Function>& functions,
                 std::vector<int>& state, const std::set<std::string>& available) {
   switch (e.kind) {
     case Expr::Kind::tuple: fail("E_UNSUPPORTED_TUPLE_VALUE");
+    case Expr::Kind::closed_call:
     case Expr::Kind::tuple_pattern: {
       if (e.args.size() != 3 || e.args[0].kind != Expr::Kind::tuple ||
           e.args[1].kind != Expr::Kind::tuple) fail("E_PATTERN_SHAPE");
@@ -344,7 +427,7 @@ void check_expr(const Expr& e, const std::vector<Function>& functions,
       if (values.size() != slots.size()) fail("E_ARITY");
       // All elements are checked in the outer environment, before bindings exist.
       for (const auto& v : values) check_expr(v, functions, state, available);
-      auto scope = available;
+      auto scope = e.kind == Expr::Kind::closed_call ? std::set<std::string>{} : available;
       for (const auto& slot : slots)
         if (slot.name != "_") scope.insert(slot.name);
       check_expr(e.args[2], functions, state, scope);
@@ -417,13 +500,14 @@ struct Emitter {
                : std::to_string(e.number) + "LL") + ";");
         return id;
       case Expr::Kind::tuple: fail("E_UNSUPPORTED_TUPLE_VALUE");
+      case Expr::Kind::closed_call:
       case Expr::Kind::tuple_pattern: {
         const auto& values = e.args.at(0).args;
         const auto& slots = e.args.at(1).args;
         std::vector<std::string> temps;
         // Explicit sequenced temporaries; even discarded inputs can fail.
         for (const auto& v : values) temps.push_back(expression(v, fn, bindings));
-        auto scope = bindings;
+        auto scope = e.kind == Expr::Kind::closed_call ? std::map<std::string, std::string>{} : bindings;
         for (std::size_t i = 0; i < slots.size(); ++i)
           if (slots[i].name != "_") scope[slots[i].name] = temps[i];
         return expression(e.args.at(2), fn, scope);
