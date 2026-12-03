@@ -255,6 +255,7 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
       sql("CREATE TABLE IF NOT EXISTS durable_timers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,due INTEGER NOT NULL CHECK(due>=0),payload BLOB NOT NULL CHECK(length(payload)<=65536),phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),first_version INTEGER,last_version INTEGER,event_batch BLOB,reply BLOB,PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_timer_receipt_reservations_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,receipt_bytes INTEGER NOT NULL CHECK(receipt_bytes BETWEEN 12 AND 1114112),PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_outbox_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,first_version INTEGER NOT NULL CHECK(first_version>0),ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 15),destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 128),payload BLOB NOT NULL CHECK(length(payload)<=65536),ack BLOB CHECK(ack IS NULL OR length(ack) BETWEEN 1 AND 4096),PRIMARY KEY(tenant,actor,slot,first_version,ordinal)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,timeline TEXT NOT NULL,accepted INTEGER NOT NULL CHECK(accepted>=0),settled INTEGER NOT NULL CHECK(settled>=0 AND settled<=accepted),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_producer_turns_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,sequence INTEGER NOT NULL CHECK(sequence>0),first_version INTEGER NOT NULL CHECK(first_version>0),last_version INTEGER NOT NULL CHECK(last_version>=first_version),effects INTEGER NOT NULL CHECK(effects BETWEEN 0 AND 16),PRIMARY KEY(tenant,actor,slot,producer,sequence)) STRICT");
@@ -386,6 +387,15 @@ class SqliteCommandInbox final {
   static void bind_timer(Statement& s,const Identity& id,const std::string& timer){
     bind_identity(s,id);s.text(4,timer);
   }
+  std::uint64_t timer_receipt_reserve(const Identity& id,const std::string& timer){
+    Statement s(db_,"SELECT receipt_bytes FROM durable_timer_receipt_reservations_v1 WHERE tenant=? AND actor=? AND slot=? AND timer=?");
+    bind_timer(s,id,timer);
+    if(s.step()==SQLITE_DONE)return 0;
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_TIMER_RESERVATION");
+    const auto n=sqlite3_column_int64(s.value,0);
+    if(n<12||n>1114112)throw std::runtime_error("CORRUPT_TIMER_RESERVATION");
+    return static_cast<std::uint64_t>(n);
+  }
   static TimerStatus timer_phase(sqlite3_stmt* s,int col){
     if(sqlite3_column_type(s,col)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_TIMER");
     const auto v=sqlite3_column_int64(s,col);
@@ -433,17 +443,19 @@ class SqliteCommandInbox final {
   }
  public:
   TimerStatus schedule_timer(const Identity& id,std::uint64_t current,const std::string& timer,
-                             std::uint64_t due,const std::vector<std::uint8_t>& payload,std::uint64_t generation=0){
+                             std::uint64_t due,const std::vector<std::uint8_t>& payload,std::uint64_t generation=0,
+                             std::uint64_t receipt_reserve=0){
     verify_id(id,timer);
-    if(due>INT64_MAX||payload.size()>65536)throw std::invalid_argument("INVALID_TIMER_LIMITS");
+    if(due>INT64_MAX||payload.size()>65536||(receipt_reserve&&(receipt_reserve<12||receipt_reserve>1114112)))throw std::invalid_argument("INVALID_TIMER_LIMITS");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
       authority_fence(id,current,generation);
       auto prior=read_timer(id,timer);
       if(prior){
-        if(prior->due!=due||prior->payload!=payload)throw std::runtime_error("TIMER_ID_CONFLICT");
+        if(prior->due!=due||prior->payload!=payload||timer_receipt_reserve(id,timer)!=receipt_reserve)throw std::runtime_error("TIMER_ID_CONFLICT");
         sql("COMMIT");return prior->status;
       }
+      if(timer_receipt_reserve(id,timer)!=0)throw std::runtime_error("ORPHAN_TIMER_RESERVATION");
       if(timer_count(id,false)==256){sql("COMMIT");return TimerStatus::Full;}
       const auto limits=retained_limit_v1(RetainedKindV1::Timer);
       if(!retained_scope_fits_v1(db_,RetainedKindV1::Timer,id.tenant,&id.actor,limits.actor,1)||
@@ -452,6 +464,10 @@ class SqliteCommandInbox final {
       }
       Statement s(db_,"INSERT INTO durable_timers_v1(tenant,actor,slot,timer,due,payload,phase) VALUES(?,?,?,?,?,?,0)");
       bind_timer(s,id,timer);s.integer(5,due);s.blob(6,payload);s.step();
+      if(receipt_reserve){
+        Statement reserve(db_,"INSERT INTO durable_timer_receipt_reservations_v1 VALUES(?,?,?,?,?)");
+        bind_timer(reserve,id,timer);reserve.integer(5,receipt_reserve);reserve.step();
+      }
       if(!retained_bytes_scope_fits_v1(db_,RetainedBytesV1::Timer,id.tenant,&id.actor)||
          !retained_bytes_scope_fits_v1(db_,RetainedBytesV1::Timer,id.tenant,nullptr)){rollback();return TimerStatus::Full;}
       sql("COMMIT");return TimerStatus::Scheduled;
@@ -563,6 +579,8 @@ class SqliteCommandInbox final {
       }
       if(prior->status!=TimerStatus::Queued)throw std::runtime_error("TIMER_NOT_QUEUED");
       const auto batch=encode(events);
+      const auto reserved=timer_receipt_reserve(id,timer);
+      if(reserved&&batch.size()+reply.size()>reserved)throw std::runtime_error("TIMER_RECEIPT_RESERVATION_EXCEEDED");
       if(expected>static_cast<std::uint64_t>(INT64_MAX)-events.size())throw std::invalid_argument("VERSION_EXHAUSTED");
       if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
       require_retained_quota_v1(db_,RetainedKindV1::Event,id.tenant,id.actor,events.size());
