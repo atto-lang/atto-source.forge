@@ -8,7 +8,7 @@ namespace oresforge::runtime::durable {
 // MUST roll back the entire transaction on every exception.
 class CompactionRowsV1 final {
   sqlite3* db_;
-  const std::string& tenant_;const std::string& actor_;const std::string& slot_;
+  const std::string tenant_,actor_,slot_;
   struct Statement {
     sqlite3_stmt* s=nullptr;
     explicit Statement(sqlite3* db,const char* q){
