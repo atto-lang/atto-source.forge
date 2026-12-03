@@ -34,7 +34,7 @@ for style in angle bullet; do
     once(/(std::optional<atto::forge::i64> v\d+\{)7654321(\};)/,'$1b$2');
     once(/std::printf\("%lld\\n", static_cast<long long>\(\*(v\d+)\)\);/,'*out = *$1;');
     writeFileSync(output,text);
-    JS
+JS
     for cxx in g++ clang++; do
       for opt in 0 2 3; do
         "$cxx" -std=c++20 "-O$opt" -I "$root/include" "$work/$id-probe.cpp" "$root/tests/native_leading_scalar_optimizer_driver.cpp" -o "$work/probe"
