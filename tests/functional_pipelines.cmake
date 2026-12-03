@@ -589,3 +589,36 @@ reject_tuple_result(postfix_twice "(4, 2) |> |(a, b)| -> a as <int> as <int>" E_
 reject_tuple_result(postfix_nested "(4, 2) |> |(a, b)| -> (a as <int>)" E_PARSE)
 reject_tuple_result(postfix_unclosed "(4, 2) |> |(a, b)| -> a as <int" E_PARSE)
 message(STATUS "ATTO_FORGE_TUPLE_RESULT_NATIVE_MATRIX=24 guest_runs 12 negative_no_artifacts")
+
+# Accepted unused bindings, helpers, and discarded tuple values must produce
+# warning-clean native C++ without removing eager checked evaluation.
+function(check_discarded_stage name program expected_rc expected_out expected_err)
+  set(stem "${OUT_DIR}/discarded-stage-${name}")
+  file(WRITE "${stem}.atto" "${program}\n")
+  file(REMOVE "${stem}.cpp" "${stem}-0" "${stem}-2")
+  execute_process(COMMAND "${FORGE}" "${stem}.atto" -o "${stem}.cpp"
+    TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0" OR NOT EXISTS "${stem}.cpp" OR NOT "${out}${err}" STREQUAL "")
+    message(FATAL_ERROR "discarded stage ${name}: codegen failed: ${rc} ${err}")
+  endif()
+  foreach(opt IN ITEMS 0 2)
+    execute_process(COMMAND "${CXX}" -std=c++20 "-O${opt}" -Wall -Wextra -Werror -pedantic
+      ${guest_flags} "-I${ROOT}/include" "${stem}.cpp" -o "${stem}-${opt}"
+      TIMEOUT 60 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0")
+      message(FATAL_ERROR "discarded stage ${name}: strict native build failed: ${err}")
+    endif()
+    execute_process(COMMAND "${stem}-${opt}" TIMEOUT 10
+      RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "${expected_rc}" OR NOT "${out}" STREQUAL "${expected_out}" OR NOT "${err}" STREQUAL "${expected_err}")
+      message(FATAL_ERROR "discarded stage ${name}: native outcome mismatch: ${rc} [${out}] [${err}]")
+    endif()
+  endforeach()
+endfunction()
+check_discarded_stage(unused "fnc dead(int ignored): int -> 1; fnc keep(int a, int ignored): int -> a; pub fnc main(): int { val unused = 5; return (40, 1 + 2) |> |(a, _)| -> keep(a, 9); }" 0 "40\n" "")
+check_discarded_stage(call "fnc add(int a, int b): int -> a + b; pub fnc main(): int -> (42, add(1, 2)) |> |(a, _)| -> a;" 0 "42\n" "")
+check_discarded_stage(tuple_overflow "pub fnc main(): int -> (42, 9223372036854775807 + 1) |> |(a, _)| -> a;" 70 "" "E_OVERFLOW\n")
+check_discarded_stage(local_overflow "pub fnc main(): int { val unused = 9223372036854775807 + 1; return 42; }" 70 "" "E_OVERFLOW\n")
+check_discarded_stage(intermediate_positive "pub fnc main(): int -> (922337203685477581, -3) |> |(a, b)| -> a * 10 + b;" 70 "" "E_OVERFLOW\n")
+check_discarded_stage(intermediate_negative "pub fnc main(): int -> (-922337203685477581, 2) |> |(a, b)| -> a * 10 + b;" 70 "" "E_OVERFLOW\n")
+message(STATUS "ATTO_FORGE_DISCARDED_STAGE_NATIVE_MATRIX=12 guest_runs")
