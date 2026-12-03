@@ -100,4 +100,4 @@ jobs:
           fi
           "$CXX" $flags -I. verification/durable_activation_generation_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-generation"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-generation" | tee "$RUNNER_TEMP/forge-generation.log"
-          grep -E '^FORGE_ACTIVATION_GENERATION_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-generation.log"
+          grep -E '^FORGE_ACTIVATION_GENERATION_HOST_PASS\|checks=[0-9]+\|sigkill=1\|guest_atto=0$' "$RUNNER_TEMP/forge-generation.log"
