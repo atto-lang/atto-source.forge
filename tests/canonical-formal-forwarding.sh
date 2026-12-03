@@ -17,7 +17,9 @@ for name in canonical_formal_forward_implicit canonical_formal_forward_explicit;
   clang "$tmp/$name.s" "$tmp/host.c" -o "$tmp/guest"
   timeout 10s "$tmp/guest"
   clang --target=aarch64-linux-gnu -c "$tmp/$name.arm.s" -o "$tmp/$name.arm.o"
-  echo "FORGE_CANONICAL_GUEST_PASS|$name|x86_64=42|arm64=ASSEMBLED_ONLY"
+  aarch64-linux-gnu-gcc -static "$tmp/$name.arm.o" "$tmp/host.c" -o "$tmp/guest.arm"
+  timeout 10s qemu-aarch64 "$tmp/guest.arm"
+  echo "FORGE_CANONICAL_GUEST_PASS|$name|x86_64=42|arm64=QEMU_EXECUTED"
 done
 cmp "$tmp/canonical_formal_forward_implicit.s" "$tmp/canonical_formal_forward_explicit.s"
 cmp "$tmp/canonical_formal_forward_implicit.arm.s" "$tmp/canonical_formal_forward_explicit.arm.s"
@@ -41,4 +43,9 @@ clang "$tmp/overflow.s" "$tmp/host.c" -o "$tmp/overflow"
 rc=0
 (ulimit -c 0; "$tmp/overflow") || rc=$?
 test "$rc" = 132
-echo 'PASS explicit/implicit forwarding, 2 native guests, 2 arm64 objects, six admission controls, overflow trap'
+"$compiler" emit-readonly-asm arm64 "$tmp/overflow.atto" > "$tmp/overflow.arm.s"
+aarch64-linux-gnu-gcc -static "$tmp/overflow.arm.s" "$tmp/host.c" -o "$tmp/overflow.arm"
+rc=0
+(ulimit -c 0; timeout 10s qemu-aarch64 "$tmp/overflow.arm") || rc=$?
+test "$rc" = 133
+echo 'PASS explicit/implicit forwarding, 2 native and 2 QEMU guests, six admission controls, both overflow traps'

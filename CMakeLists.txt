@@ -515,6 +515,19 @@ if(BUILD_TESTING)
   add_test(NAME oresforge_actor_arena_domain_reuse_v1_host
     COMMAND oresforge_actor_arena_domain_reuse_v1)
   set_tests_properties(oresforge_actor_arena_domain_reuse_v1_host PROPERTIES TIMEOUT 60)
+  # Portable scalar collection differential over actual host-owned slots.
+  add_executable(oresforge_collection_inline_actor_arena
+    verification/collection_inline_actor_arena_test.cpp)
+  target_link_libraries(oresforge_collection_inline_actor_arena PRIVATE Threads::Threads)
+  target_include_directories(oresforge_collection_inline_actor_arena PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_collection_inline_actor_arena PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_collection_inline_actor_arena PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_collection_inline_actor_arena_host
+    COMMAND oresforge_collection_inline_actor_arena)
+  set_tests_properties(oresforge_collection_inline_actor_arena_host PROPERTIES TIMEOUT 60 LABELS "host-only;collection-storage")
   # Independent sustained native host-owner lifecycle regression.
   add_executable(oresforge_actor_owner_lifetime_v1
     verification/actor_owner_lifetime_v1_test.cpp)
