@@ -57,8 +57,9 @@ class SqliteCommandInbox final {
     s.text(1,id.tenant);s.text(2,id.actor);s.text(3,id.slot);
   }
   static std::vector<std::uint8_t> owned(sqlite3_stmt* st,int col,std::size_t maximum){
+    if(sqlite3_column_type(st,col)!=SQLITE_BLOB)throw std::runtime_error("CORRUPT_COMMAND_RECORD");
     const int n=sqlite3_column_bytes(st,col);
-    if(sqlite3_column_type(st,col)==SQLITE_NULL||n<0||static_cast<std::size_t>(n)>maximum)
+    if(n<0||static_cast<std::size_t>(n)>maximum)
       throw std::runtime_error("CORRUPT_COMMAND_RECORD");
     const auto* p=static_cast<const std::uint8_t*>(sqlite3_column_blob(st,col));
     if(n==0)return {};
@@ -106,7 +107,7 @@ class SqliteCommandInbox final {
     s.text(1,id.tenant);s.text(2,id.actor);
     if(s.step()==SQLITE_DONE)return 0;
     const auto n=sqlite3_column_int64(s.value,0);
-    if(n<1)throw std::runtime_error("CORRUPT_FENCE");
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||n<1)throw std::runtime_error("CORRUPT_FENCE");
     return static_cast<std::uint64_t>(n);
   }
   std::uint64_t version(const Identity& id){
@@ -114,7 +115,7 @@ class SqliteCommandInbox final {
     bind_identity(s,id);
     if(s.step()==SQLITE_DONE)return 0;
     const auto n=sqlite3_column_int64(s.value,0);
-    if(n<0)throw std::runtime_error("CORRUPT_HEAD");
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||n<0)throw std::runtime_error("CORRUPT_HEAD");
     return static_cast<std::uint64_t>(n);
   }
   std::optional<Receipt> lookup(const Identity& id,std::uint64_t current_epoch,
@@ -127,7 +128,9 @@ class SqliteCommandInbox final {
     const auto expected=sqlite3_column_int64(s.value,1);
     const auto first=sqlite3_column_int64(s.value,3);
     const auto last=sqlite3_column_int64(s.value,4);
-    if(origin<=0||static_cast<std::uint64_t>(origin)>current_epoch||expected<0||
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER||
+       sqlite3_column_type(s.value,3)!=SQLITE_INTEGER||sqlite3_column_type(s.value,4)!=SQLITE_INTEGER||
+       origin<=0||static_cast<std::uint64_t>(origin)>current_epoch||expected<0||
        expected>=INT64_MAX||first!=expected+1||last<first||last-first>=256||
        static_cast<std::uint64_t>(last)>version(id))
       throw std::runtime_error("OP_ID_CONFLICT");
@@ -144,6 +147,7 @@ class SqliteCommandInbox final {
     events.integer(5,static_cast<std::uint64_t>(last));
     for(std::size_t i=0;i<batch.size();++i){
       if(events.step()!=SQLITE_ROW||
+         sqlite3_column_type(events.value,0)!=SQLITE_INTEGER||sqlite3_column_type(events.value,1)!=SQLITE_INTEGER||
          sqlite3_column_int64(events.value,0)!=first+static_cast<sqlite3_int64>(i)||
          sqlite3_column_int64(events.value,1)!=static_cast<sqlite3_int64>(batch[i].schema)||
          owned(events.value,2,65536)!=batch[i].bytes)
@@ -221,7 +225,7 @@ class SqliteCommandInbox final {
       bind_identity(head,id);head.integer(4,last);head.step();
       Statement add(db_,"INSERT INTO durable_events VALUES(?,?,?,?,?,?)");
       for(std::size_t i=0;i<events.size();++i){
-        sqlite3_reset(add.value);sqlite3_clear_bindings(add.value);
+        check(sqlite3_reset(add.value));check(sqlite3_clear_bindings(add.value));
         bind_identity(add,id);add.integer(4,first+i);add.integer(5,events[i].schema);
         add.blob(6,events[i].bytes);add.step();
       }
@@ -249,13 +253,26 @@ class SqliteCommandInbox final {
     return static_cast<TimerStatus>(v);
   }
   std::optional<TimerInfo> read_timer(const Identity& id,const std::string& timer){
-    Statement s(db_,"SELECT due,payload,phase FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND timer=?");
+    Statement s(db_,"SELECT due,payload,phase,first_version,last_version,event_batch,reply FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND timer=?");
     bind_timer(s,id,timer);
     if(s.step()==SQLITE_DONE)return std::nullopt;
     const auto d=sqlite3_column_int64(s.value,0);
     if(d<0||sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_BLOB)
       throw std::runtime_error("CORRUPT_TIMER");
-    return TimerInfo{timer,static_cast<std::uint64_t>(d),owned(s.value,1,65536),timer_phase(s.value,2)};
+    const auto phase=timer_phase(s.value,2);
+    const bool consumed=phase==TimerStatus::Consumed;
+    if(consumed){
+      if(sqlite3_column_type(s.value,3)!=SQLITE_INTEGER||sqlite3_column_type(s.value,4)!=SQLITE_INTEGER||
+         sqlite3_column_type(s.value,5)!=SQLITE_BLOB||sqlite3_column_type(s.value,6)!=SQLITE_BLOB)
+        throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+      const auto first=sqlite3_column_int64(s.value,3),last=sqlite3_column_int64(s.value,4);
+      if(first<1||last<first||last-first>=256||static_cast<std::uint64_t>(last)>version(id)||
+         sqlite3_column_bytes(s.value,5)>1048576||sqlite3_column_bytes(s.value,6)>65536)
+        throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+    }else for(int col=3;col<=6;++col){
+      if(sqlite3_column_type(s.value,col)!=SQLITE_NULL)throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+    }
+    return TimerInfo{timer,static_cast<std::uint64_t>(d),owned(s.value,1,65536),phase};
   }
   std::uint64_t timer_count(const Identity& id,bool queued){
     Statement s(db_,queued?"SELECT count(*) FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=1":
@@ -362,7 +379,8 @@ class SqliteCommandInbox final {
           Statement journal(db_,"SELECT version,schema,payload FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>=? AND version<=? ORDER BY version");
           bind_identity(journal,id);journal.integer(4,static_cast<std::uint64_t>(first));journal.integer(5,static_cast<std::uint64_t>(last));
           for(std::size_t i=0;i<batch.size();++i){
-            if(journal.step()!=SQLITE_ROW||sqlite3_column_int64(journal.value,0)!=first+static_cast<sqlite3_int64>(i)||
+            if(journal.step()!=SQLITE_ROW||sqlite3_column_type(journal.value,0)!=SQLITE_INTEGER||sqlite3_column_type(journal.value,1)!=SQLITE_INTEGER||
+               sqlite3_column_int64(journal.value,0)!=first+static_cast<sqlite3_int64>(i)||
                sqlite3_column_int64(journal.value,1)!=batch[i].schema||owned(journal.value,2,65536)!=batch[i].bytes)
               throw std::runtime_error("INCOMPLETE_TIMER_JOURNAL");
           }
@@ -476,7 +494,11 @@ class SqliteCommandInbox final {
         bind_identity(s,id);s.integer(4,trusted_now);s.integer(5,free);
         while(s.step()==SQLITE_ROW)selected.push_back(timer_key_column(s.value,0));
       }
-      for(const auto& key:selected)move_timer(id,key,TimerStatus::Scheduled,TimerStatus::Queued);
+      for(const auto& key:selected){
+        const auto prior=read_timer(id,key);
+        if(!prior||prior->status!=TimerStatus::Scheduled||prior->due>trusted_now)throw std::runtime_error("CORRUPT_TIMER_QUEUE");
+        move_timer(id,key,TimerStatus::Scheduled,TimerStatus::Queued);
+      }
       batch.newly_queued=static_cast<unsigned>(selected.size());
       {
         Statement s(db_,"SELECT timer,due,payload,phase FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=1 ORDER BY due,timer LIMIT 17");
@@ -486,7 +508,9 @@ class SqliteCommandInbox final {
             throw std::runtime_error("CORRUPT_TIMER_QUEUE");
           const auto phase=timer_phase(s.value,3);
           if(phase!=TimerStatus::Queued)throw std::runtime_error("CORRUPT_TIMER_QUEUE");
-          batch.queued.push_back({timer_key_column(s.value,0),timer_due_column(s.value,1),owned(s.value,2,65536),phase});
+          const auto prior=read_timer(id,timer_key_column(s.value,0));
+          if(!prior||prior->status!=phase||prior->due!=timer_due_column(s.value,1))throw std::runtime_error("CORRUPT_TIMER_QUEUE");
+          batch.queued.push_back(std::move(*prior));
         }
       }
       {
