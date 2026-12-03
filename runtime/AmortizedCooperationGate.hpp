@@ -16,27 +16,25 @@ public:
   }
   void begin_dispatch() noexcept {
     completed_batches_ = 0;
-    dispatch_start_phase_ = kPollInterval - remaining_;
+    dispatch_segment_start_ = remaining_;
   }
   // The hot path only decrements a 32-bit counter and branches. No clock,
   // scheduler or 64-bit saturating addition runs until the 128th backedge.
   bool completed_backedge_needs_slow_poll() noexcept {
     if (--remaining_ != 0) return false;
+    completed_batches_ = saturating_add(completed_batches_, dispatch_segment_start_);
     remaining_ = kPollInterval;
-    completed_batches_ = saturating_add(completed_batches_, kPollInterval);
+    dispatch_segment_start_ = kPollInterval;
     return true;
   }
   std::uint64_t completed_backedges() const noexcept {
-    const auto phase = kPollInterval - remaining_;
-    // Before the first boundary, phase is at least the starting phase.
-    // After it, subtract the carried prefix before adding the new phase.
-    if (completed_batches_ == 0) return phase - dispatch_start_phase_;
-    return saturating_add(completed_batches_ - dispatch_start_phase_, phase);
+    return saturating_add(completed_batches_, dispatch_segment_start_ - remaining_);
   }
   bool fairness_expired() const noexcept { return completed_backedges() >= kFairnessLimit; }
 private:
+  friend struct AmortizedCooperationGateTestAccess; // bounded white-box saturation regression
   std::uint64_t completed_batches_ = 0;
   std::uint32_t remaining_ = kPollInterval;
-  std::uint32_t dispatch_start_phase_ = 0;
+  std::uint32_t dispatch_segment_start_ = kPollInterval;
 };
 }
