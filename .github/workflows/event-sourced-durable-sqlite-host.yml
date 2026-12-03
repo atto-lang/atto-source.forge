@@ -83,4 +83,4 @@ jobs:
           fi
           "$CXX" $flags -I. verification/durable_wake_bridge_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-wake"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-wake" | tee "$RUNNER_TEMP/forge-wake.log"
-          grep -Fx 'FORGE_WAKE_BRIDGE_HOST_PASS|checks=56|guest_atto=0' "$RUNNER_TEMP/forge-wake.log"
+          grep -Fx 'FORGE_WAKE_BRIDGE_HOST_PASS|checks=68|guest_atto=0' "$RUNNER_TEMP/forge-wake.log"
