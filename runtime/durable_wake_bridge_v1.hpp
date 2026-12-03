@@ -39,7 +39,7 @@ class DurableWakeBridgeV1 final {
   struct Entry { WakeKeyV1 key{}; unsigned phase=0; bool dirty=false; std::uint64_t serial=0; };
   std::array<Entry,N> slots_{};
   std::array<std::size_t,N> ready_{};
-  std::size_t head_=0,count_=0;
+  std::size_t head_=0,count_=0,reserved_=0; // queued tickets plus dirty in-flight retries
   std::uint64_t issued_=0;
   std::atomic_flag lock_{};
   struct Guard {
@@ -52,21 +52,27 @@ class DurableWakeBridgeV1 final {
   Status offer(std::string_view t,std::string_view a,std::string_view s){
     const auto key=WakeKeyV1::make(t,a,s);if(!key)return Status::Invalid;
     Guard g(lock_);if(!g.held)return Status::Busy;
-    if(issued_==MaxTicket)return Status::Exhausted;
     std::size_t free=N;
     for(std::size_t i=0;i<N;++i){
       auto& e=slots_[i];
       if(e.phase==0){if(free==N)free=i;}
-      else if(e.key==*key){if(e.phase==2)e.dirty=true;return Status::Coalesced;}
+      else if(e.key==*key){
+        if(e.phase==2&&!e.dirty){
+          if(MaxTicket-issued_<=reserved_)return Status::Exhausted;
+          e.dirty=true;++reserved_;
+        }
+        return Status::Coalesced;
+      }
     }
+    if(MaxTicket-issued_<=reserved_)return Status::Exhausted;
     if(free==N)return Status::Full;
-    slots_[free]=Entry{*key,1,false,0};push(free);return Status::Accepted;
+    slots_[free]=Entry{*key,1,false,0};++reserved_;push(free);return Status::Accepted;
   }
   Taken take(){
     Guard g(lock_);if(!g.held)return {Status::Busy,std::nullopt};
     if(count_==0)return {Status::Empty,std::nullopt};
     if(issued_==MaxTicket)return {Status::Exhausted,std::nullopt};
-    const auto i=ready_[head_];head_=(head_+1)%N;--count_;
+    const auto i=ready_[head_];head_=(head_+1)%N;--count_;--reserved_;
     auto& e=slots_[i];e.phase=2;e.dirty=false;e.serial=++issued_;
     return {Status::Accepted,Ticket{this,i,e.serial,e.key}};
   }
@@ -75,8 +81,16 @@ class DurableWakeBridgeV1 final {
     if(t.owner!=this||t.slot>=N)return Status::Stale;
     auto& e=slots_[t.slot];
     if(e.phase!=2||e.serial!=t.serial||!(e.key==t.key))return Status::Stale;
-    if(retry||e.dirty){e.phase=1;e.dirty=false;push(t.slot);}
-    else e=Entry{};
+    if(retry||e.dirty){
+      // A previously accepted dirty hint already owns a future ticket.
+      // An explicit retry without reservation may fail closed at exhaustion.
+      // Retire the volatile hint; the durable record remains for a new scan.
+      if(!e.dirty){
+        if(MaxTicket-issued_<=reserved_){e=Entry{};return Status::Exhausted;}
+        ++reserved_;
+      }
+      e.phase=1;e.dirty=false;push(t.slot);
+    }else e=Entry{};
     return Status::Accepted;
   }
 };
