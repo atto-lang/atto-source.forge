@@ -3,7 +3,7 @@
 // The matching Java/LLVM path uses the same big-endian batch framing.
 #include <sqlite3.h>
 #include "runtime/durable_retention_quota_v1.hpp"
-#include "runtime/durable_journal_chain_v2.hpp"
+#include "runtime/durable_journal_truncation_rows_v2.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
 #include "runtime/durable_compaction_rows_v1.hpp"
 #include <cstdint>
@@ -1120,17 +1120,7 @@ class SqliteCommandInbox final {
         "SELECT 1 FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version<=? LIMIT 1"};
       for(const auto* q:guards){Statement s(db_,q);bind_identity(s,id);s.integer(4,through);if(s.step()==SQLITE_ROW)throw std::runtime_error("JOURNAL_PREFIX_REFERENCED");}
       JournalBaseV2 next{through,journal_extend_v2(db_,id.tenant,id.actor,id.slot,timeline,*base,through)};
-      const auto digest=journal_base_digest_v2(id.tenant,id.actor,id.slot,timeline,next);
-      {
-        Statement s(db_,"DELETE FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>? AND version<=?");
-        bind_identity(s,id);s.integer(4,expected);s.integer(5,through);s.step();
-        if(sqlite3_changes(db_)!=static_cast<int>(through-expected))throw std::runtime_error("JOURNAL_TRUNCATION_ROW_COUNT");
-      }
-      {
-        Statement s(db_,"UPDATE durable_journal_base_v2 SET version=?5,anchor=?6,digest=?7 WHERE tenant=?1 AND actor=?2 AND slot=?3 AND timeline=?4 AND version=?8");
-        bind_identity(s,id);s.text(4,timeline);s.integer(5,through);s.blob(6,{next.anchor.begin(),next.anchor.end()});s.blob(7,{digest.begin(),digest.end()});s.integer(8,expected);s.step();
-        if(sqlite3_changes(db_)!=1)throw std::runtime_error("JOURNAL_TRUNCATION_CONFLICT");
-      }
+      journal_truncate_rows_v2(db_,id.tenant,id.actor,id.slot,timeline,expected,next);
       // Verify the surviving suffix still produces the exact saved snapshot.
       if(!read_verified_snapshot(id,timeline,head))throw std::runtime_error("MISSING_INCREMENTAL_SNAPSHOT");
       sql("COMMIT");return next;
