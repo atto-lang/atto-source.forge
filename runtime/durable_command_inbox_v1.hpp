@@ -886,5 +886,58 @@ class SqliteCommandInbox final {
     }catch(...){rollback();throw;}
   }
 
+  // Trusted settlement assertion from the authenticated producer. This only
+  // advances the replay floor; does not delete receipts/events/effects.
+  // At most 32 newly settled sequences per transaction.
+  ProducerProgressV1 settle_producer(const Identity& id,std::uint64_t current,std::uint64_t generation,
+      const std::string& timeline,const std::string& producer,std::uint64_t expected_floor,std::uint64_t through){
+    verify_producer(id,timeline,producer);
+    if(!generation||through>INT64_MAX||expected_floor>through)throw std::invalid_argument("INVALID_PRODUCER_SETTLEMENT");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      auto p=read_producer(id,producer);if(!p)throw std::runtime_error("UNKNOWN_PRODUCER");
+      if(through==p->settled){sql("COMMIT");return *p;}
+      if(p->settled!=expected_floor||through<p->settled||through>p->accepted||through-p->settled>32)
+        throw std::runtime_error("PRODUCER_SETTLEMENT_CONFLICT");
+      const auto snap=read_verified_snapshot(id,timeline,version(id));
+      if(!snap)throw std::runtime_error("SETTLEMENT_REQUIRES_SNAPSHOT");
+      std::uint64_t previous_last=0;
+      // Validate all newly settled receipts, their journal and every retained
+      // effect receipt. Future deletion needs complete origin manifests.
+      for(auto seq=p->settled+1;;++seq){
+        const auto op=producer_op(producer,seq);
+        std::vector<std::uint8_t> request;
+        {
+          Statement row(db_,"SELECT request FROM durable_command_inbox WHERE tenant=? AND actor=? AND slot=? AND op=?");
+          bind_identity(row,id);row.text(4,op);
+          if(row.step()!=SQLITE_ROW)throw std::runtime_error("INCOMPLETE_PRODUCER_RECEIPT");
+          request=owned(row.value,0,65536);
+        }
+        auto r=lookup(id,current,op,request);
+        if(!r||r->last_version>snap->version||r->first_version<=previous_last)
+          throw std::runtime_error("SETTLEMENT_SNAPSHOT_COVERAGE");
+        previous_last=r->last_version;
+        Statement effects(db_,"SELECT first_version,ordinal,ack FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version>=? AND first_version<=? ORDER BY first_version,ordinal LIMIT 17");
+        bind_identity(effects,id);effects.integer(4,r->first_version);effects.integer(5,r->last_version);
+        unsigned ordinal=0;
+        while(effects.step()==SQLITE_ROW){
+          if(ordinal>=16||sqlite3_column_type(effects.value,0)!=SQLITE_INTEGER||
+             sqlite3_column_type(effects.value,1)!=SQLITE_INTEGER||
+             sqlite3_column_int64(effects.value,0)!=static_cast<sqlite3_int64>(r->first_version)||
+             sqlite3_column_int64(effects.value,1)!=ordinal++)
+            throw std::runtime_error("CORRUPT_OUTBOX");
+          if(sqlite3_column_type(effects.value,2)==SQLITE_NULL||owned(effects.value,2,4096).empty())
+            throw std::runtime_error("SETTLEMENT_PENDING_EFFECT");
+        }
+        if(seq==through)break;
+      }
+      Statement s(db_,"UPDATE durable_producers_v1 SET settled=? WHERE tenant=? AND actor=? AND slot=? AND producer=? AND settled=? AND accepted=?");
+      s.integer(1,through);s.text(2,id.tenant);s.text(3,id.actor);s.text(4,id.slot);s.text(5,producer);s.integer(6,p->settled);s.integer(7,p->accepted);s.step();
+      if(sqlite3_changes(db_)!=1)throw std::runtime_error("PRODUCER_SETTLEMENT_CONFLICT");
+      sql("COMMIT");return {p->accepted,through};
+    }catch(...){rollback();throw;}
+  }
+
 };
 } // namespace oresforge::runtime::durable
