@@ -51,6 +51,16 @@ try{
       }
     }
   }
+  const controlSource=readFileSync(join(root,'array-write-frame.atto'),'utf8');
+  assert.ok(controlSource.startsWith('fnc '));
+  for(const [name,separator] of [['vertical-tab','\x0b'],['form-feed','\x0c']]){
+    const path=join(dir,name+'.atto');
+    writeFileSync(path,controlSource.replace('fnc ','fnc'+separator));
+    const denied=run(compiler,['emit-sequence-asm','x86_64',path]);
+    assert.notEqual(denied.status,0,name);
+    assert.equal(denied.stdout,'',name);
+    assert.match(denied.stderr,/E_UNSUPPORTED/,name);
+  }
   assert.deepEqual([positive,negative,accepted,rejected],[2,10,5,95]);
   console.log('FORGE_SEQUENCE_NATIVE_PASS closed=12 external=100 positive=2 negative=10 accepted=5 rejected=95');
 }finally{rmSync(dir,{recursive:true,force:true});}
