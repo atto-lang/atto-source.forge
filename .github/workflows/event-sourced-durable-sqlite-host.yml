@@ -3,7 +3,34 @@ on:
   pull_request:
     paths:
       - 'runtime/durable_command_inbox_v1.hpp'
+      - 'runtime/durable_recovery_tail_v1.hpp'
+      - 'verification/durable_recovery_tail_v1_test.cpp'
+      - 'runtime/durable_journal_chain_v2.hpp'
+      - 'runtime/durable_journal_truncation_rows_v2.hpp'
+      - 'verification/durable_journal_chain_v2_test.cpp'
+      - 'verification/durable_journal_v2_parity_test.cpp'
+      - 'verification/durable_journal_truncation_rows_v2_test.cpp'
+      - 'verification/durable_journal_provider_v2_test.cpp'
+      - 'verification/durable_long_running_provider_v2_test.cpp'
+      - 'runtime/durable_compaction_progress_v1.hpp'
+      - 'runtime/durable_compaction_rows_v1.hpp'
+      - 'verification/durable_compaction_rows_v1_test.cpp'
+      - 'verification/durable_compaction_provider_v1_test.cpp'
+      - 'runtime/durable_producer_progress_v1.hpp'
+      - 'verification/durable_producer_progress_v1_test.cpp'
+      - 'verification/durable_producer_provider_v1_test.cpp'
+      - 'runtime/durable_snapshot_v1.hpp'
+      - 'verification/durable_snapshot_v1_test.cpp'
+      - 'verification/durable_snapshot_provider_v1_test.cpp'
+      - 'runtime/durable_retention_quota_v1.hpp'
+      - 'verification/durable_retention_quota_v1_test.cpp'
+      - 'verification/durable_retention_provider_v1_test.cpp'
       - 'verification/durable_command_inbox_v1_test.cpp'
+      - 'verification/durable_timer_inbox_v1_test.cpp'
+      - 'verification/durable_activation_generation_v1_test.cpp'
+      - 'verification/durable_outbox_v1_test.cpp'
+      - 'runtime/durable_wake_bridge_v1.hpp'
+      - 'verification/durable_wake_bridge_v1_test.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/event-sourced-durable-sqlite-host.yml'
       - 'docs/EVENT_SOURCING_DURABLE_COMMAND_HOST_V1.md'
@@ -33,7 +60,7 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git rev-parse 'HEAD^{tree}'
-          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp
+          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp verification/durable_timer_inbox_v1_test.cpp runtime/durable_wake_bridge_v1.hpp verification/durable_wake_bridge_v1_test.cpp verification/durable_activation_generation_v1_test.cpp verification/durable_outbox_v1_test.cpp runtime/durable_retention_quota_v1.hpp verification/durable_retention_quota_v1_test.cpp verification/durable_retention_provider_v1_test.cpp runtime/durable_snapshot_v1.hpp verification/durable_snapshot_v1_test.cpp verification/durable_snapshot_provider_v1_test.cpp runtime/durable_producer_progress_v1.hpp verification/durable_producer_progress_v1_test.cpp verification/durable_producer_provider_v1_test.cpp runtime/durable_compaction_progress_v1.hpp runtime/durable_compaction_rows_v1.hpp verification/durable_compaction_rows_v1_test.cpp verification/durable_compaction_provider_v1_test.cpp runtime/durable_journal_chain_v2.hpp runtime/durable_journal_truncation_rows_v2.hpp verification/durable_journal_chain_v2_test.cpp verification/durable_journal_truncation_rows_v2_test.cpp verification/durable_journal_provider_v2_test.cpp verification/durable_long_running_provider_v2_test.cpp verification/durable_journal_v2_parity_test.cpp runtime/durable_recovery_tail_v1.hpp verification/durable_recovery_tail_v1_test.cpp
       - name: Compile and execute SQLite command host with strict diagnostics
         shell: bash
         env:
@@ -45,7 +72,227 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_command_inbox_v1_test.cpp             -lsqlite3 -o "$RUNNER_TEMP/forge-durable-command"
+          "$CXX" $flags -I. verification/durable_command_inbox_v1_test.cpp             -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-durable-command"
           ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/forge-durable-command"             | tee "$RUNNER_TEMP/forge-durable-command.log"
           grep -Fx 'FORGE_DURABLE_HOST_PASS|atomic_events=2|cross_epoch_reply=1|rollback=1|guest_atto=0'             "$RUNNER_TEMP/forge-durable-command.log"
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+      - name: Execute durable timer and live-connection process-kill regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_timer_inbox_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-durable-timer"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-durable-timer" | tee "$RUNNER_TEMP/forge-durable-timer.log"
+          grep -E '^FORGE_TIMER_HOST_PASS\|checks=[0-9]+\|sigkill=3\|guest_atto=0$' "$RUNNER_TEMP/forge-durable-timer.log"
+      - name: Execute durable wake bridge host regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_wake_bridge_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-wake"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-wake" | tee "$RUNNER_TEMP/forge-wake.log"
+          grep -Fx 'FORGE_WAKE_BRIDGE_HOST_PASS|checks=68|guest_atto=0' "$RUNNER_TEMP/forge-wake.log"
+      - name: Execute persistent activation generation regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_activation_generation_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-generation"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-generation" | tee "$RUNNER_TEMP/forge-generation.log"
+          grep -E '^FORGE_ACTIVATION_GENERATION_HOST_PASS\|checks=[0-9]+\|sigkill=1\|guest_atto=0$' "$RUNNER_TEMP/forge-generation.log"
+      - name: Execute transactional durable outbox regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_outbox_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-outbox"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-outbox" | tee "$RUNNER_TEMP/forge-outbox.log"
+          grep -E '^FORGE_OUTBOX_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-outbox.log"
+      - name: Execute exact retained quota helper regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_retention_quota_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-quota"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-quota" | tee "$RUNNER_TEMP/forge-quota.log"
+          grep -Fx 'FORGE_RETAINED_QUOTA_HOST_PASS|checks=47|guest_atto=0' "$RUNNER_TEMP/forge-quota.log"
+      - name: Execute provider aggregate quota and retained receipt regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_retention_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-retention-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-retention-provider" | tee "$RUNNER_TEMP/forge-retention-provider.log"
+          grep -E '^FORGE_RETENTION_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-retention-provider.log"
+      - name: Execute canonical snapshot digest and provider regressions
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          pkg-config --modversion sqlite3 openssl
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_snapshot_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-snapshot-codec"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-snapshot-codec" | tee "$RUNNER_TEMP/forge-snapshot-codec.log"
+          grep -Fx 'FORGE_SNAPSHOT_CODEC_HOST_PASS|checks=26|guest_atto=0' "$RUNNER_TEMP/forge-snapshot-codec.log"
+          "$CXX" $flags -I. verification/durable_snapshot_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-snapshot-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-snapshot-provider" | tee "$RUNNER_TEMP/forge-snapshot-provider.log"
+          grep -E '^FORGE_SNAPSHOT_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-snapshot-provider.log"
+      - name: Execute persistent producer admission and settlement regressions
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_producer_progress_v1_test.cpp -o "$RUNNER_TEMP/forge-producer-progress"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-producer-progress" | tee "$RUNNER_TEMP/forge-producer-progress.log"
+          grep -Fx 'FORGE_PRODUCER_PROGRESS_HOST_PASS|checks=9770486|guest_atto=0' "$RUNNER_TEMP/forge-producer-progress.log"
+          "$CXX" $flags -I. verification/durable_producer_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-producer-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-producer-provider" | tee "$RUNNER_TEMP/forge-producer-provider.log"
+          grep -E '^FORGE_PRODUCER_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-producer-provider.log"
+      - name: Execute compaction primitives and provider reclamation
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_compaction_rows_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-compaction-rows"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-compaction-rows" | tee "$RUNNER_TEMP/forge-compaction-rows.log"
+          grep -Fx 'FORGE_COMPACTION_ROWS_HOST_PASS|checks=499455|sigkill=2|guest_atto=0' "$RUNNER_TEMP/forge-compaction-rows.log"
+          "$CXX" $flags -I. verification/durable_compaction_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-compaction-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-compaction-provider" | tee "$RUNNER_TEMP/forge-compaction-provider.log"
+          grep -E '^FORGE_COMPACTION_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-compaction-provider.log"
+      - name: Execute incremental journal chain and atomic truncation regressions
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          for kind in chain truncation_rows provider; do
+            "$CXX" $flags -I. "verification/durable_journal_${kind}_v2_test.cpp" -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-journal-$kind"
+            ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-journal-$kind" | tee "$RUNNER_TEMP/forge-journal-$kind.log"
+          done
+          grep -Fx 'FORGE_JOURNAL_CHAIN_HOST_PASS|checks=28|guest_atto=0' "$RUNNER_TEMP/forge-journal-chain.log"
+          grep -Fx 'FORGE_JOURNAL_TRUNCATION_ROWS_HOST_PASS|checks=12|sigkill=2|guest_atto=0' "$RUNNER_TEMP/forge-journal-truncation_rows.log"
+          grep -E '^FORGE_JOURNAL_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-journal-provider.log"
+      - name: Compare canonical 1024-event journal digest against Java witness
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_journal_v2_parity_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/journal-parity"
+          "$RUNNER_TEMP/journal-parity" | tee "$RUNNER_TEMP/journal-parity.log"
+          grep -Fx 'a014a051a7ac540e9845405914a401be83af95c1d2566587913781ca782dda33' "$RUNNER_TEMP/journal-parity.log"
+      - name: Execute exact bounded recovery tail regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_recovery_tail_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-recovery-tail"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-recovery-tail" | tee "$RUNNER_TEMP/forge-recovery-tail.log"
+          grep -Fx 'FORGE_RECOVERY_TAIL_HOST_PASS|checks=17|guest_atto=0' "$RUNNER_TEMP/forge-recovery-tail.log"
+      - name: Execute long-running full provider reclamation and recovery
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_long_running_provider_v2_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-long-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-long-provider" | tee "$RUNNER_TEMP/forge-long-provider.log"
+          grep -Fx 'FORGE_LONG_PROVIDER_HOST_PASS|checks=1142|events=20000|reopens=10|guest_atto=0' "$RUNNER_TEMP/forge-long-provider.log"
