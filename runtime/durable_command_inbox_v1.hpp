@@ -23,6 +23,10 @@ struct Receipt {
 struct Identity { std::string tenant, actor, slot; };
 // Trusted supervisor metadata, not a guest capability.
 struct ActivationGeneration { std::uint64_t epoch=0,generation=0; bool active=false; };
+struct OutboxEffect { std::string destination; std::vector<std::uint8_t> payload; };
+struct OutboxId { std::uint64_t first_version; unsigned ordinal; };
+struct OutboxItem { OutboxId id; OutboxEffect effect; };
+enum class OutboxAck { Recorded, Duplicate };
 
 class SqliteCommandInbox final {
   sqlite3* db_=nullptr;
@@ -147,6 +151,31 @@ class SqliteCommandInbox final {
     if(n<0)throw std::runtime_error("CORRUPT_HEAD");
     return static_cast<std::uint64_t>(n);
   }
+  // Retained rows (including acknowledgements) bound storage, not just
+  // pending work. Do not delete tombstones until a retention protocol exists.
+  void append_outbox(const Identity& id,std::uint64_t first,const std::vector<OutboxEffect>& effects,std::uint64_t generation){
+    if(effects.empty())return;
+    if(generation==0||effects.size()>16)throw std::invalid_argument("INVALID_OUTBOX_LIMIT");
+    std::size_t total=0;
+    for(const auto& e:effects){
+      if(!id_ok(e.destination)||e.payload.size()>65536||total>1048576-e.payload.size())
+        throw std::invalid_argument("INVALID_OUTBOX_EFFECT");
+      total+=e.payload.size();
+    }
+    {
+      Statement s(db_,"SELECT count(*) FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=?");
+      bind_identity(s,id);
+      if(s.step()!=SQLITE_ROW)throw std::runtime_error("CORRUPT_OUTBOX");
+      const auto n=sqlite3_column_int64(s.value,0);
+      if(n<0||n>256)throw std::runtime_error("CORRUPT_OUTBOX");
+      if(effects.size()>256-static_cast<std::size_t>(n))throw std::runtime_error("OUTBOX_FULL");
+    }
+    Statement s(db_,"INSERT INTO durable_outbox_v1(tenant,actor,slot,first_version,ordinal,destination,payload,ack) VALUES(?,?,?,?,?,?,?,NULL)");
+    for(unsigned i=0;i<effects.size();++i){
+      check(sqlite3_reset(s.value));check(sqlite3_clear_bindings(s.value));
+      bind_identity(s,id);s.integer(4,first);s.integer(5,i);s.text(6,effects[i].destination);s.blob(7,effects[i].payload);s.step();
+    }
+  }
   std::optional<Receipt> lookup(const Identity& id,std::uint64_t current_epoch,
                                 const std::string& op,const std::vector<std::uint8_t>& request){
     Statement s(db_,"SELECT epoch,expected,request,first_version,last_version,event_batch,reply "
@@ -205,6 +234,8 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
       sql("CREATE TABLE IF NOT EXISTS durable_timers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,due INTEGER NOT NULL CHECK(due>=0),payload BLOB NOT NULL CHECK(length(payload)<=65536),phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),first_version INTEGER,last_version INTEGER,event_batch BLOB,reply BLOB,PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_outbox_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,first_version INTEGER NOT NULL CHECK(first_version>0),ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 15),destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 128),payload BLOB NOT NULL CHECK(length(payload)<=65536),ack BLOB CHECK(ack IS NULL OR length(ack) BETWEEN 1 AND 4096),PRIMARY KEY(tenant,actor,slot,first_version,ordinal)) STRICT");
+      sql("CREATE INDEX IF NOT EXISTS durable_outbox_pending_v1 ON durable_outbox_v1(tenant,actor,slot,first_version,ordinal) WHERE ack IS NULL");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_slot_due_v1 ON durable_timers_v1(tenant,actor,slot,phase,due,timer)");
     } catch(...){sqlite3_close(db_);db_=nullptr;throw;}
@@ -275,7 +306,8 @@ class SqliteCommandInbox final {
   Receipt commit_command(const Identity& id,std::uint64_t current_epoch,
                          const std::string& op,std::uint64_t expected,
                          const std::vector<std::uint8_t>& request,
-                         const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0){
+                         const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0,
+                         const std::vector<OutboxEffect>& effects={}){
     verify_id(id,op);
     if(current_epoch==0||current_epoch>INT64_MAX||expected>INT64_MAX||
        request.size()>65536||reply.size()>65536)
@@ -302,6 +334,7 @@ class SqliteCommandInbox final {
       bind_identity(inbox,id);inbox.text(4,op);inbox.integer(5,current_epoch);
       inbox.integer(6,expected);inbox.blob(7,request);inbox.integer(8,first);
       inbox.integer(9,last);inbox.blob(10,batch);inbox.blob(11,reply);inbox.step();
+      append_outbox(id,first,effects,generation);
       sql("COMMIT");return {first,last,reply,false};
     }catch(...){rollback();throw;}
   }
@@ -428,7 +461,8 @@ class SqliteCommandInbox final {
     }catch(...){rollback();throw;}
   }
   Receipt consume_timer(const Identity& id,std::uint64_t current,const std::string& timer,
-                        std::uint64_t expected,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0){
+                        std::uint64_t expected,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0,
+                        const std::vector<OutboxEffect>& effects={}){
     verify_id(id,timer);
     if(expected>INT64_MAX||reply.size()>65536)throw std::invalid_argument("INVALID_TIMER_LIMITS");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
@@ -478,6 +512,7 @@ class SqliteCommandInbox final {
       finish.integer(1,first);finish.integer(2,last);finish.blob(3,batch);finish.blob(4,reply);
       finish.text(5,id.tenant);finish.text(6,id.actor);finish.text(7,id.slot);finish.text(8,timer);finish.step();
       if(sqlite3_changes(db_)!=1)throw std::runtime_error("TIMER_PHASE_CONFLICT");
+      append_outbox(id,first,effects,generation);
       sql("COMMIT");return {first,last,reply,false};
     }catch(...){rollback();throw;}
   }
@@ -592,6 +627,57 @@ class SqliteCommandInbox final {
         if(s.step()==SQLITE_ROW)batch.next_due=timer_due_column(s.value,0);
       }
       sql("COMMIT");return batch;
+    }catch(...){rollback();throw;}
+  }
+
+  // Trusted worker only. Stable delivery identity is (tenant, actor, slot,
+  // first_version, ordinal). Reading never acknowledges or claims delivery.
+  // A current-generation dispatcher must authenticate the destination's
+  // receipt and enforce receiver-side idempotency before ack_outbox.
+  std::vector<OutboxItem> pending_outbox(const Identity& id,std::uint64_t current,std::uint64_t generation,unsigned limit){
+    verify_id(id,"outbox");
+    if(generation==0||limit==0||limit>16)throw std::invalid_argument("INVALID_OUTBOX_LIMIT");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);
+      std::vector<OutboxItem> result;
+      const auto head=version(id);
+      {
+        Statement s(db_,"SELECT first_version,ordinal,destination,payload FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND ack IS NULL ORDER BY first_version,ordinal LIMIT ?");
+        bind_identity(s,id);s.integer(4,limit);
+        while(s.step()==SQLITE_ROW){
+          if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER)
+            throw std::runtime_error("CORRUPT_OUTBOX");
+          const auto first=sqlite3_column_int64(s.value,0),ord=sqlite3_column_int64(s.value,1);
+          if(first<1||static_cast<std::uint64_t>(first)>head||ord<0||ord>15)throw std::runtime_error("CORRUPT_OUTBOX");
+          result.push_back({{static_cast<std::uint64_t>(first),static_cast<unsigned>(ord)},{timer_key_column(s.value,2),owned(s.value,3,65536)}});
+        }
+      }
+      sql("COMMIT");return result;
+    }catch(...){rollback();throw;}
+  }
+  OutboxAck ack_outbox(const Identity& id,std::uint64_t current,std::uint64_t generation,
+                       OutboxId delivery,const std::vector<std::uint8_t>& receipt){
+    verify_id(id,"ack");
+    if(generation==0||delivery.first_version==0||delivery.first_version>INT64_MAX||delivery.ordinal>15||
+       receipt.empty()||receipt.size()>4096)throw std::invalid_argument("INVALID_OUTBOX_ACK");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);
+      if(delivery.first_version>version(id))throw std::runtime_error("OUTBOX_MISSING");
+      {
+        Statement s(db_,"SELECT ack FROM durable_outbox_v1 WHERE tenant=? AND actor=? AND slot=? AND first_version=? AND ordinal=?");
+        bind_identity(s,id);s.integer(4,delivery.first_version);s.integer(5,delivery.ordinal);
+        if(s.step()!=SQLITE_ROW)throw std::runtime_error("OUTBOX_MISSING");
+        if(sqlite3_column_type(s.value,0)!=SQLITE_NULL){
+          if(owned(s.value,0,4096)!=receipt)throw std::runtime_error("OUTBOX_ACK_CONFLICT");
+          sql("COMMIT");return OutboxAck::Duplicate;
+        }
+      }
+      Statement s(db_,"UPDATE durable_outbox_v1 SET ack=? WHERE tenant=? AND actor=? AND slot=? AND first_version=? AND ordinal=? AND ack IS NULL");
+      s.blob(1,receipt);s.text(2,id.tenant);s.text(3,id.actor);s.text(4,id.slot);s.integer(5,delivery.first_version);s.integer(6,delivery.ordinal);s.step();
+      if(sqlite3_changes(db_)!=1)throw std::runtime_error("OUTBOX_ACK_CONFLICT");
+      sql("COMMIT");return OutboxAck::Recorded;
     }catch(...){rollback();throw;}
   }
 
