@@ -4,6 +4,8 @@ on:
     paths:
       - 'runtime/durable_command_inbox_v1.hpp'
       - 'runtime/durable_retained_bytes_v1.hpp'
+      - 'verification/durable_timer_receipt_reservation_v1_test.cpp'
+      - 'verification/durable_timer_reservation_migration_v1_test.cpp'
       - 'verification/durable_retained_bytes_v1_test.cpp'
       - 'verification/durable_byte_reservations_v1_test.cpp'
       - 'runtime/durable_recovery_tail_v1.hpp'
@@ -399,3 +401,22 @@ jobs:
           "$CXX" $flags -I. verification/durable_byte_reservations_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-byte-reservations"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-byte-reservations" | tee "$RUNNER_TEMP/forge-byte-reservations.log"
           grep -Fx 'FORGE_BYTE_RESERVATIONS_HOST_PASS|checks=140|guest_atto=0' "$RUNNER_TEMP/forge-byte-reservations.log"
+      - name: Execute timer receipt reservations and schema migration
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_timer_receipt_reservation_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-timer-reservation"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-timer-reservation" | tee "$RUNNER_TEMP/forge-timer-reservation.log"
+          grep -Fx 'FORGE_TIMER_RECEIPT_RESERVATION_CANDIDATE_PASS|checks=21|guest_atto=0' "$RUNNER_TEMP/forge-timer-reservation.log"
+          "$CXX" $flags -I. verification/durable_timer_reservation_migration_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-timer-migration"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-timer-migration" | tee "$RUNNER_TEMP/forge-timer-migration.log"
+          grep -Fx 'FORGE_TIMER_RESERVATION_MIGRATION_HOST_PASS|checks=24|guest_atto=0' "$RUNNER_TEMP/forge-timer-migration.log"
