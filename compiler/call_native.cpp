@@ -402,9 +402,69 @@ class Parser {
   }
   // A match owns its subject and both lazy arms; the payload reference is
   // a non-owning IR index, independently checked for lexical dominance.
+  // A closed integer arm uses the same owning BindInt continuation as
+  // function-level locals, with a lexical map entry removed at arm exit.
+  int closed_int_match_arm(std::size_t d) {
+    depth(d);
+    if(take("val")) {
+      expect("int");
+      const auto name=identifier();
+      if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
+         name=="const" || name=="let" || name=="set" || name=="fnc" ||
+         name=="pub" || name=="define" || name=="if" || name=="then" ||
+         name=="else" || name=="do" || name=="return" || name=="while" ||
+         name=="loop" || name=="break" || name=="continue" ||
+         int_locals_.contains(name) || name==local_name_ ||
+         std::any_of(payload_bindings_.begin(),payload_bindings_.end(),
+           [&](const auto& b){return b.first==name;}) ||
+         std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+        fail("invalid or duplicate match arm int local");
+      expect("=");
+      const int init=expr(d+1);
+      require_integer(init);
+      expect(";");
+      int_locals_.emplace(name,init);
+      const int suffix=closed_int_match_arm(d+1);
+      int_locals_.erase(name);
+      return add(Kind::BindInt,0,{}, {init,suffix});
+    }
+    expect("return");
+    const int value=expr(d+1);
+    require_integer(value);
+    expect(";");
+    return value;
+  }
+  // Untyped surface is intentionally restricted to a statically Boolean
+  // subject and exactly the two exhaustive, unguarded literal arms. A
+  // verified If owns the subject once and both lazy integer result arms.
+  // Existing explicit match<int> Option/Result syntax is unchanged.
+  int closed_bool_match(std::size_t d) {
+    depth(d);
+    const int subject=expr(d+1);
+    require_boolean(subject);
+    expect("over");
+    int yes=-1,no=-1;
+    for(int arm=0;arm<2;++arm) {
+      expect("on");
+      bool positive=take("true");
+      if(!positive)expect("false");
+      int& target=positive?yes:no;
+      if(target>=0)fail("duplicate Boolean match arm");
+      expect("->");
+      const bool block=take("{");
+      target=block?closed_int_match_arm(d+1):expr(d+1);
+      require_integer(target);
+      if(block)expect("}");
+      if(!take(",") && !block && arm==0)expect(",");
+    }
+    expect("end");
+    if(yes<0||no<0)fail("nonexhaustive Boolean match");
+    return add(Kind::If,0,{}, {subject,yes,no});
+  }
   int scalar_match(std::size_t d) {
     depth(d);
-    expect("<");expect("int");expect(">");
+    if(!take("<"))return closed_bool_match(d+1);
+    expect("int");expect(">");
     const bool explicit_result=token_.text=="trap" || token_.text=="trap!" || token_.text=="Ok";
     const int subject=explicit_result?trapped_return(d+1):option_return(d+1);
     expect("over");
