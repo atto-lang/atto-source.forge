@@ -700,7 +700,6 @@ int main() {
             << mul_fail << ' ' << add_fail << '\n';
 }
 ]=])
-file(WRITE "${d}/seed.txt" "42864\n")
 foreach(opt IN ITEMS 0 2)
   file(REMOVE "${d}/native-${opt}")
   execute_process(COMMAND "${CXX}" -std=c++20 "-O${opt}" -Wall -Wextra -Werror -pedantic
@@ -709,11 +708,30 @@ foreach(opt IN ITEMS 0 2)
   if(NOT "${rc}" STREQUAL "0")
     message(FATAL_ERROR "dynamic stage build failed: ${rc} ${err}")
   endif()
-  execute_process(COMMAND "${d}/native-${opt}" INPUT_FILE "${d}/seed.txt"
-    TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-  if(NOT "${rc}" STREQUAL "0" OR NOT "${err}" STREQUAL "" OR
-     NOT "${out}" MATCHES "^ATTO_FORGE_DYNAMIC_STAGE_PASS 22147 [0-9]+ [0-9]+ [0-9]+\n$")
-    message(FATAL_ERROR "dynamic stage outcome mismatch: ${rc} [${out}] [${err}]")
-  endif()
-  message(STATUS "${out}")
+  # Fixed seed/category receipts independently derived with unbounded integers.
+  foreach(row IN ITEMS
+      "42864:12862 3939 5346"
+      "1:12891 3919 5337"
+      "18446744073709551615:12935 3900 5312"
+      "123456789:12900 3956 5291")
+    string(REPLACE ":" ";" fields "${row}")
+    list(GET fields 0 seed)
+    list(GET fields 1 counts)
+    file(WRITE "${d}/seed.txt" "${seed}\n")
+    execute_process(COMMAND "${d}/native-${opt}" INPUT_FILE "${d}/seed.txt"
+      TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "0" OR NOT "${err}" STREQUAL "" OR
+       NOT "${out}" STREQUAL "ATTO_FORGE_DYNAMIC_STAGE_PASS 22147 ${counts}\n")
+      message(FATAL_ERROR "dynamic stage seed ${seed}: outcome mismatch: ${rc} [${out}] [${err}]")
+    endif()
+    message(STATUS "seed=${seed}: ${out}")
+  endforeach()
+  foreach(seed IN ITEMS 0 invalid)
+    file(WRITE "${d}/seed.txt" "${seed}\n")
+    execute_process(COMMAND "${d}/native-${opt}" INPUT_FILE "${d}/seed.txt"
+      TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+    if(NOT "${rc}" STREQUAL "2" OR NOT "${out}${err}" STREQUAL "")
+      message(FATAL_ERROR "dynamic stage invalid seed ${seed}: expected quiet exit 2")
+    endif()
+  endforeach()
 endforeach()
