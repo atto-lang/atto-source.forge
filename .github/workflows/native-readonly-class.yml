@@ -71,5 +71,7 @@ jobs:
           done
           sha256sum "$work/guest.s" "$work/arm.o"
 
+      - name: Install AArch64 linker and user-mode emulator
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
       - name: Execute canonical explicit readonly formal forwarding
         run: bash tests/canonical-formal-forwarding.sh "$PWD/build/oresforge"
