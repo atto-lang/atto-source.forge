@@ -22,13 +22,13 @@ static void raw_sql(const std::string& path,const char* sql){
   const int rc=sqlite3_exec(db,sql,nullptr,nullptr,nullptr);sqlite3_close(db);
   if(rc!=SQLITE_OK)throw std::runtime_error("raw SQL");
 }
-template<class F>static void kill_after(F f){
+template<class F>static void kill_after(const std::string& path,F f){
   int p[2];if(pipe(p)!=0)throw std::runtime_error("pipe");
   pid_t child=fork();
   if(child<0){close(p[0]);close(p[1]);throw std::runtime_error("fork");}
   if(child==0){
     close(p[0]);
-    try{f();const char ready='C';if(write(p[1],&ready,1)!=1)_exit(91);for(;;)pause();}
+    try{SqliteCommandInbox s(path);f(s);const char ready='C';if(write(p[1],&ready,1)!=1)_exit(91);for(;;)pause();}
     catch(...){_exit(92);}
   }
   close(p[1]);
@@ -61,8 +61,7 @@ int main(){
       require(s.list_timers(other,1).empty(),"tenant separation");
       require(s.list_timers(id,1).size()==2,"initial inventory");
     }
-    kill_after([&]{
-      SqliteCommandInbox s(path);
+    kill_after(path,[&](SqliteCommandInbox& s){
       if(s.enqueue_timer(id,1,"fire",10)!=S::Queued)throw std::runtime_error("enqueue");
     });
     {
@@ -81,8 +80,7 @@ int main(){
       require(s.enqueue_timer(id,2,"fire",10)==S::Queued,"rollback retains inbox");
     }
     raw_sql(path,"DROP TRIGGER timer_fault");
-    kill_after([&]{
-      SqliteCommandInbox s(path);
+    kill_after(path,[&](SqliteCommandInbox& s){
       const auto r=s.consume_timer(id,2,"fire",0,{{1,bytes("first")},{1,bytes("second")}},bytes("ok"));
       if(r.duplicate||r.first_version!=1||r.last_version!=2)throw std::runtime_error("consume");
     });
