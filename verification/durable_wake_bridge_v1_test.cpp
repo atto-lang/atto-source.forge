@@ -33,6 +33,25 @@ int main(){
   require(tiny.offer("t","a","s")==decltype(tiny)::Status::Accepted,"tiny offer");
   auto last=tiny.take();require(last.ticket&&tiny.finish(*last.ticket,false)==decltype(tiny)::Status::Accepted,"last ticket");
   require(tiny.offer("t","a","s")==decltype(tiny)::Status::Exhausted,"no wrap");
+  using Limited=DurableWakeBridgeV1<2,2>;using L=Limited::Status;
+  Limited limited;
+  require(limited.offer("t","a","s")==L::Accepted,"reserve first");
+  require(limited.offer("t","b","s")==L::Accepted,"reserve second");
+  require(limited.offer("t","a","s")==L::Coalesced,"reserved queued hint coalesces");
+  auto first=limited.take();
+  require(first.ticket&&limited.offer("t","a","s")==L::Exhausted,"cannot accept dirty without serial");
+  require(limited.finish(*first.ticket,true)==L::Exhausted,"retry exhaustion explicit");
+  auto second=limited.take();
+  require(second.ticket&&second.ticket->serial==2,"reserved second issued");
+  require(limited.finish(*second.ticket,false)==L::Accepted&&limited.take().status==L::Empty,"no stranded queue");
+  Limited dirty;
+  require(dirty.offer("t","a","s")==L::Accepted,"dirty initial");
+  auto df=dirty.take();
+  require(df.ticket&&dirty.offer("t","a","s")==L::Coalesced,"reserve dirty retry");
+  require(dirty.offer("t","a","s")==L::Coalesced&&dirty.offer("t","b","s")==L::Exhausted,"dirty reservation unique");
+  require(dirty.finish(*df.ticket,false)==L::Accepted,"dirty requeue");
+  auto dr=dirty.take();
+  require(dr.ticket&&dr.ticket->serial==2&&dirty.finish(*dr.ticket,false)==L::Accepted,"dirty reservation issued");
   // Actual SQLite discovery on a worker, independent scheduler-side consumer.
   char name[]="/tmp/forge-wake-XXXXXX";const char* dir=mkdtemp(name);
   if(!dir)throw std::runtime_error("mkdtemp");
