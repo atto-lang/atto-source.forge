@@ -1459,23 +1459,22 @@ endif()
 # Trusted SQLite event-sourced command inbox host substrate (not guest execution).
 if(BUILD_TESTING)
   find_package(SQLite3 QUIET)
-  if(SQLite3_FOUND)
-    add_executable(oresforge_durable_command_inbox_v1
-      verification/durable_command_inbox_v1_test.cpp)
-    target_include_directories(oresforge_durable_command_inbox_v1 PRIVATE
-      "${CMAKE_CURRENT_SOURCE_DIR}")
-    target_compile_features(oresforge_durable_command_inbox_v1 PRIVATE cxx_std_20)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-      target_compile_options(oresforge_durable_command_inbox_v1 PRIVATE
-        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
-    endif()
-    target_link_libraries(oresforge_durable_command_inbox_v1 PRIVATE SQLite::SQLite3)
-    add_test(NAME oresforge_durable_command_inbox_v1_host
-      COMMAND oresforge_durable_command_inbox_v1)
-    set_tests_properties(oresforge_durable_command_inbox_v1_host
-      PROPERTIES TIMEOUT 45)
+  find_package(OpenSSL QUIET COMPONENTS Crypto)
+  if(SQLite3_FOUND AND OpenSSL_FOUND)
+    foreach(kind command_inbox snapshot snapshot_provider)
+      set(target "oresforge_durable_${kind}_v1")
+      add_executable(${target} verification/durable_${kind}_v1_test.cpp)
+      target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+      target_compile_features(${target} PRIVATE cxx_std_20)
+      if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+      endif()
+      target_link_libraries(${target} PRIVATE SQLite::SQLite3 OpenSSL::Crypto)
+      add_test(NAME "${target}_host" COMMAND ${target})
+      set_tests_properties("${target}_host" PROPERTIES TIMEOUT 120)
+    endforeach()
   else()
-    message(STATUS "SQLite3 missing: Forge durable host test NOT EXECUTED")
+    message(STATUS "SQLite3 or OpenSSL Crypto missing: Forge durable host tests NOT EXECUTED")
   endif()
 endif()
 
