@@ -21,6 +21,8 @@ struct Receipt {
   bool duplicate;
 };
 struct Identity { std::string tenant, actor, slot; };
+// Trusted supervisor metadata, not a guest capability.
+struct ActivationGeneration { std::uint64_t epoch=0,generation=0; bool active=false; };
 
 class SqliteCommandInbox final {
   sqlite3* db_=nullptr;
@@ -111,6 +113,31 @@ class SqliteCommandInbox final {
     if(n<1)throw std::runtime_error("CORRUPT_FENCE");
     return static_cast<std::uint64_t>(n);
   }
+  ActivationGeneration generation_record(const Identity& id){
+    Statement s(db_,"SELECT epoch,generation,active FROM durable_activation_generations_v1 WHERE tenant=? AND actor=?");
+    s.text(1,id.tenant);s.text(2,id.actor);
+    if(s.step()==SQLITE_DONE)return {};
+    for(int i=0;i<3;++i)if(sqlite3_column_type(s.value,i)!=SQLITE_INTEGER)
+      throw std::runtime_error("CORRUPT_ACTIVATION_GENERATION");
+    const auto e=sqlite3_column_int64(s.value,0),g=sqlite3_column_int64(s.value,1),a=sqlite3_column_int64(s.value,2);
+    if(e<=0||g<=0||(a!=0&&a!=1))throw std::runtime_error("CORRUPT_ACTIVATION_GENERATION");
+    return {static_cast<std::uint64_t>(e),static_cast<std::uint64_t>(g),a==1};
+  }
+  ActivationGeneration generation_at(const Identity& id,std::uint64_t current){
+    if(current==0||current>INT64_MAX||epoch(id)!=current)throw std::runtime_error("STALE_EPOCH");
+    auto g=generation_record(id);
+    if(g.epoch>current)throw std::runtime_error("CORRUPT_ACTIVATION_GENERATION");
+    if(g.epoch!=current)g.active=false; // placement change invalidates prior activation
+    return g;
+  }
+  void authority_fence(const Identity& id,std::uint64_t current,std::uint64_t generation){
+    const auto g=generation_at(id,current);
+    // One-way enrollment. Epoch-only legacy calls are never admitted again,
+    // including while retired or after a placement epoch change.
+    if(g.generation==0){if(generation==0)return;}
+    else if(g.active&&g.generation==generation)return;
+    throw std::runtime_error("STALE_ACTIVATION_GENERATION");
+  }
   std::uint64_t version(const Identity& id){
     Statement s(db_,"SELECT version FROM durable_head WHERE tenant=? AND actor=? AND slot=?");
     bind_identity(s,id);
@@ -173,6 +200,7 @@ class SqliteCommandInbox final {
         throw std::runtime_error("SQLITE_WAL_UNAVAILABLE");
       sql("PRAGMA synchronous=FULL");
       sql("CREATE TABLE IF NOT EXISTS durable_fences(tenant TEXT NOT NULL,actor TEXT NOT NULL,epoch INTEGER NOT NULL,PRIMARY KEY(tenant,actor))");
+      sql("CREATE TABLE IF NOT EXISTS durable_activation_generations_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,epoch INTEGER NOT NULL CHECK(epoch>0),generation INTEGER NOT NULL CHECK(generation>0),active INTEGER NOT NULL CHECK(active IN (0,1)),PRIMARY KEY(tenant,actor)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_head(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,PRIMARY KEY(tenant,actor,slot))");
       sql("CREATE TABLE IF NOT EXISTS durable_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
@@ -195,21 +223,59 @@ class SqliteCommandInbox final {
       s.text(1,tenant);s.text(2,actor);s.integer(3,next);s.step();sql("COMMIT");
     }catch(...){rollback();throw;}
   }
+  // Supervisor only. A read is a hint; begin/retire recheck authority inside
+  // a write transaction. Lost begin receipts require reconciliation, not an
+  // unconditional reissue. Caller must own placement authority.
+  ActivationGeneration inspect_activation(const Identity& id,std::uint64_t current){
+    verify_id(id,"inspect");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{auto g=generation_at(id,current);sql("COMMIT");return g;}
+    catch(...){rollback();throw;}
+  }
+  ActivationGeneration begin_activation(const Identity& id,std::uint64_t current,std::uint64_t expected_generation){
+    verify_id(id,"activate");
+    if(expected_generation>INT64_MAX)throw std::invalid_argument("INVALID_GENERATION");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      const auto prior=generation_at(id,current);
+      if(prior.active||prior.generation!=expected_generation)throw std::runtime_error("ACTIVATION_CONFLICT");
+      if(prior.generation==INT64_MAX)throw std::runtime_error("ACTIVATION_GENERATION_EXHAUSTED");
+      const auto next=prior.generation+1;
+      Statement s(db_,"INSERT INTO durable_activation_generations_v1 VALUES(?,?,?,?,1) ON CONFLICT(tenant,actor) DO UPDATE SET epoch=excluded.epoch,generation=excluded.generation,active=1");
+      s.text(1,id.tenant);s.text(2,id.actor);s.integer(3,current);s.integer(4,next);s.step();
+      sql("COMMIT");return {current,next,true};
+    }catch(...){rollback();throw;}
+  }
+  void retire_activation(const Identity& id,std::uint64_t current,std::uint64_t generation){
+    verify_id(id,"retire");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      const auto g=generation_at(id,current);
+      if(generation==0||g.generation!=generation||g.epoch!=current)
+        throw std::runtime_error("STALE_ACTIVATION_GENERATION");
+      if(g.active){
+        Statement s(db_,"UPDATE durable_activation_generations_v1 SET active=0 WHERE tenant=? AND actor=? AND epoch=? AND generation=? AND active=1");
+        s.text(1,id.tenant);s.text(2,id.actor);s.integer(3,current);s.integer(4,generation);s.step();
+        if(sqlite3_changes(db_)!=1)throw std::runtime_error("ACTIVATION_CONFLICT");
+      }
+      sql("COMMIT");
+    }catch(...){rollback();throw;}
+  }
   std::optional<Receipt> resolve(const Identity& id,std::uint64_t current_epoch,
-                                 const std::string& op,const std::vector<std::uint8_t>& request){
+                                 const std::string& op,const std::vector<std::uint8_t>& request,std::uint64_t generation=0){
     verify_id(id,op);
     if(current_epoch==0||current_epoch>INT64_MAX||request.size()>65536)
       throw std::invalid_argument("INVALID_COMMAND_LOOKUP");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
     try {
-      if(epoch(id)!=current_epoch)throw std::runtime_error("STALE_EPOCH");
+      authority_fence(id,current_epoch,generation);
       auto result=lookup(id,current_epoch,op,request);sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
   Receipt commit_command(const Identity& id,std::uint64_t current_epoch,
                          const std::string& op,std::uint64_t expected,
                          const std::vector<std::uint8_t>& request,
-                         const std::vector<Event>& events,const std::vector<std::uint8_t>& reply){
+                         const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0){
     verify_id(id,op);
     if(current_epoch==0||current_epoch>INT64_MAX||expected>INT64_MAX||
        request.size()>65536||reply.size()>65536)
@@ -219,7 +285,7 @@ class SqliteCommandInbox final {
       throw std::invalid_argument("VERSION_EXHAUSTED");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try {
-      if(epoch(id)!=current_epoch)throw std::runtime_error("STALE_EPOCH");
+      authority_fence(id,current_epoch,generation);
       auto prior=lookup(id,current_epoch,op,request);
       if(prior){sql("COMMIT");return *prior;}
       if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
@@ -246,9 +312,6 @@ class SqliteCommandInbox final {
  private:
   static void bind_timer(Statement& s,const Identity& id,const std::string& timer){
     bind_identity(s,id);s.text(4,timer);
-  }
-  void timer_fence(const Identity& id,std::uint64_t current){
-    if(current==0||current>INT64_MAX||epoch(id)!=current)throw std::runtime_error("STALE_EPOCH");
   }
   static TimerStatus timer_phase(sqlite3_stmt* s,int col){
     if(sqlite3_column_type(s,col)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_TIMER");
@@ -297,12 +360,12 @@ class SqliteCommandInbox final {
   }
  public:
   TimerStatus schedule_timer(const Identity& id,std::uint64_t current,const std::string& timer,
-                             std::uint64_t due,const std::vector<std::uint8_t>& payload){
+                             std::uint64_t due,const std::vector<std::uint8_t>& payload,std::uint64_t generation=0){
     verify_id(id,timer);
     if(due>INT64_MAX||payload.size()>65536)throw std::invalid_argument("INVALID_TIMER_LIMITS");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      timer_fence(id,current);
+      authority_fence(id,current,generation);
       auto prior=read_timer(id,timer);
       if(prior){
         if(prior->due!=due||prior->payload!=payload)throw std::runtime_error("TIMER_ID_CONFLICT");
@@ -314,12 +377,12 @@ class SqliteCommandInbox final {
       sql("COMMIT");return TimerStatus::Scheduled;
     }catch(...){rollback();throw;}
   }
-  TimerStatus enqueue_timer(const Identity& id,std::uint64_t current,const std::string& timer,std::uint64_t trusted_now){
+  TimerStatus enqueue_timer(const Identity& id,std::uint64_t current,const std::string& timer,std::uint64_t trusted_now,std::uint64_t generation=0){
     verify_id(id,timer);
     if(trusted_now>INT64_MAX)throw std::invalid_argument("INVALID_TIMER_TIME");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      timer_fence(id,current);auto prior=read_timer(id,timer);
+      authority_fence(id,current,generation);auto prior=read_timer(id,timer);
       auto result=prior?prior->status:TimerStatus::Missing;
       if(result==TimerStatus::Scheduled){
         if(trusted_now<prior->due)result=TimerStatus::NotDue;
@@ -329,20 +392,20 @@ class SqliteCommandInbox final {
       sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
-  TimerStatus cancel_timer(const Identity& id,std::uint64_t current,const std::string& timer){
+  TimerStatus cancel_timer(const Identity& id,std::uint64_t current,const std::string& timer,std::uint64_t generation=0){
     verify_id(id,timer);std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      timer_fence(id,current);auto prior=read_timer(id,timer);
+      authority_fence(id,current,generation);auto prior=read_timer(id,timer);
       auto result=prior?prior->status:TimerStatus::Missing;
       if(result==TimerStatus::Scheduled){move_timer(id,timer,TimerStatus::Scheduled,TimerStatus::Cancelled);result=TimerStatus::Cancelled;}
       else if(result==TimerStatus::Queued||result==TimerStatus::Consumed)result=TimerStatus::TooLate;
       sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
-  std::vector<TimerInfo> list_timers(const Identity& id,std::uint64_t current){
+  std::vector<TimerInfo> list_timers(const Identity& id,std::uint64_t current,std::uint64_t generation=0){
     verify_id(id,"list");std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
     try{
-      timer_fence(id,current);
+      authority_fence(id,current,generation);
       std::vector<TimerInfo> result;
       {
         Statement s(db_,"SELECT timer,due,payload,phase FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? ORDER BY due,timer LIMIT 257");
@@ -365,12 +428,12 @@ class SqliteCommandInbox final {
     }catch(...){rollback();throw;}
   }
   Receipt consume_timer(const Identity& id,std::uint64_t current,const std::string& timer,
-                        std::uint64_t expected,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply){
+                        std::uint64_t expected,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0){
     verify_id(id,timer);
     if(expected>INT64_MAX||reply.size()>65536)throw std::invalid_argument("INVALID_TIMER_LIMITS");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      timer_fence(id,current);auto prior=read_timer(id,timer);
+      authority_fence(id,current,generation);auto prior=read_timer(id,timer);
       if(!prior)throw std::runtime_error("TIMER_MISSING");
       if(prior->status==TimerStatus::Consumed){
         Receipt saved{};
@@ -489,12 +552,12 @@ class SqliteCommandInbox final {
   // Caller must coalesce notifications and run only on the actor's serial
   // scheduler. No scheduler callback is executed inside the SQLite lock.
   TimerBatch pump_due_timers(const Identity& id,std::uint64_t current,
-                             std::uint64_t trusted_now){
+                             std::uint64_t trusted_now,std::uint64_t generation=0){
     verify_id(id,"pump");
     if(trusted_now>INT64_MAX)throw std::invalid_argument("INVALID_TIMER_TIME");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      timer_fence(id,current);
+      authority_fence(id,current,generation);
       (void)timer_count(id,false);
       const auto free=16-timer_count(id,true);
       TimerBatch batch;
