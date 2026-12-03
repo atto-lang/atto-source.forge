@@ -5,6 +5,7 @@ on:
       - 'runtime/durable_command_inbox_v1.hpp'
       - 'runtime/durable_retained_bytes_v1.hpp'
       - 'verification/durable_retained_bytes_v1_test.cpp'
+      - 'verification/durable_byte_reservations_v1_test.cpp'
       - 'runtime/durable_recovery_tail_v1.hpp'
       - 'verification/durable_recovery_tail_v1_test.cpp'
       - 'runtime/durable_journal_chain_v2.hpp'
@@ -382,3 +383,19 @@ jobs:
           "$CXX" $flags -I. verification/durable_retained_bytes_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-retained-bytes"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-retained-bytes" | tee "$RUNNER_TEMP/forge-retained-bytes.log"
           grep -Fx 'FORGE_RETAINED_BYTES_HOST_PASS|checks=75|guest_atto=0' "$RUNNER_TEMP/forge-retained-bytes.log"
+      - name: Execute reserved acknowledgement and snapshot capacity regressions
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_byte_reservations_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-byte-reservations"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-byte-reservations" | tee "$RUNNER_TEMP/forge-byte-reservations.log"
+          grep -Fx 'FORGE_BYTE_RESERVATIONS_HOST_PASS|checks=140|guest_atto=0' "$RUNNER_TEMP/forge-byte-reservations.log"
