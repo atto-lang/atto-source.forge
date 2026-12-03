@@ -445,6 +445,9 @@ class Parser {
     expect("over");
     int yes=-1,no=-1;
     for(int arm=0;arm<2;++arm) {
+      // A closed Boolean match ending before both literal arms is a
+      // coverage failure, not an incidental unexpected-token error.
+      if(take("end"))fail("nonexhaustive Boolean match");
       expect("on");
       bool positive=take("true");
       if(!positive)expect("false");
