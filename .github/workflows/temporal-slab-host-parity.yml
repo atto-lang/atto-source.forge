@@ -32,7 +32,10 @@ jobs:
           test "$(git hash-object runtime/oreslang/runtime/ActorSlabHeap.hpp)" = 37a14b08439a4a2d741c9931adad711a5e011227
           test "$(git hash-object runtime/oreslang/runtime/ActorSlabTemporalHeap.hpp)" = ffc7ce69b78e2e1a8a2e3c1489e3f8d8fe3d3292
           test "$(git hash-object runtime/oreslang/runtime/ManagedRef.hpp)" = 04f26dc9e502cba8576f2fad60363e7108463697
-          test "$(git hash-object verification/actor_slab_temporal_heap_test.cpp)" = ae131e2436705eb3ed3ae3a9f0ce57000be83ab7
+          test "$(git hash-object verification/actor_slab_temporal_heap_test.cpp)" = 69e12d75ab2ceecddb6e36d355264ff36e0471e5
           ${{ matrix.cc }} -std=c++20 -O2 -g -pthread -Wall -Wextra -Werror -pedantic -fsanitize=${{ matrix.san }} -fno-omit-frame-pointer -Iruntime verification/actor_slab_temporal_heap_test.cpp -o "$RUNNER_TEMP/temporal"
-          timeout 180 "$RUNNER_TEMP/temporal"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 TSAN_OPTIONS=halt_on_error=1 timeout 180 "$RUNNER_TEMP/temporal" | tee "$RUNNER_TEMP/temporal.log"
+          grep -E '^ACTOR_SLAB_TEMPORAL_PASS races=300 dual_reader_stop=100 nested_stop_unwind=128 acquired=[0-9]+ rejected=[0-9]+
+          git diff --exit-code HEAD --
+ "$RUNNER_TEMP/temporal.log"
           git diff --exit-code HEAD --
