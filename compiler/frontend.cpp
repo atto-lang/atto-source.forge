@@ -994,11 +994,22 @@ Program parse_runtime_source(std::string_view source) {
 }
 
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
-  if (!cold && prior_ && prior_->arch==arch && prior_->source==source)
-    return {prior_->assembly,true};
-  auto assembly=emit_runtime_asm(parse_runtime_source(source),arch);
-  Entry next{std::string(source),arch,assembly};
-  prior_=std::move(next);
-  return {std::move(assembly),false};
+  // Only exact source from a successful generation may bypass parsing.
+  const bool exact=!cold && prior_ && prior_->source==source;
+  if (exact && prior_->arch==arch) return {prior_->assembly,true};
+  if (!exact) ++frontend_runs_;
+  auto program=exact ? prior_->program : parse_runtime_source(source);
+  const bool reuse_asm=!cold && prior_ && prior_->arch==arch &&
+      prior_->program==program;
+  auto assembly=reuse_asm ? prior_->assembly : emit_runtime_asm(program,arch);
+  // Account retained payload without overflowing intermediate arithmetic.
+  constexpr std::size_t budget=4u*1024u*1024u;
+  if (source.size()<=budget &&
+      program.instructions.size()<=(budget-source.size())/sizeof(Instruction) &&
+      assembly.size()<=budget-source.size()-program.instructions.size()*sizeof(Instruction)) {
+    Entry next{std::string(source),std::move(program),arch,assembly};
+    prior_=std::move(next);
+  } else prior_.reset();
+  return {std::move(assembly),reuse_asm};
 }
 }
