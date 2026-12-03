@@ -23,7 +23,7 @@ class Parser {
   [[noreturn]] static void bad(){throw std::runtime_error("E_UNSUPPORTED: bounded scalar sequence source profile");}
   static bool letter(unsigned char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');}
   static bool digit(unsigned char c){return c>='0'&&c<='9';}
-  static bool space(unsigned char c){return c==' '||c=='\t'||c=='\r'||c=='\n'||c=='\v'||c=='\f';}
+  static bool space(unsigned char c){return c==' '||c=='\t'||c=='\r'||c=='\n';}
   std::string_view peek()const{return at_<tokens_.size()?std::string_view(tokens_[at_]):std::string_view{};}
   bool eat(std::string_view t){if(peek()!=t)return false;++at_;return true;}
   void need(std::string_view t){if(!eat(t))bad();}
