@@ -2038,6 +2038,163 @@ class Parser {
   }
   // Separate ordinary root-only Copy-int profile. Do not broaden strict
   // verification, pointer, aggregate or task ownership admission.
+  // Dedicated bounded, nonescaping scalar lambda profile. Lower into the
+  // same checked postorder AST as contextual calls; no textual substitution.
+  [[nodiscard]] bool leading_lambda_ahead() const {
+    for(std::size_t i=pos_;i+4<tokens_.size();++i) {
+      if(tokens_[i].kind!=Kind::name || source_.substr(tokens_[i].offset,tokens_[i].length)!="const" ||
+         tokens_[i+1].kind!=Kind::name || tokens_[i+2].kind!=Kind::equals)continue;
+      if(tokens_[i+3].kind==Kind::lt || tokens_[i+4].kind==Kind::bullet)return true;
+    }
+    return false;
+  }
+  [[nodiscard]] std::optional<std::size_t> leading_lambda_body(){
+    using Slot=std::pair<std::string_view,std::size_t>;
+    std::vector<Slot> captures;
+    std::vector<std::string_view> formals;
+    std::vector<std::size_t> effects;
+    auto identifier=[&]()->std::optional<std::string_view>{
+      if(current().kind!=Kind::name||!binding_name(text())||text()=="arguments")return std::nullopt;
+      auto n=text();++pos_;return n;
+    };
+    auto literal=[&]()->std::optional<std::size_t>{
+      bool neg=take(Kind::minus);
+      if(current().kind!=Kind::integer)return std::nullopt;
+      auto digits=std::string(text());++pos_;
+      auto n=parse_source_decimal(neg?"-"+digits:digits);
+      if(!n)return std::nullopt;
+      return append(Node{Op::literal,0,0,*n});
+    };
+    auto contains=[](const std::vector<Slot>& slots,std::string_view n){
+      return std::any_of(slots.begin(),slots.end(),[&](const auto& x){return x.first==n;});
+    };
+    std::string_view callable;
+    for(;;){
+      if(!name("const"))return std::nullopt;
+      auto n=identifier();
+      if(!n||contains(captures,*n)||!take(Kind::equals))return std::nullopt;
+      if(take(Kind::lt)){
+        if(!name("int")||!take(Kind::gt))return std::nullopt;
+        callable=*n;break;
+      }
+      if(name("int")){
+        if(!take(Kind::bullet))return std::nullopt;
+        callable=*n;break;
+      }
+      if(captures.size()>=8)return std::nullopt;
+      auto v=literal();if(!v||!take(Kind::semicolon))return std::nullopt;
+      captures.emplace_back(*n,*v);effects.push_back(*v);
+    }
+    if(!take(Kind::logical_or)){
+      if(!take(Kind::bit_or))return std::nullopt;
+      do{
+        std::optional<std::string_view> n;
+        if(name("int"))n=identifier();
+        else{n=identifier();if(!n||!take(Kind::colon)||!name("int"))return std::nullopt;}
+        if(!n||formals.size()>=8||std::find(formals.begin(),formals.end(),*n)!=formals.end())return std::nullopt;
+        formals.push_back(*n);
+      }while(take(Kind::comma));
+      if(!take(Kind::bit_or))return std::nullopt;
+    }
+    if(!take(Kind::arrow))return std::nullopt;
+    bool block=take(Kind::lbrace);
+    if(block&&!name("return"))return std::nullopt;
+    auto begin=pos_;
+    // Find the exact body boundary; parse and validate all body tokens
+    // after actual slots have been evaluated in source order.
+    while(current().kind!=Kind::semicolon&&current().kind!=Kind::end&&current().kind!=Kind::rbrace)++pos_;
+    auto end=pos_;
+    if(begin==end||!take(Kind::semicolon))return std::nullopt;
+    if(block&&(!take(Kind::rbrace)||!take(Kind::semicolon)))return std::nullopt;
+    if(!name("return"))return std::nullopt;
+    std::size_t budget=0;
+    const std::vector<Slot> empty;
+    auto scalar=[&](const auto& self,const std::vector<Slot>& scope,unsigned depth,int min)->std::optional<std::size_t>{
+      if(++budget>128||depth>16)return std::nullopt;
+      std::optional<std::size_t> left;
+      if(take(Kind::lparen)){
+        left=self(self,scope,depth+1,0);
+        if(!left||!take(Kind::rparen))return std::nullopt;
+      }else if(current().kind==Kind::minus&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::integer&&
+         parse_source_decimal("-"+std::string(source_.substr(tokens_[pos_+1].offset,tokens_[pos_+1].length)))==std::optional<i64>(std::numeric_limits<i64>::min())){
+        left=literal();
+      }else if(take(Kind::minus)){
+        auto rhs=self(self,scope,depth+1,30);if(!rhs)return std::nullopt;
+        left=append(Node{Op::neg,*rhs,0,0});
+      }else if(current().kind==Kind::integer)left=literal();
+      else if(current().kind==Kind::name){
+        auto n=text();auto found=std::find_if(scope.begin(),scope.end(),[&](const auto& x){return x.first==n;});
+        if(found==scope.end())return std::nullopt;
+        ++pos_;left=append(Node{Op::copy,found->second,0,0});
+      }
+      if(!left)return std::nullopt;
+      for(;;){
+        auto k=current().kind;
+        int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
+        if(precedence<min)return left;
+        if(++budget>128)return std::nullopt;
+        ++pos_;
+        auto rhs=self(self,scope,depth+1,precedence+1);
+        if(!rhs)return std::nullopt;
+        left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
+        if(!left)return std::nullopt;
+      }
+    };
+    // Parse the terminal expression in source order. Each call gets its
+    // own argument slots and body instance; never substitute an argument
+    // expression in place of a slot or hoist a later call before an earlier
+    // checked operation. All instances share the same admission budget.
+    std::size_t calls=0;
+    auto terminal_expr=[&](const auto& self,unsigned depth,int min)->std::optional<std::size_t>{
+      if(++budget>128||depth>16)return std::nullopt;
+      std::optional<std::size_t> left;
+      if(take(Kind::lparen)){
+        left=self(self,depth+1,0);
+        if(!left||!take(Kind::rparen))return std::nullopt;
+      }else{
+        if(!name(callable)||!take(Kind::lparen)||++calls>16)return std::nullopt;
+        std::vector<Slot> scope;
+        std::vector<std::size_t> arguments;
+        for(std::size_t i=0;i<formals.size();++i){
+          if(i&&!take(Kind::comma))return std::nullopt;
+          auto actual=scalar(scalar,empty,0,0);
+          if(!actual)return std::nullopt;
+          scope.emplace_back(formals[i],*actual);arguments.push_back(*actual);
+        }
+        if(!take(Kind::rparen))return std::nullopt;
+        const auto resume=pos_;
+        for(const auto& c:captures)if(!contains(scope,c.first))scope.push_back(c);
+        if(scope.size()>8)return std::nullopt;
+        pos_=begin;
+        left=scalar(scalar,scope,0,0);
+        if(!left||pos_!=end)return std::nullopt;
+        pos_=resume;
+        // Preserve checked evaluation even for unused formal parameters.
+        for(auto i=arguments.rbegin();i!=arguments.rend();++i){
+          left=append(Node{Op::sequence,*i,*left,0});
+          if(!left)return std::nullopt;
+        }
+      }
+      for(;;){
+        auto k=current().kind;
+        int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
+        if(precedence<min)return left;
+        if(++budget>128)return std::nullopt;
+        ++pos_;
+        auto rhs=self(self,depth+1,precedence+1);
+        if(!rhs)return std::nullopt;
+        left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
+        if(!left)return std::nullopt;
+      }
+    };
+    auto root=terminal_expr(terminal_expr,0,0);
+    if(!root||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
+    for(auto i=effects.rbegin();i!=effects.rend();++i){
+      root=append(Node{Op::sequence,*i,*root,0});
+      if(!root)return std::nullopt;
+    }
+    return root;
+  }
   [[nodiscard]] std::optional<std::size_t> arrow_binding_body(){
     std::vector<std::size_t> effects;
     bool seen_arrow=false;
@@ -2975,6 +3132,14 @@ public:
         (void)local_pointer();
         return std::move(out_);
       }
+    }
+    if(!strict_&&!angle_return&&public_entry&&fnc&&pos_==8&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&leading_lambda_ahead()){
+      auto result=leading_lambda_body();
+      if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
+      out_.root=*result;return std::move(out_);
+    }
+    if(std::any_of(tokens_.begin(),tokens_.end(),[](const auto& t){return t.kind==Kind::bullet;})){
+      fail(ParseError::lexical);return std::move(out_);
     }
     if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&current().kind==Kind::name&&text()=="const"&&local_product_profile_ahead()){
       auto result=record_body();
