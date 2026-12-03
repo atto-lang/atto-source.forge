@@ -29,8 +29,12 @@ int main(){
     {
       SqliteCommandInbox s(path);s.grant_epoch("t","a",1);s.begin_activation(id,1,0);
       s.register_producer(id,1,1,"line","p");s.register_producer(id,1,1,"line","q");
+      const auto empty=s.load_recovery_bundle(id,1,1,"line");
+      require(empty.head==0&&!empty.snapshot&&empty.tail.empty(),"empty recovery");
       require(rejects([&]{s.enable_incremental_journal(id,1,1,"line");}),"snapshot required");
       require(s.commit_producer_command(id,1,1,"line","p",1,0,{},events,{},{{"sink",{1}}}).status==A::Committed,"p1");
+      const auto genesis=s.load_recovery_bundle(id,1,1,"line");
+      require(genesis.head==2&&!genesis.snapshot&&genesis.tail.size()==2,"genesis recovery");
       s.save_snapshot(id,1,1,"line",2,1,{2});
       require(s.commit_producer_command(id,1,1,"line","q",1,2,{},events,{}).status==A::Committed,"q1");
       require(rejects([&]{s.enable_incremental_journal(id,1,1,"line");}),"old snapshot cannot migrate");
@@ -69,6 +73,9 @@ int main(){
       require(s.truncate_journal(id,1,1,"line",2,6).version==6,"fully reclaim prefix");
       require(s.load_snapshot(id,1,1,"line")->digest==saved,"empty suffix verified");
       require(s.commit_producer_command(id,1,1,"line","p",3,6,{},events,{}).receipt->last_version==8,"logical head never resets");
+      const auto bundle=s.load_recovery_bundle(id,1,1,"line");
+      require(bundle.head==8&&bundle.snapshot&&bundle.snapshot->version==6&&bundle.tail.size()==2&&bundle.tail[0].version==7&&bundle.tail[1].version==8,"recover after prefix truncation");
+      require(s.recovery_head_current(id,1,1,"line",8)&&!s.recovery_head_current(id,1,1,"line",6),"head recheck");
       require(s.save_snapshot(id,1,1,"line",8,1,{8}).version==8,"incremental snapshot after reclamation");
       s.settle_producer(id,1,1,"line","p",2,3);s.compact_producer_receipts(id,1,1,"line","p",2,3);
       s.retire_activation(id,1,1);s.begin_activation(id,1,1);
@@ -78,6 +85,9 @@ int main(){
     {
       SqliteCommandInbox s(path);
       require(s.load_snapshot(id,1,2,"line")->state==std::vector<std::uint8_t>{8},"reopen snapshot state");
+      require(rejects([&]{s.recovery_head_current(id,1,1,"line",8);}),"stale recovery authority");
+      const auto recovered=s.load_recovery_bundle(id,1,2,"line");
+      require(recovered.head==8&&recovered.snapshot&&recovered.tail.empty(),"replacement recovery");
       require(s.commit_command(id,1,"legacy",8,{},events,{},2).last_version==10,"legacy append");
       s.save_snapshot(id,1,2,"line",10,1,{10});
       require(rejects([&]{s.truncate_journal(id,1,2,"line",8,10);}),"legacy reference pins");
