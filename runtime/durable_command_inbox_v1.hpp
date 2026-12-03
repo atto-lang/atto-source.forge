@@ -29,6 +29,9 @@ struct OutboxEffect { std::string destination; std::vector<std::uint8_t> payload
 struct OutboxId { std::uint64_t first_version; unsigned ordinal; };
 struct OutboxItem { OutboxId id; OutboxEffect effect; };
 enum class OutboxAck { Recorded, Duplicate };
+struct ProducerProgressV1 { std::uint64_t accepted=0,settled=0; };
+enum class ProducerAdmissionV1 { Next, Duplicate, Expired, Gap };
+struct ProducerDecisionV1 { ProducerAdmissionV1 status; std::optional<Receipt> receipt; };
 struct DurableSnapshotV1 {
   std::string timeline;
   std::uint64_t version;
@@ -245,6 +248,7 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
       sql("CREATE TABLE IF NOT EXISTS durable_timers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,due INTEGER NOT NULL CHECK(due>=0),payload BLOB NOT NULL CHECK(length(payload)<=65536),phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),first_version INTEGER,last_version INTEGER,event_batch BLOB,reply BLOB,PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_outbox_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,first_version INTEGER NOT NULL CHECK(first_version>0),ordinal INTEGER NOT NULL CHECK(ordinal BETWEEN 0 AND 15),destination TEXT NOT NULL CHECK(length(destination) BETWEEN 1 AND 128),payload BLOB NOT NULL CHECK(length(payload)<=65536),ack BLOB CHECK(ack IS NULL OR length(ack) BETWEEN 1 AND 4096),PRIMARY KEY(tenant,actor,slot,first_version,ordinal)) STRICT");
+      sql("CREATE TABLE IF NOT EXISTS durable_producers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,producer TEXT NOT NULL,timeline TEXT NOT NULL,accepted INTEGER NOT NULL CHECK(accepted>=0),settled INTEGER NOT NULL CHECK(settled>=0 AND settled<=accepted),PRIMARY KEY(tenant,actor,slot,producer)) STRICT");
       sql("CREATE TABLE IF NOT EXISTS durable_snapshots_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timeline TEXT NOT NULL,version INTEGER NOT NULL CHECK(version BETWEEN 1 AND 16384),schema INTEGER NOT NULL CHECK(schema BETWEEN 1 AND 4294967295),anchor BLOB NOT NULL CHECK(length(anchor)=32),digest BLOB NOT NULL CHECK(length(digest)=32),state BLOB NOT NULL CHECK(length(state)<=1048576),PRIMARY KEY(tenant,actor,slot)) STRICT");
       sql("CREATE INDEX IF NOT EXISTS durable_outbox_pending_v1 ON durable_outbox_v1(tenant,actor,slot,first_version,ordinal) WHERE ack IS NULL");
       sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
@@ -314,6 +318,30 @@ class SqliteCommandInbox final {
       auto result=lookup(id,current_epoch,op,request);sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
+ private:
+  Receipt append_new_command(const Identity& id,std::uint64_t current_epoch,const std::string& op,std::uint64_t expected,
+                             const std::vector<std::uint8_t>& request,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,
+                             std::uint64_t generation,const std::vector<OutboxEffect>& effects,const std::vector<std::uint8_t>& batch){
+    if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
+    require_retained_quota_v1(db_,RetainedKindV1::Command,id.tenant,id.actor,1);
+    require_retained_quota_v1(db_,RetainedKindV1::Event,id.tenant,id.actor,events.size());
+    const auto first=expected+1,last=expected+events.size();
+    Statement head(db_,"INSERT INTO durable_head VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");
+    bind_identity(head,id);head.integer(4,last);head.step();
+    Statement add(db_,"INSERT INTO durable_events VALUES(?,?,?,?,?,?)");
+    for(std::size_t i=0;i<events.size();++i){
+      check(sqlite3_reset(add.value));check(sqlite3_clear_bindings(add.value));
+      bind_identity(add,id);add.integer(4,first+i);add.integer(5,events[i].schema);
+      add.blob(6,events[i].bytes);add.step();
+    }
+    Statement inbox(db_,"INSERT INTO durable_command_inbox VALUES(?,?,?,?,?,?,?,?,?,?,?)");
+    bind_identity(inbox,id);inbox.text(4,op);inbox.integer(5,current_epoch);
+    inbox.integer(6,expected);inbox.blob(7,request);inbox.integer(8,first);
+    inbox.integer(9,last);inbox.blob(10,batch);inbox.blob(11,reply);inbox.step();
+    append_outbox(id,first,effects,generation);
+    return {first,last,reply,false};
+  }
+ public:
   Receipt commit_command(const Identity& id,std::uint64_t current_epoch,
                          const std::string& op,std::uint64_t expected,
                          const std::vector<std::uint8_t>& request,
@@ -331,24 +359,8 @@ class SqliteCommandInbox final {
       authority_fence(id,current_epoch,generation);
       auto prior=lookup(id,current_epoch,op,request);
       if(prior){sql("COMMIT");return *prior;}
-      if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
-      require_retained_quota_v1(db_,RetainedKindV1::Command,id.tenant,id.actor,1);
-      require_retained_quota_v1(db_,RetainedKindV1::Event,id.tenant,id.actor,events.size());
-      const auto first=expected+1,last=expected+events.size();
-      Statement head(db_,"INSERT INTO durable_head VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");
-      bind_identity(head,id);head.integer(4,last);head.step();
-      Statement add(db_,"INSERT INTO durable_events VALUES(?,?,?,?,?,?)");
-      for(std::size_t i=0;i<events.size();++i){
-        check(sqlite3_reset(add.value));check(sqlite3_clear_bindings(add.value));
-        bind_identity(add,id);add.integer(4,first+i);add.integer(5,events[i].schema);
-        add.blob(6,events[i].bytes);add.step();
-      }
-      Statement inbox(db_,"INSERT INTO durable_command_inbox VALUES(?,?,?,?,?,?,?,?,?,?,?)");
-      bind_identity(inbox,id);inbox.text(4,op);inbox.integer(5,current_epoch);
-      inbox.integer(6,expected);inbox.blob(7,request);inbox.integer(8,first);
-      inbox.integer(9,last);inbox.blob(10,batch);inbox.blob(11,reply);inbox.step();
-      append_outbox(id,first,effects,generation);
-      sql("COMMIT");return {first,last,reply,false};
+      auto result=append_new_command(id,current_epoch,op,expected,request,events,reply,generation,effects,batch);
+      sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
   // Trusted host only. The queued timer row IS its durable inbox item.
@@ -747,7 +759,7 @@ class SqliteCommandInbox final {
     if(!generation)throw std::invalid_argument("INVALID_SNAPSHOT_AUTHORITY");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
     try{
-      authority_fence(id,current,generation);
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
       const auto head=version(id);
       auto result=read_verified_snapshot(id,timeline,head);
       sql("COMMIT");return result;
@@ -760,7 +772,7 @@ class SqliteCommandInbox final {
       throw std::invalid_argument("INVALID_SNAPSHOT");
     std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
     try{
-      authority_fence(id,current,generation);
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
       const auto head=version(id);
       auto prior=read_verified_snapshot(id,timeline,head);
       if(prior&&prior->version==expected){
@@ -774,6 +786,103 @@ class SqliteCommandInbox final {
       bind_identity(s,id);s.text(4,timeline);s.integer(5,expected);s.integer(6,schema);
       s.blob(7,{anchor.begin(),anchor.end()});s.blob(8,{digest.begin(),digest.end()});s.blob(9,state);s.step();
       sql("COMMIT");return {timeline,expected,schema,anchor,digest,state};
+    }catch(...){rollback();throw;}
+  }
+
+ private:
+  static void verify_producer(const Identity& id,const std::string& timeline,const std::string& producer){
+    verify_id(id,timeline);
+    if(!id_ok(producer)||producer.size()>64)throw std::invalid_argument("INVALID_PRODUCER");
+  }
+  // '@' is forbidden in all public legacy command IDs. No aliasing with
+  // arbitrary legacy IDs; timeline is pinned separately for the whole slot.
+  static std::string producer_op(const std::string& producer,std::uint64_t sequence){
+    return "@seq:"+producer+":"+std::to_string(sequence);
+  }
+  void verify_slot_timeline(const Identity& id,const std::string& timeline){
+    Statement s(db_,"SELECT timeline FROM durable_producers_v1 WHERE tenant=? AND actor=? AND slot=? LIMIT 33");
+    bind_identity(s,id);unsigned count=0;
+    while(s.step()==SQLITE_ROW){
+      if(++count>32||timer_key_column(s.value,0)!=timeline)throw std::runtime_error("PRODUCER_TIMELINE_CONFLICT");
+    }
+    Statement snap(db_,"SELECT timeline FROM durable_snapshots_v1 WHERE tenant=? AND actor=? AND slot=?");
+    bind_identity(snap,id);
+    if(snap.step()==SQLITE_ROW&&timer_key_column(snap.value,0)!=timeline)throw std::runtime_error("SNAPSHOT_TIMELINE_CONFLICT");
+  }
+  std::optional<ProducerProgressV1> read_producer(const Identity& id,const std::string& producer){
+    Statement s(db_,"SELECT accepted,settled FROM durable_producers_v1 WHERE tenant=? AND actor=? AND slot=? AND producer=?");
+    bind_identity(s,id);s.text(4,producer);
+    if(s.step()==SQLITE_DONE)return std::nullopt;
+    if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER)throw std::runtime_error("CORRUPT_PRODUCER");
+    const auto a=sqlite3_column_int64(s.value,0),h=sqlite3_column_int64(s.value,1);
+    if(h<0||a<h)throw std::runtime_error("CORRUPT_PRODUCER");
+    return ProducerProgressV1{static_cast<std::uint64_t>(a),static_cast<std::uint64_t>(h)};
+  }
+  ProducerDecisionV1 classify_producer(const Identity& id,std::uint64_t current,const std::string& producer,
+      ProducerProgressV1 p,std::uint64_t sequence,const std::vector<std::uint8_t>& request){
+    if(sequence<=p.settled)return {ProducerAdmissionV1::Expired,std::nullopt};
+    if(sequence<=p.accepted){
+      auto prior=lookup(id,current,producer_op(producer,sequence),request);
+      if(!prior)throw std::runtime_error("INCOMPLETE_PRODUCER_RECEIPT");
+      return {ProducerAdmissionV1::Duplicate,std::move(prior)};
+    }
+    if(p.accepted==INT64_MAX||sequence!=p.accepted+1)return {ProducerAdmissionV1::Gap,std::nullopt};
+    // A receipt ahead of accepted is inconsistent, not a new operation.
+    if(lookup(id,current,producer_op(producer,sequence),request))throw std::runtime_error("CORRUPT_PRODUCER");
+    return {ProducerAdmissionV1::Next,std::nullopt};
+  }
+ public:
+  // Explicit trusted enrollment, not implicit registration by a message.
+  ProducerProgressV1 register_producer(const Identity& id,std::uint64_t current,std::uint64_t generation,
+      const std::string& timeline,const std::string& producer){
+    verify_producer(id,timeline,producer);
+    if(!generation)throw std::invalid_argument("INVALID_PRODUCER_AUTHORITY");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      if(auto p=read_producer(id,producer)){sql("COMMIT");return *p;}
+      require_retained_quota_v1(db_,RetainedKindV1::Producer,id.tenant,id.actor,1);
+      Statement count(db_,"SELECT count(*) FROM (SELECT 1 FROM durable_producers_v1 WHERE tenant=? AND actor=? AND slot=? LIMIT 32)");
+      bind_identity(count,id);
+      if(count.step()!=SQLITE_ROW||sqlite3_column_int64(count.value,0)>=32)throw std::runtime_error("PRODUCER_SLOT_FULL");
+      Statement s(db_,"INSERT INTO durable_producers_v1 VALUES(?,?,?,?,?,0,0)");
+      bind_identity(s,id);s.text(4,producer);s.text(5,timeline);s.step();
+      sql("COMMIT");return {};
+    }catch(...){rollback();throw;}
+  }
+  // Pre-execution hint only. Runtime must serialize turns; commit rechecks.
+  ProducerDecisionV1 inspect_producer_command(const Identity& id,std::uint64_t current,std::uint64_t generation,
+      const std::string& timeline,const std::string& producer,std::uint64_t sequence,const std::vector<std::uint8_t>& request){
+    verify_producer(id,timeline,producer);
+    if(!generation||!sequence||sequence>INT64_MAX||request.size()>65536)throw std::invalid_argument("INVALID_PRODUCER_COMMAND");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      auto p=read_producer(id,producer);if(!p)throw std::runtime_error("UNKNOWN_PRODUCER");
+      auto decision=classify_producer(id,current,producer,*p,sequence,request);
+      sql("COMMIT");return decision;
+    }catch(...){rollback();throw;}
+  }
+  ProducerDecisionV1 commit_producer_command(const Identity& id,std::uint64_t current,std::uint64_t generation,
+      const std::string& timeline,const std::string& producer,std::uint64_t sequence,std::uint64_t expected,
+      const std::vector<std::uint8_t>& request,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,
+      const std::vector<OutboxEffect>& effects={}){
+    verify_producer(id,timeline,producer);
+    if(!generation||!sequence||sequence>INT64_MAX||expected>INT64_MAX||request.size()>65536||reply.size()>65536)
+      throw std::invalid_argument("INVALID_PRODUCER_COMMAND");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      auto p=read_producer(id,producer);if(!p)throw std::runtime_error("UNKNOWN_PRODUCER");
+      auto decision=classify_producer(id,current,producer,*p,sequence,request);
+      if(decision.status!=ProducerAdmissionV1::Next){sql("COMMIT");return decision;}
+      const auto batch=encode(events);
+      if(expected>static_cast<std::uint64_t>(INT64_MAX)-events.size())throw std::invalid_argument("VERSION_EXHAUSTED");
+      auto result=append_new_command(id,current,producer_op(producer,sequence),expected,request,events,reply,generation,effects,batch);
+      Statement s(db_,"UPDATE durable_producers_v1 SET accepted=? WHERE tenant=? AND actor=? AND slot=? AND producer=? AND accepted=?");
+      s.integer(1,sequence);s.text(2,id.tenant);s.text(3,id.actor);s.text(4,id.slot);s.text(5,producer);s.integer(6,p->accepted);s.step();
+      if(sqlite3_changes(db_)!=1)throw std::runtime_error("PRODUCER_SEQUENCE_CONFLICT");
+      sql("COMMIT");return {ProducerAdmissionV1::Next,std::move(result)};
     }catch(...){rollback();throw;}
   }
 
