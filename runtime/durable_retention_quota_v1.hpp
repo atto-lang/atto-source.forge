@@ -6,7 +6,7 @@
 #include <stdexcept>
 #include <string>
 namespace oresforge::runtime::durable {
-enum class RetainedKindV1 { Command, Event, Timer, Outbox };
+enum class RetainedKindV1 { Command, Event, Timer, Outbox, Producer };
 struct RetainedLimitV1 { std::uint64_t actor,tenant; };
 inline constexpr RetainedLimitV1 retained_limit_v1(RetainedKindV1 kind){
   switch(kind){
@@ -14,6 +14,7 @@ inline constexpr RetainedLimitV1 retained_limit_v1(RetainedKindV1 kind){
     case RetainedKindV1::Event:return {16384,262144};
     case RetainedKindV1::Timer:return {1024,65536};
     case RetainedKindV1::Outbox:return {1024,65536};
+    case RetainedKindV1::Producer:return {128,8192};
   }
   return {0,0};
 }
@@ -23,6 +24,7 @@ inline const char* retained_table_v1(RetainedKindV1 kind){
     case RetainedKindV1::Event:return "durable_events";
     case RetainedKindV1::Timer:return "durable_timers_v1";
     case RetainedKindV1::Outbox:return "durable_outbox_v1";
+    case RetainedKindV1::Producer:return "durable_producers_v1";
   }
   throw std::invalid_argument("INVALID_RETAINED_KIND");
 }
