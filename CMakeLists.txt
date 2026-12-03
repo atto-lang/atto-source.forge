@@ -8,6 +8,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(oresforge_core PRIVATE -Wall -Wextra -Wconversion)
 endif()
 add_executable(oresforge compiler/main.cpp)
+target_compile_definitions(oresforge PRIVATE ATTO_FORGE_BUILD_VERSION="${PROJECT_VERSION}")
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
 # Use the matching C frontend for mixed-language native tests unless the

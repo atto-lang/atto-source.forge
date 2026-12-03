@@ -29,6 +29,36 @@ int main(int argc,char** argv) {
   try {
     // Report failed publication (e.g. read-only stdout) as compilation failure.
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+    for (int i=1;i<argc;++i) {
+      if (std::string_view(argv[i])!="--venv-compiler-facts-v1") continue;
+      if (argc!=2) throw std::runtime_error("--venv-compiler-facts-v1 must be used alone");
+#if defined(__x86_64__) || defined(_M_X64)
+      const char* arch="x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+      const char* arch="aarch64";
+#else
+      const char* arch="unknown";
+#endif
+#if defined(__linux__)
+      const char* os="linux";
+#elif defined(__APPLE__)
+      const char* os="macos";
+#elif defined(_WIN32)
+      const char* os="windows";
+#else
+      const char* os="unknown";
+#endif
+      std::cout<<"atto-compiler-facts-v1\nbackend=forge\nversion="
+#ifdef ATTO_FORGE_BUILD_VERSION
+               <<ATTO_FORGE_BUILD_VERSION
+#else
+               <<"unverified"
+#endif
+               <<"\ncompiler_host_arch="<<arch<<"\ncompiler_host_os="<<os
+               <<"\noutput_family=native-assembly-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n";
+      std::cout.flush();
+      return 0;
+    }
     auto optimization = oresforge::cli::parse_optimization_options(argc, argv);
     argc = static_cast<int>(optimization.positional.size());
     argv = optimization.positional.data();
