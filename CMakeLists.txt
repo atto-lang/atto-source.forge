@@ -10,6 +10,15 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_link_libraries(oresforge PRIVATE oresforge_core)
 include(CTest)
+if(BUILD_TESTING)
+  add_executable(oresforge_callable_metadata_plan_v1_host_test tests/callable_metadata_plan_v1_test.cpp)
+  target_compile_features(oresforge_callable_metadata_plan_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_callable_metadata_plan_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_callable_metadata_plan_v1_host_only COMMAND oresforge_callable_metadata_plan_v1_host_test)
+  set_tests_properties(forge_callable_metadata_plan_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+endif()
 # Use the matching C frontend for mixed-language native tests unless the
 # caller supplied a C compiler or a cross toolchain. Avoid loading GCC and
 # Clang sanitizer runtimes into one executable.
