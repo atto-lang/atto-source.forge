@@ -170,6 +170,8 @@ class SqliteCommandInbox final {
       sql("CREATE TABLE IF NOT EXISTS durable_events(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,version INTEGER NOT NULL,schema INTEGER NOT NULL,payload BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,version))");
       sql("CREATE TABLE IF NOT EXISTS durable_command_inbox(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,op TEXT NOT NULL,epoch INTEGER NOT NULL,expected INTEGER NOT NULL,request BLOB NOT NULL,first_version INTEGER NOT NULL,last_version INTEGER NOT NULL,event_batch BLOB NOT NULL,reply BLOB NOT NULL,PRIMARY KEY(tenant,actor,slot,op))");
       sql("CREATE TABLE IF NOT EXISTS durable_timers_v1(tenant TEXT NOT NULL,actor TEXT NOT NULL,slot TEXT NOT NULL,timer TEXT NOT NULL,due INTEGER NOT NULL CHECK(due>=0),payload BLOB NOT NULL CHECK(length(payload)<=65536),phase INTEGER NOT NULL CHECK(phase BETWEEN 0 AND 3),first_version INTEGER,last_version INTEGER,event_batch BLOB,reply BLOB,PRIMARY KEY(tenant,actor,slot,timer)) STRICT");
+      sql("CREATE INDEX IF NOT EXISTS durable_timers_live_v1 ON durable_timers_v1(tenant,actor,slot,timer) WHERE phase IN (0,1)");
+      sql("CREATE INDEX IF NOT EXISTS durable_timers_slot_due_v1 ON durable_timers_v1(tenant,actor,slot,phase,due,timer)");
     } catch(...){sqlite3_close(db_);db_=nullptr;throw;}
   }
   ~SqliteCommandInbox(){if(db_)sqlite3_close(db_);}
@@ -386,6 +388,113 @@ class SqliteCommandInbox final {
       finish.text(5,id.tenant);finish.text(6,id.actor);finish.text(7,id.slot);finish.text(8,timer);finish.step();
       if(sqlite3_changes(db_)!=1)throw std::runtime_error("TIMER_PHASE_CONFLICT");
       sql("COMMIT");return {first,last,reply,false};
+    }catch(...){rollback();throw;}
+  }
+
+  // Discovery is a trusted-host hint, never a grant or an activation. Cursor
+  // denotes the last scanned live row, even if that row was not yet due.
+  struct TimerCursor { Identity identity; std::string timer; };
+  struct TimerCandidate { TimerCursor cursor; std::uint64_t due; TimerStatus status; };
+  struct TimerPage {
+    std::vector<TimerCandidate> ready;
+    std::optional<TimerCursor> next;
+    std::optional<std::uint64_t> next_due;
+    bool end=false;
+  };
+ private:
+  static std::string timer_key_column(sqlite3_stmt* s,int col){
+    if(sqlite3_column_type(s,col)!=SQLITE_TEXT||sqlite3_column_bytes(s,col)>128)
+      throw std::runtime_error("CORRUPT_TIMER_KEY");
+    const auto* p=reinterpret_cast<const char*>(sqlite3_column_text(s,col));
+    if(!p)throw std::runtime_error("CORRUPT_TIMER_KEY");
+    std::string key(p,static_cast<std::size_t>(sqlite3_column_bytes(s,col)));
+    if(!id_ok(key))throw std::runtime_error("CORRUPT_TIMER_KEY");
+    return key;
+  }
+  static std::uint64_t timer_due_column(sqlite3_stmt* s,int col){
+    if(sqlite3_column_type(s,col)!=SQLITE_INTEGER||sqlite3_column_int64(s,col)<0)
+      throw std::runtime_error("CORRUPT_TIMER_DUE");
+    return static_cast<std::uint64_t>(sqlite3_column_int64(s,col));
+  }
+ public:
+  // Page work is bounded by live records, not by number of due matches.
+  // An end page resets the cursor; inserts behind it are seen next sweep.
+  TimerPage scan_live_timers(std::uint64_t trusted_now,
+                             const std::optional<TimerCursor>& after,
+                             unsigned limit){
+    if(trusted_now>INT64_MAX||limit==0||limit>256)
+      throw std::invalid_argument("INVALID_TIMER_SCAN_LIMIT");
+    if(after)verify_id(after->identity,after->timer);
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      TimerPage page;
+      {
+        Statement s(db_,after?
+          "SELECT tenant,actor,slot,timer,due,phase FROM durable_timers_v1 INDEXED BY durable_timers_live_v1 WHERE phase IN (0,1) AND (tenant,actor,slot,timer)>(?,?,?,?) ORDER BY tenant,actor,slot,timer LIMIT ?":
+          "SELECT tenant,actor,slot,timer,due,phase FROM durable_timers_v1 INDEXED BY durable_timers_live_v1 WHERE phase IN (0,1) ORDER BY tenant,actor,slot,timer LIMIT ?");
+        if(after){bind_timer(s,after->identity,after->timer);s.integer(5,limit);}
+        else s.integer(1,limit);
+        unsigned visited=0;
+        while(s.step()==SQLITE_ROW){
+          TimerCursor key{{timer_key_column(s.value,0),timer_key_column(s.value,1),timer_key_column(s.value,2)},timer_key_column(s.value,3)};
+          const auto due=timer_due_column(s.value,4);
+          const auto phase=timer_phase(s.value,5);
+          if(phase!=TimerStatus::Scheduled&&phase!=TimerStatus::Queued)
+            throw std::runtime_error("CORRUPT_TIMER_PHASE");
+          page.next=key;++visited;
+          if(phase==TimerStatus::Queued||due<=trusted_now)page.ready.push_back({key,due,phase});
+          else if(!page.next_due||due<*page.next_due)page.next_due=due;
+        }
+        page.end=visited<limit;
+        if(page.end)page.next.reset();
+      }
+      sql("COMMIT");return page;
+    }catch(...){rollback();throw;}
+  }
+  struct TimerBatch {
+    std::vector<TimerInfo> queued;
+    std::optional<std::uint64_t> next_due;
+    unsigned newly_queued=0;
+  };
+  // Recheck authority and due eligibility in the write transaction. Return
+  // existing queued work too, so a lost wake notification cannot lose work.
+  // Caller must coalesce notifications and run only on the actor's serial
+  // scheduler. No scheduler callback is executed inside the SQLite lock.
+  TimerBatch pump_due_timers(const Identity& id,std::uint64_t current,
+                             std::uint64_t trusted_now){
+    verify_id(id,"pump");
+    if(trusted_now>INT64_MAX)throw std::invalid_argument("INVALID_TIMER_TIME");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN IMMEDIATE");
+    try{
+      timer_fence(id,current);
+      (void)timer_count(id,false);
+      const auto free=16-timer_count(id,true);
+      TimerBatch batch;
+      std::vector<std::string> selected;
+      {
+        Statement s(db_,"SELECT timer FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=0 AND due<=? ORDER BY due,timer LIMIT ?");
+        bind_identity(s,id);s.integer(4,trusted_now);s.integer(5,free);
+        while(s.step()==SQLITE_ROW)selected.push_back(timer_key_column(s.value,0));
+      }
+      for(const auto& key:selected)move_timer(id,key,TimerStatus::Scheduled,TimerStatus::Queued);
+      batch.newly_queued=static_cast<unsigned>(selected.size());
+      {
+        Statement s(db_,"SELECT timer,due,payload,phase FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=1 ORDER BY due,timer LIMIT 17");
+        bind_identity(s,id);
+        while(s.step()==SQLITE_ROW){
+          if(batch.queued.size()==16||sqlite3_column_type(s.value,2)!=SQLITE_BLOB)
+            throw std::runtime_error("CORRUPT_TIMER_QUEUE");
+          const auto phase=timer_phase(s.value,3);
+          if(phase!=TimerStatus::Queued)throw std::runtime_error("CORRUPT_TIMER_QUEUE");
+          batch.queued.push_back({timer_key_column(s.value,0),timer_due_column(s.value,1),owned(s.value,2,65536),phase});
+        }
+      }
+      {
+        Statement s(db_,"SELECT due FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND phase=0 ORDER BY due,timer LIMIT 1");
+        bind_identity(s,id);
+        if(s.step()==SQLITE_ROW)batch.next_due=timer_due_column(s.value,0);
+      }
+      sql("COMMIT");return batch;
     }catch(...){rollback();throw;}
   }
 
