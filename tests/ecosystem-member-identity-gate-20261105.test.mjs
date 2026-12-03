@@ -6,7 +6,7 @@ import {lstatSync, readFileSync} from "node:fs";
 const expected = {
   "schemaVersion": 1,
   "protocol": "oreslang-ecosystem-integration",
-  "repository": "ores-truffle-oreslang/oreslang-source.forge",
+  "repository": "atto-lang/atto-source.forge",
   "role": "compiler",
   "upstreams": [
     "oreslang-common-source",
@@ -46,6 +46,7 @@ test("reject missing, replaced and duplicate authority, including escaped aliase
   delete absent.repository;
   assert.throws(() => check_member(Buffer.from(canonical(absent))));
   assert.throws(() => check_member(Buffer.from(canonical({...expected,repository:"attacker/mirror"}))));
+  assert.throws(() => check_member(Buffer.from(canonical({...expected,repository:"ores-truffle-oreslang/oreslang-source.forge"}))));
   const valid = canonical(expected);
   assert.throws(() => check_member(Buffer.from(valid.replace('"role": "compiler",', '"role": "host",\n  "role": "compiler",'))));
   assert.throws(() => check_member(Buffer.from(valid.replace('"role": "compiler",', '"\\u0072ole": "host",\n  "role": "compiler",'))));
