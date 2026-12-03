@@ -460,6 +460,47 @@ class SqliteCommandInbox final {
       sql("COMMIT");return result;
     }catch(...){rollback();throw;}
   }
+ private:
+  Receipt lookup_consumed_timer(const Identity& id,const std::string& timer){
+    Receipt saved{};
+    {
+      Statement s(db_,"SELECT first_version,last_version,event_batch,reply FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND timer=?");
+      bind_timer(s,id,timer);
+      if(s.step()!=SQLITE_ROW)throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+      if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER||
+         sqlite3_column_type(s.value,2)!=SQLITE_BLOB||sqlite3_column_type(s.value,3)!=SQLITE_BLOB)
+        throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+      auto first=sqlite3_column_int64(s.value,0),last=sqlite3_column_int64(s.value,1);
+      if(first<1||last<first||last-first>=256||static_cast<std::uint64_t>(last)>version(id))
+        throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+      const auto batch=decode(owned(s.value,2,1048576));
+      if(batch.size()!=static_cast<std::size_t>(last-first+1))throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
+      Statement journal(db_,"SELECT version,schema,payload FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>=? AND version<=? ORDER BY version");
+      bind_identity(journal,id);journal.integer(4,static_cast<std::uint64_t>(first));journal.integer(5,static_cast<std::uint64_t>(last));
+      for(std::size_t i=0;i<batch.size();++i){
+        if(journal.step()!=SQLITE_ROW||sqlite3_column_type(journal.value,0)!=SQLITE_INTEGER||sqlite3_column_type(journal.value,1)!=SQLITE_INTEGER||
+           sqlite3_column_int64(journal.value,0)!=first+static_cast<sqlite3_int64>(i)||
+           sqlite3_column_int64(journal.value,1)!=batch[i].schema||owned(journal.value,2,65536)!=batch[i].bytes)
+          throw std::runtime_error("INCOMPLETE_TIMER_JOURNAL");
+      }
+      if(journal.step()!=SQLITE_DONE)throw std::runtime_error("INCOMPLETE_TIMER_JOURNAL");
+      saved={static_cast<std::uint64_t>(first),static_cast<std::uint64_t>(last),owned(s.value,3,65536),true};
+    }
+    return saved;
+  }
+ public:
+  // Reconcile a timer acknowledgement without ever executing a pending turn.
+  std::optional<Receipt> resolve_timer_receipt(const Identity& id,std::uint64_t current,const std::string& timer,std::uint64_t generation=0){
+    verify_id(id,timer);
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);
+      auto prior=read_timer(id,timer);
+      std::optional<Receipt> result;
+      if(prior&&prior->status==TimerStatus::Consumed)result=lookup_consumed_timer(id,timer);
+      sql("COMMIT");return result;
+    }catch(...){rollback();throw;}
+  }
   Receipt consume_timer(const Identity& id,std::uint64_t current,const std::string& timer,
                         std::uint64_t expected,const std::vector<Event>& events,const std::vector<std::uint8_t>& reply,std::uint64_t generation=0,
                         const std::vector<OutboxEffect>& effects={}){
@@ -470,30 +511,7 @@ class SqliteCommandInbox final {
       authority_fence(id,current,generation);auto prior=read_timer(id,timer);
       if(!prior)throw std::runtime_error("TIMER_MISSING");
       if(prior->status==TimerStatus::Consumed){
-        Receipt saved{};
-        {
-          Statement s(db_,"SELECT first_version,last_version,event_batch,reply FROM durable_timers_v1 WHERE tenant=? AND actor=? AND slot=? AND timer=?");
-          bind_timer(s,id,timer);
-          if(s.step()!=SQLITE_ROW)throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
-          if(sqlite3_column_type(s.value,0)!=SQLITE_INTEGER||sqlite3_column_type(s.value,1)!=SQLITE_INTEGER||
-             sqlite3_column_type(s.value,2)!=SQLITE_BLOB||sqlite3_column_type(s.value,3)!=SQLITE_BLOB)
-            throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
-          auto first=sqlite3_column_int64(s.value,0),last=sqlite3_column_int64(s.value,1);
-          if(first<1||last<first||last-first>=256||static_cast<std::uint64_t>(last)>version(id))
-            throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
-          const auto batch=decode(owned(s.value,2,1048576));
-          if(batch.size()!=static_cast<std::size_t>(last-first+1))throw std::runtime_error("CORRUPT_TIMER_RECEIPT");
-          Statement journal(db_,"SELECT version,schema,payload FROM durable_events WHERE tenant=? AND actor=? AND slot=? AND version>=? AND version<=? ORDER BY version");
-          bind_identity(journal,id);journal.integer(4,static_cast<std::uint64_t>(first));journal.integer(5,static_cast<std::uint64_t>(last));
-          for(std::size_t i=0;i<batch.size();++i){
-            if(journal.step()!=SQLITE_ROW||sqlite3_column_type(journal.value,0)!=SQLITE_INTEGER||sqlite3_column_type(journal.value,1)!=SQLITE_INTEGER||
-               sqlite3_column_int64(journal.value,0)!=first+static_cast<sqlite3_int64>(i)||
-               sqlite3_column_int64(journal.value,1)!=batch[i].schema||owned(journal.value,2,65536)!=batch[i].bytes)
-              throw std::runtime_error("INCOMPLETE_TIMER_JOURNAL");
-          }
-          if(journal.step()!=SQLITE_DONE)throw std::runtime_error("INCOMPLETE_TIMER_JOURNAL");
-          saved={static_cast<std::uint64_t>(first),static_cast<std::uint64_t>(last),owned(s.value,3,65536),true};
-        }
+        auto saved=lookup_consumed_timer(id,timer);
         sql("COMMIT");return saved;
       }
       if(prior->status!=TimerStatus::Queued)throw std::runtime_error("TIMER_NOT_QUEUED");
