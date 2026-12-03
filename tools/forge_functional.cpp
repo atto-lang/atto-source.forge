@@ -83,7 +83,7 @@ std::vector<std::string> tokenize(std::string_view text) {
                text.substr(at, 2) == "->" ||
                text.substr(at, 2) == "=>") {
       at += 2;
-    } else if (std::string_view{"(){}:.,;+-*/=|"}.find(c) != std::string_view::npos) {
+    } else if (std::string_view{"(){}:.,;+-*/=|<>"}.find(c) != std::string_view::npos) {
       ++at;
     } else fail("E_LEX");
     tokens.emplace_back(text.substr(start, at - start));
@@ -217,15 +217,25 @@ struct Parser {
             need("|");
             // This existing immediate tuple stage has an i64 result ABI.
             // Admit explicit result constraints, never a cast or new closure.
+            bool annotated = false;
             if (eat("(")) {
+              annotated = true;
               if (!eat(":") && !eat("=>")) fail("E_PARSE");
               if (!eat("int")) fail("E_TYPE");
               need(")");
             } else if (eat(":") || eat("=>")) {
+              annotated = true;
               if (!eat("int")) fail("E_TYPE");
             }
             need("->");
             auto body = expr(precedence + 1, depth + 1);
+            if (eat("as")) {
+              if (annotated) fail("E_PARSE");
+              need("<");
+              if (!eat("int")) fail("E_TYPE");
+              need(">");
+              if (peek() == "as") fail("E_PARSE");
+            }
             lhs = Expr{Expr::Kind::tuple_pattern, 0, "",
                 {std::move(lhs), Expr{Expr::Kind::tuple, 0, "", std::move(slots)}, std::move(body)}};
             continue;
