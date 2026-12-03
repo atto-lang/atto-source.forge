@@ -2,6 +2,7 @@
 #include "runtime/durable_command_inbox_v1.hpp"
 #include <cstdlib>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <signal.h>
@@ -107,7 +108,64 @@ int main(){
       SqliteCommandInbox s(path);
       require(rejects([&]{s.consume_timer(id,3,"fire",0,{{1,bytes("x")}},{});}),"corrupt receipt fails closed");
     }
+
+    const std::string scan_path=std::string(dir)+"/scan.sqlite";
+    const Identity a{"a","actor","main"},b{"b","actor","main"},c{"c","actor","main"},d{"d","actor","main"};
+    {
+      SqliteCommandInbox s(scan_path);
+      for(const auto& key:{a,b,c,d})s.grant_epoch(key.tenant,key.actor,1);
+      require(s.schedule_timer(a,1,"future",100,{})==S::Scheduled,"future");
+      require(s.schedule_timer(b,1,"due",5,bytes("b"))==S::Scheduled,"due");
+      require(s.schedule_timer(c,1,"queued",5,bytes("c"))==S::Scheduled,"queued setup");
+      require(s.enqueue_timer(c,1,"queued",5)==S::Queued,"queued");
+      require(s.schedule_timer(d,1,"cancelled",0,{})==S::Scheduled,"cancel setup");
+      require(s.cancel_timer(d,1,"cancelled")==S::Cancelled,"cancelled");
+      auto p=s.scan_live_timers(10,std::nullopt,1);
+      require(p.ready.empty()&&p.next&&p.next->identity.tenant=="a"&&p.next_due==100&&!p.end,"empty live page progresses");
+      p=s.scan_live_timers(10,p.next,1);
+      require(p.ready.size()==1&&p.ready[0].cursor.identity.tenant=="b"&&p.ready[0].status==S::Scheduled&&p.next,"due page");
+      require(s.list_timers(b,1)[0].status==S::Scheduled,"scan is read only");
+      p=s.scan_live_timers(0,p.next,1);
+      require(p.ready.size()==1&&p.ready[0].status==S::Queued&&p.next,"queued work survives clock uncertainty");
+      require(s.schedule_timer(a,1,"behind",0,{})==S::Scheduled,"insert behind cursor");
+      p=s.scan_live_timers(10,p.next,1);
+      require(p.end&&!p.next&&p.ready.empty(),"terminal excluded");
+      p=s.scan_live_timers(10,std::nullopt,8);
+      require(p.end&&p.ready.size()==3&&p.ready[0].cursor.timer=="behind","next sweep discovers insert");
+      require(rejects([&]{s.scan_live_timers(10,std::nullopt,0);}),"zero page refused");
+      require(rejects([&]{s.scan_live_timers(10,std::nullopt,257);}),"oversize page refused");
+      require(rejects([&]{s.scan_live_timers(10,SqliteCommandInbox::TimerCursor{{"","actor","main"},"x"},1);}),"bad cursor");
+      require(s.pump_due_timers(a,1,0).newly_queued==1,"pump due");
+      auto later=s.pump_due_timers(a,1,0);
+      require(later.newly_queued==0&&later.queued.size()==1&&later.next_due==100,"pump retry retains queued");
+      require(s.cancel_timer(b,1,"due")==S::Cancelled,"cancel after hint");
+      require(s.pump_due_timers(b,1,10).queued.empty(),"hint cannot override cancellation");
+    }
+    kill_after(scan_path,[&](SqliteCommandInbox& s){
+      auto result=s.pump_due_timers(a,1,100);
+      if(result.newly_queued!=1||result.queued.size()!=2)throw std::runtime_error("pump commit");
+    });
+    {
+      SqliteCommandInbox s(scan_path);s.grant_epoch(a.tenant,a.actor,2);
+      require(rejects([&]{s.pump_due_timers(a,1,100);}),"stale pump");
+      auto result=s.pump_due_timers(a,2,0);
+      require(result.newly_queued==0&&result.queued.size()==2&&!result.next_due,"lost notification recovered after kill");
+      const Identity q{"queue","actor","main"};s.grant_epoch(q.tenant,q.actor,1);
+      for(int i=0;i<18;++i)require(s.schedule_timer(q,1,"t"+std::to_string(i),static_cast<unsigned>(i),{})==S::Scheduled,"batch fixture");
+      SqliteCommandInbox second(scan_path);
+      auto one=std::async(std::launch::async,[&]{return s.pump_due_timers(q,1,18);});
+      auto two=std::async(std::launch::async,[&]{return second.pump_due_timers(q,1,18);});
+      auto x=one.get(),y=two.get();
+      require(x.newly_queued+y.newly_queued==16&&x.queued.size()==16&&y.queued.size()==16,"concurrent connections serialized");
+      for(unsigned i=0;i<16;++i)require(x.queued[i].due==i&&y.queued[i].due==i,"ordered batch");
+      require(x.next_due==16&&y.next_due==16,"backpressure due remains");
+      require(s.consume_timer(q,1,"t0",0,{{1,bytes("e")}},{}).last_version==1,"batch drain");
+      auto refill=second.pump_due_timers(q,1,18);
+      require(refill.newly_queued==1&&refill.queued.size()==16&&refill.next_due==17,"batch refill");
+      second.grant_epoch(q.tenant,q.actor,2);
+      require(rejects([&]{s.pump_due_timers(q,1,18);}),"other connection fence");
+    }
     std::filesystem::remove_all(dir);
-    std::cout<<"FORGE_TIMER_HOST_PASS|checks="<<checks<<"|sigkill=2|guest_atto=0\n";
+    std::cout<<"FORGE_TIMER_HOST_PASS|checks="<<checks<<"|sigkill=3|guest_atto=0\n";
   }catch(...){std::filesystem::remove_all(dir);throw;}
 }
