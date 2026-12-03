@@ -21,14 +21,20 @@ inline bool selected(std::string_view s) {
   return first==marker;
 }
 class Parser {
-  struct Helper { std::string name; bool forward; std::size_t index; std::vector<std::pair<bool,std::size_t>> rest; };
+  struct FieldRef { std::size_t parameter,field; };
+  struct Call { std::size_t target; std::vector<std::size_t> arguments; };
+  struct Helper {
+    std::string name; std::size_t arity; bool forward;
+    FieldRef first{}; std::vector<std::pair<bool,FieldRef>> rest;
+    Call call{};
+  };
   std::vector<std::string> tokens_;
   std::size_t at_=0;
   bool borrow_default_=false;
   std::vector<std::string> fields_;
   std::vector<std::int64_t> values_;
   std::vector<Helper> helpers_;
-  std::vector<std::size_t> calls_;
+  std::vector<Call> calls_;
   std::vector<bool> subtract_;
   [[noreturn]] static void bad() { throw std::runtime_error("E_NATIVE_READONLY: unsupported closed class reference profile"); }
   static bool letter(unsigned char c) {return (c>='a'&&c<='z')||(c>='A'&&c<='Z');}
@@ -52,18 +58,29 @@ class Parser {
     if(r.ec!=std::errc{}||r.ptr!=n.data()+n.size())bad();
     return v;
   }
-  std::size_t call(const std::string& owner,bool allow_bare) {
+  std::size_t parameter(const std::vector<std::string>& names) {
+    auto n=name();auto it=std::find(names.begin(),names.end(),n);
+    if(it==names.end())bad();
+    return static_cast<std::size_t>(it-names.begin());
+  }
+  Call call(const std::vector<std::string>& owners,bool allow_bare) {
     auto n=name();auto f=std::find_if(helpers_.begin(),helpers_.end(),[&](const auto& h){return h.name==n;});
-    if(f==helpers_.end())bad();
+    if(f==helpers_.end()||std::find(owners.begin(),owners.end(),n)!=owners.end())bad();
+    Call result{static_cast<std::size_t>(f-helpers_.begin()),{}};
     need("(");
-    if(peek()=="borrow!")need("borrow!");
-    else if(!allow_bare)bad();
-    need(owner);need(")");return static_cast<std::size_t>(f-helpers_.begin());
+    for(std::size_t i=0;i<f->arity;++i){
+      if(i)need(",");
+      if(peek()=="borrow!")need("borrow!");
+      else if(!allow_bare)bad();
+      result.arguments.push_back(parameter(owners));
+    }
+    need(")");return result;
   }
   void result_type(){if(peek()=="->")need("->");else need(":");need("int");}
-  std::size_t field(const std::string& owner){
-    need(owner);need(".");auto f=name();auto it=std::find(fields_.begin(),fields_.end(),f);
-    if(it==fields_.end())bad();return static_cast<std::size_t>(it-fields_.begin());
+  FieldRef field(const std::vector<std::string>& owners){
+    auto p=parameter(owners);need(".");auto f=name();auto it=std::find(fields_.begin(),fields_.end(),f);
+    if(it==fields_.end())bad();
+    return {p,static_cast<std::size_t>(it-fields_.begin())};
   }
   void parse() {
     need("define");need("class");auto cls=name();need("as");
@@ -80,32 +97,46 @@ class Parser {
       need("fnc");auto h=name();
       if(h==cls||std::any_of(helpers_.begin(),helpers_.end(),[&](const auto& f){return f.name==h;}))bad();
       need("(");
-      // Only existing readonly incoming loans may be forwarded bare.
-      // Unmarked programs must opt in explicitly for EVERY formal.
-      if(peek()=="borrow!")need("borrow!");
-      else if(!borrow_default_)bad();
-      need(cls);auto p=name();need(")");result_type();need("{");need("return");
-      if(peek()==p){
-        Helper leaf{h,false,field(p),{}};
+      // Bounded readonly-only register ABI; each formal has independent
+      // checked lexical name and receives an authenticated root pointer.
+      std::vector<std::string> formals;
+      do {
+        if(formals.size()>=6)bad();
+        if(peek()=="borrow!")need("borrow!");
+        else if(!borrow_default_)bad();
+        need(cls);auto p=name();
+        if(p==cls||p==h||std::find(formals.begin(),formals.end(),p)!=formals.end()
+            ||std::any_of(helpers_.begin(),helpers_.end(),[&](const auto& f){return f.name==p;}))bad();
+        formals.push_back(std::move(p));
+        if(peek()!=",")break;
+        need(",");
+      } while(true);
+      need(")");result_type();need("{");need("return");
+      Helper helper{h,formals.size(),false,{},{},{}};
+      if(std::find(formals.begin(),formals.end(),peek())!=formals.end()){
+        helper.first=field(formals);
         while(peek()=="+"||peek()=="-"){
-          if(leaf.rest.size()>=7)bad();
-          bool sub=pop()=="-";leaf.rest.emplace_back(sub,field(p));
+          if(helper.rest.size()>=7)bad();
+          bool sub=pop()=="-";helper.rest.emplace_back(sub,field(formals));
         }
-        helpers_.push_back(std::move(leaf));
       }else{
-        auto target=call(p,true);helpers_.push_back({h,true,target,{}});
+        helper.forward=true;helper.call=call(formals,true);
       }
+      helpers_.push_back(std::move(helper));
       need(";");need("}");
     }
     if(helpers_.empty())bad();
     need("pub");need("fnc");need("main");need("(");need(")");result_type();need("{");
     need("let");
     if(peek()==cls&&at_+1<tokens_.size()&&tokens_[at_+1]!="=")need(cls);
-    auto p=name();need("=");need("new");need(cls);need("(");need(")");need(";");
-    need("return");calls_.push_back(call(p,borrow_default_));
+    auto p=name();
+    if(p==cls||std::any_of(helpers_.begin(),helpers_.end(),[&](const auto& f){return f.name==p;}))bad();
+    need("=");need("new");need(cls);need("(");need(")");need(";");
+    const std::vector<std::string> roots{p};
+    need("return");calls_.push_back(call(roots,borrow_default_));
     while(peek()=="+"||peek()=="-"){
       if(calls_.size()>=8)bad();
-      subtract_.push_back(pop()=="-");calls_.push_back(call(p,borrow_default_));
+      subtract_.push_back(pop()=="-");calls_.push_back(call(roots,borrow_default_));
     }
     need(";");need("}");if(at_!=tokens_.size())bad();
   }
@@ -142,49 +173,91 @@ class Parser {
     out<<"  movz x9, #"<<(u&65535)<<"\n";
     for(unsigned shift=16;shift<=48;shift+=16)out<<"  movk x9, #"<<((u>>shift)&65535)<<", lsl #"<<shift<<"\n";
   }
+  static constexpr std::string_view xreg[]={"%rdi","%rsi","%rdx","%rcx","%r8","%r9"};
+  static bool positional(const Call& call){
+    for(std::size_t i=0;i<call.arguments.size();++i)if(call.arguments[i]!=i)return false;
+    return true;
+  }
+  static void x86_forward(std::ostringstream& out,const Helper& h){
+    const auto& args=h.call.arguments;
+    if(!positional(h.call)){
+      // For a single incoming pointer, replication does not overwrite it.
+      // Other permutations need a parallel copy; snapshot all input
+      // registers then restore the stack before the tail branch.
+      if(h.arity==1){
+        for(std::size_t i=1;i<args.size();++i)out<<"  movq %rdi, "<<xreg[i]<<"\n";
+      }else{
+        for(std::size_t i=0;i<h.arity;++i)out<<"  pushq "<<xreg[i]<<"\n";
+        for(std::size_t i=0;i<args.size();++i)
+          out<<"  movq "<<(h.arity-1-args[i])*8<<"(%rsp), "<<xreg[i]<<"\n";
+        out<<"  addq $"<<h.arity*8<<", %rsp\n";
+      }
+    }
+    out<<"  jmp .Lro_"<<h.call.target<<"\n";
+  }
+  static void arm_forward(std::ostringstream& out,const Helper& h){
+    const auto& args=h.call.arguments;
+    if(!positional(h.call)){
+      if(h.arity==1){
+        for(std::size_t i=1;i<args.size();++i)out<<"  mov x"<<i<<", x0\n";
+      }else{
+        for(std::size_t i=0;i<h.arity;++i)out<<"  mov x"<<9+i<<", x"<<i<<"\n";
+        for(std::size_t i=0;i<args.size();++i)out<<"  mov x"<<i<<", x"<<9+args[i]<<"\n";
+      }
+    }
+    out<<"  b .Lro_"<<h.call.target<<"\n";
+  }
+  static void x86_root_call(std::ostringstream& out,const Call& c){
+    for(std::size_t i=0;i<c.arguments.size();++i)out<<"  movq %r12, "<<xreg[i]<<"\n";
+    out<<"  call .Lro_"<<c.target<<"\n";
+  }
+  static void arm_root_call(std::ostringstream& out,const Call& c){
+    for(std::size_t i=0;i<c.arguments.size();++i)out<<"  mov x"<<i<<", x19\n";
+    out<<"  bl .Lro_"<<c.target<<"\n";
+  }
   std::string emit(Arch arch)const{
     std::ostringstream out;out<<".text\n";
     const auto aligned=(values_.size()*8+15)/16*16;
     if(arch==Arch::X86_64){
       for(std::size_t i=0;i<helpers_.size();++i){
         const auto& h=helpers_[i];out<<".Lro_"<<i<<":\n";
-        if(h.forward)out<<"  jmp .Lro_"<<h.index<<"\n";
+        if(h.forward)x86_forward(out,h);
         else {
-          out<<"  movq "<<h.index*8<<"(%rdi), %rax\n";
+          out<<"  movq "<<h.first.field*8<<"("<<xreg[h.first.parameter]<<"), %rax\n";
           for(auto [sub,index]:h.rest)
-            out<<"  "<<(sub?"subq":"addq")<<" "<<index*8<<"(%rdi), %rax\n  jo .Lro_overflow\n";
+            out<<"  "<<(sub?"subq":"addq")<<" "<<index.field*8<<"("<<xreg[index.parameter]<<"), %rax\n  jo .Lro_overflow\n";
           out<<"  ret\n";
         }
       }
       out<<".globl oresforge_entry\n.type oresforge_entry,@function\noresforge_entry:\n  pushq %r12\n  pushq %r13\n  subq $"<<aligned+8<<", %rsp\n  movq %rsp, %r12\n";
       for(std::size_t i=0;i<values_.size();++i)out<<"  movabsq $"<<values_[i]<<", %rax\n  movq %rax, "<<i*8<<"(%r12)\n";
-      out<<"  movq %r12, %rdi\n  call .Lro_"<<calls_[0]<<"\n  movq %rax, %r13\n";
-      for(std::size_t i=1;i<calls_.size();++i)out<<"  movq %r12, %rdi\n  call .Lro_"<<calls_[i]<<"\n  "<<(subtract_[i-1]?"subq":"addq")<<" %rax, %r13\n  jo .Lro_overflow\n";
+      x86_root_call(out,calls_[0]);out<<"  movq %rax, %r13\n";
+      for(std::size_t i=1;i<calls_.size();++i){x86_root_call(out,calls_[i]);out<<"  "<<(subtract_[i-1]?"subq":"addq")<<" %rax, %r13\n  jo .Lro_overflow\n";}
       out<<"  movq %r13, %rax\n  addq $"<<aligned+8<<", %rsp\n  popq %r13\n  popq %r12\n  ret\n.Lro_overflow:\n  ud2\n.section .note.GNU-stack,\"\",@progbits\n";
     }else if(arch==Arch::ARM64){
       for(std::size_t i=0;i<helpers_.size();++i){
         const auto& h=helpers_[i];out<<".Lro_"<<i<<":\n";
-        if(h.forward)out<<"  b .Lro_"<<h.index<<"\n";
-        else if(h.rest.empty())out<<"  ldr x0, [x0, #"<<h.index*8<<"]\n  ret\n";
+        if(h.forward)arm_forward(out,h);
+        else if(h.rest.empty())out<<"  ldr x0, [x"<<h.first.parameter<<", #"<<h.first.field*8<<"]\n  ret\n";
         else {
-          out<<"  ldr x9, [x0, #"<<h.index*8<<"]\n";
+          out<<"  ldr x9, [x"<<h.first.parameter<<", #"<<h.first.field*8<<"]\n";
           for(auto [sub,index]:h.rest)
-            out<<"  ldr x10, [x0, #"<<index*8<<"]\n  "<<(sub?"subs":"adds")<<" x9, x9, x10\n  b.vs .Lro_overflow\n";
+            out<<"  ldr x10, [x"<<index.parameter<<", #"<<index.field*8<<"]\n  "<<(sub?"subs":"adds")<<" x9, x9, x10\n  b.vs .Lro_overflow\n";
           out<<"  mov x0, x9\n  ret\n";
         }
       }
       out<<".globl oresforge_entry\n.type oresforge_entry,%function\noresforge_entry:\n  stp x29, x30, [sp, #-16]!\n  stp x19, x20, [sp, #-16]!\n  sub sp, sp, #"<<aligned<<"\n  mov x19, sp\n";
       for(std::size_t i=0;i<values_.size();++i){arm_const(out,values_[i]);out<<"  str x9, [x19, #"<<i*8<<"]\n";}
-      out<<"  mov x0, x19\n  bl .Lro_"<<calls_[0]<<"\n  mov x20, x0\n";
-      for(std::size_t i=1;i<calls_.size();++i)out<<"  mov x0, x19\n  bl .Lro_"<<calls_[i]<<"\n  "<<(subtract_[i-1]?"subs":"adds")<<" x20, x20, x0\n  b.vs .Lro_overflow\n";
+      arm_root_call(out,calls_[0]);out<<"  mov x20, x0\n";
+      for(std::size_t i=1;i<calls_.size();++i){arm_root_call(out,calls_[i]);out<<"  "<<(subtract_[i-1]?"subs":"adds")<<" x20, x20, x0\n  b.vs .Lro_overflow\n";}
       out<<"  mov x0, x20\n  add sp, sp, #"<<aligned<<"\n  ldp x19, x20, [sp], #16\n  ldp x29, x30, [sp], #16\n  ret\n.Lro_overflow:\n  brk #0\n.section .note.GNU-stack,\"\",%progbits\n";
     }else bad();
     // Logical guest call depth before tail-call lowering, not physical stack depth.
     std::vector<std::size_t> rank;
     rank.reserve(helpers_.size());
-    for(const auto& h:helpers_)rank.push_back(h.forward?rank.at(h.index)+1:1);
+    for(const auto& h:helpers_)rank.push_back(h.forward?rank.at(h.call.target)+1:1);
     std::size_t root_rank=1;
-    for(auto target:calls_)root_rank=std::max(root_rank,rank.at(target)+1);
+    for(auto target:calls_)root_rank=std::max(root_rank,rank.at(target.target)+1);
     // Informational comment, excluding padding, saved registers and ABI frames.
     out<<(arch==Arch::X86_64?"# ":"// ")
        <<"ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes="
