@@ -622,3 +622,98 @@ check_discarded_stage(local_overflow "pub fnc main(): int { val unused = 9223372
 check_discarded_stage(intermediate_positive "pub fnc main(): int -> (922337203685477581, -3) |> |(a, b)| -> a * 10 + b;" 70 "" "E_OVERFLOW\n")
 check_discarded_stage(intermediate_negative "pub fnc main(): int -> (-922337203685477581, 2) |> |(a, b)| -> a * 10 + b;" 70 "" "E_OVERFLOW\n")
 message(STATUS "ATTO_FORGE_DISCARDED_STAGE_NATIVE_MATRIX=12 guest_runs")
+
+
+# Dynamic input regression for emitted helpers (not a guest argument ABI).
+# Independent oracle: unsigned sign-bit addition and repeated addition for x*10.
+set(d "${OUT_DIR}/dynamic-stage")
+file(MAKE_DIRECTORY "${d}")
+file(WRITE "${d}/stage.atto" [=[fnc stage(int a, int b): int -> (a, b) |> |(x, y)| -> x * 10 + y;
+fnc multiply(int a): int -> a * 10;
+pub fnc main(): int -> stage(4, 2);
+]=])
+file(REMOVE "${d}/guest.cpp")
+execute_process(COMMAND "${FORGE}" "${d}/stage.atto" -o "${d}/guest.cpp"
+  TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT "${rc}" STREQUAL "0" OR NOT EXISTS "${d}/guest.cpp" OR NOT "${out}${err}" STREQUAL "")
+  message(FATAL_ERROR "dynamic stage codegen failed: ${rc} ${err}")
+endif()
+file(WRITE "${d}/wrapper.cpp" [=[
+#define main atto_generated_entry
+#include "guest.cpp"
+#undef main
+#include <array>
+#include <bit>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+using I = std::int64_t;
+using U = std::uint64_t;
+constexpr U sign = U{1} << 63;
+constexpr I lo = std::numeric_limits<I>::min(), hi = std::numeric_limits<I>::max();
+std::optional<I> oracle_add(I a, I b) {
+  const U x = std::bit_cast<U>(a), y = std::bit_cast<U>(b), z = x + y;
+  if (((x ^ z) & (y ^ z) & sign) != 0) return std::nullopt;
+  return std::bit_cast<I>(z);
+}
+std::optional<I> oracle_mul(I a) {
+  std::optional<I> p = I{0};
+  for (int i = 0; i < 10 && p; ++i) p = oracle_add(*p, a);
+  return p;
+}
+int main() {
+  U seed;
+  if (!(std::cin >> seed) || seed == 0) return 2;
+  std::size_t count = 0, values = 0, mul_fail = 0, add_fail = 0;
+  auto check = [&](I a, I b) {
+    const auto product = oracle_mul(a);
+    const auto expected = product ? oracle_add(*product, b) : std::nullopt;
+    if (f_multiply(a) != product || f_stage(a,b) != expected) {
+      std::cerr << "dynamic mismatch: " << a << ' ' << b << '\n';
+      return false;
+    }
+    ++count;
+    if (!product) ++mul_fail;
+    else if (!expected) ++add_fail;
+    else ++values;
+    return true;
+  };
+  constexpr std::array<I,24> edges{lo,lo+1,lo+2,lo+9,lo/10-1,lo/10,lo/10+1,
+    -11,-10,-2,-1,0,1,2,9,10,11,hi/10-1,hi/10,hi/10+1,hi-9,hi-2,hi-1,hi};
+  for (I a : edges) for (I b : edges) if (!check(a,b)) return 1;
+  for (I a=-16; a<=16; ++a) for (I b=-16; b<=16; ++b) if (!check(a,b)) return 1;
+  auto next = [&]() {
+    seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17;
+    return std::bit_cast<I>(seed);
+  };
+  for (int i=0; i<4096; ++i) {
+    const I a=next(), b=next(), c=next()/10;
+    if (!check(a,b) || !check(c,b)) return 1;
+    const I p = *oracle_mul(c);
+    const I t = p>=0 ? hi-p : lo-p;
+    if (!check(c,t) || !check(c,t+(p>=0 ? -1 : 1))) return 1;
+    if (!check(c,p==0 ? t : t+(p>=0 ? 1 : -1))) return 1;
+  }
+  if (!check(hi/10+1,-3) || !check(lo/10-1,2)) return 1;
+  if (count != 22147 || !values || !mul_fail || !add_fail) return 3;
+  std::cout << "ATTO_FORGE_DYNAMIC_STAGE_PASS " << count << ' ' << values << ' '
+            << mul_fail << ' ' << add_fail << '\n';
+}
+]=])
+file(WRITE "${d}/seed.txt" "42864\n")
+foreach(opt IN ITEMS 0 2)
+  file(REMOVE "${d}/native-${opt}")
+  execute_process(COMMAND "${CXX}" -std=c++20 "-O${opt}" -Wall -Wextra -Werror -pedantic
+    ${guest_flags} "-I${ROOT}/include" "${d}/wrapper.cpp" -o "${d}/native-${opt}"
+    TIMEOUT 60 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0")
+    message(FATAL_ERROR "dynamic stage build failed: ${rc} ${err}")
+  endif()
+  execute_process(COMMAND "${d}/native-${opt}" INPUT_FILE "${d}/seed.txt"
+    TIMEOUT 15 RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT "${rc}" STREQUAL "0" OR NOT "${err}" STREQUAL "" OR
+     NOT "${out}" MATCHES "^ATTO_FORGE_DYNAMIC_STAGE_PASS 22147 [0-9]+ [0-9]+ [0-9]+\n$")
+    message(FATAL_ERROR "dynamic stage outcome mismatch: ${rc} [${out}] [${err}]")
+  endif()
+  message(STATUS "${out}")
+endforeach()
