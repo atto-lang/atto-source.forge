@@ -128,6 +128,11 @@ if(BUILD_TESTING)
       COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_early_return_native.sh"
         "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
     set_tests_properties(forge_scalar_early_return_native PROPERTIES TIMEOUT 60)
+    add_test(NAME forge_trap_option_status_native
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/trap_option_status_native.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_trap_option_status_native PROPERTIES TIMEOUT 120 LABELS "compiled-guest")
+
   endif()
   # This executes the REAL Forge compiler frontend on the backend-owned Atto
   # module and refuses a false-positive class/time compiler admission.
@@ -1929,4 +1934,13 @@ if(BUILD_TESTING)
   target_link_libraries(oresforge_selectable_channel_batch PRIVATE Threads::Threads)
   add_test(NAME forge_selectable_channel_batch_host COMMAND oresforge_selectable_channel_batch)
   set_tests_properties(forge_selectable_channel_batch_host PROPERTIES TIMEOUT 60)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_trap_option_status_test tests/trap_option_status_test.cpp)
+  target_include_directories(oresforge_trap_option_status_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_trap_option_status_test PRIVATE cxx_std_20)
+  target_compile_definitions(oresforge_trap_option_status_test PRIVATE ATTO_FORGE_PRODUCTION_TYPES=1)
+  add_test(NAME forge_trap_option_status_mapping COMMAND oresforge_trap_option_status_test)
+  set_tests_properties(forge_trap_option_status_mapping PROPERTIES TIMEOUT 30 LABELS "host-only")
 endif()
