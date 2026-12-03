@@ -3,6 +3,9 @@ on:
   pull_request:
     paths:
       - 'runtime/durable_command_inbox_v1.hpp'
+      - 'runtime/durable_snapshot_v1.hpp'
+      - 'verification/durable_snapshot_v1_test.cpp'
+      - 'verification/durable_snapshot_provider_v1_test.cpp'
       - 'runtime/durable_retention_quota_v1.hpp'
       - 'verification/durable_retention_quota_v1_test.cpp'
       - 'verification/durable_retention_provider_v1_test.cpp'
@@ -41,7 +44,7 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git rev-parse 'HEAD^{tree}'
-          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp verification/durable_timer_inbox_v1_test.cpp runtime/durable_wake_bridge_v1.hpp verification/durable_wake_bridge_v1_test.cpp verification/durable_activation_generation_v1_test.cpp verification/durable_outbox_v1_test.cpp runtime/durable_retention_quota_v1.hpp verification/durable_retention_quota_v1_test.cpp verification/durable_retention_provider_v1_test.cpp
+          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp verification/durable_timer_inbox_v1_test.cpp runtime/durable_wake_bridge_v1.hpp verification/durable_wake_bridge_v1_test.cpp verification/durable_activation_generation_v1_test.cpp verification/durable_outbox_v1_test.cpp runtime/durable_retention_quota_v1.hpp verification/durable_retention_quota_v1_test.cpp verification/durable_retention_provider_v1_test.cpp runtime/durable_snapshot_v1.hpp verification/durable_snapshot_v1_test.cpp verification/durable_snapshot_provider_v1_test.cpp
       - name: Compile and execute SQLite command host with strict diagnostics
         shell: bash
         env:
@@ -53,7 +56,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_command_inbox_v1_test.cpp             -lsqlite3 -o "$RUNNER_TEMP/forge-durable-command"
+          "$CXX" $flags -I. verification/durable_command_inbox_v1_test.cpp             -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-durable-command"
           ASAN_OPTIONS=detect_leaks=1 "$RUNNER_TEMP/forge-durable-command"             | tee "$RUNNER_TEMP/forge-durable-command.log"
           grep -Fx 'FORGE_DURABLE_HOST_PASS|atomic_events=2|cross_epoch_reply=1|rollback=1|guest_atto=0'             "$RUNNER_TEMP/forge-durable-command.log"
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
@@ -70,7 +73,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_timer_inbox_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-durable-timer"
+          "$CXX" $flags -I. verification/durable_timer_inbox_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-durable-timer"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-durable-timer" | tee "$RUNNER_TEMP/forge-durable-timer.log"
           grep -E '^FORGE_TIMER_HOST_PASS\|checks=[0-9]+\|sigkill=3\|guest_atto=0$' "$RUNNER_TEMP/forge-durable-timer.log"
       - name: Execute durable wake bridge host regression
@@ -86,7 +89,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_wake_bridge_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-wake"
+          "$CXX" $flags -I. verification/durable_wake_bridge_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-wake"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-wake" | tee "$RUNNER_TEMP/forge-wake.log"
           grep -Fx 'FORGE_WAKE_BRIDGE_HOST_PASS|checks=68|guest_atto=0' "$RUNNER_TEMP/forge-wake.log"
       - name: Execute persistent activation generation regression
@@ -102,7 +105,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_activation_generation_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-generation"
+          "$CXX" $flags -I. verification/durable_activation_generation_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-generation"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-generation" | tee "$RUNNER_TEMP/forge-generation.log"
           grep -E '^FORGE_ACTIVATION_GENERATION_HOST_PASS\|checks=[0-9]+\|sigkill=1\|guest_atto=0$' "$RUNNER_TEMP/forge-generation.log"
       - name: Execute transactional durable outbox regression
@@ -118,7 +121,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_outbox_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-outbox"
+          "$CXX" $flags -I. verification/durable_outbox_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-outbox"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-outbox" | tee "$RUNNER_TEMP/forge-outbox.log"
           grep -E '^FORGE_OUTBOX_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-outbox.log"
       - name: Execute exact retained quota helper regression
@@ -134,7 +137,7 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_retention_quota_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-quota"
+          "$CXX" $flags -I. verification/durable_retention_quota_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-quota"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-quota" | tee "$RUNNER_TEMP/forge-quota.log"
           grep -Fx 'FORGE_RETAINED_QUOTA_HOST_PASS|checks=47|guest_atto=0' "$RUNNER_TEMP/forge-quota.log"
       - name: Execute provider aggregate quota and retained receipt regression
@@ -150,6 +153,26 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
-          "$CXX" $flags -I. verification/durable_retention_provider_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-retention-provider"
+          "$CXX" $flags -I. verification/durable_retention_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-retention-provider"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-retention-provider" | tee "$RUNNER_TEMP/forge-retention-provider.log"
           grep -E '^FORGE_RETENTION_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-retention-provider.log"
+      - name: Execute canonical snapshot digest and provider regressions
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          pkg-config --modversion sqlite3 openssl
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_snapshot_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-snapshot-codec"
+          ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-snapshot-codec" | tee "$RUNNER_TEMP/forge-snapshot-codec.log"
+          grep -Fx 'FORGE_SNAPSHOT_CODEC_HOST_PASS|checks=26|guest_atto=0' "$RUNNER_TEMP/forge-snapshot-codec.log"
+          "$CXX" $flags -I. verification/durable_snapshot_provider_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-snapshot-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-snapshot-provider" | tee "$RUNNER_TEMP/forge-snapshot-provider.log"
+          grep -E '^FORGE_SNAPSHOT_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-snapshot-provider.log"
