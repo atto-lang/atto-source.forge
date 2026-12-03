@@ -5,6 +5,7 @@ on:
       - 'runtime/durable_command_inbox_v1.hpp'
       - 'runtime/durable_retention_quota_v1.hpp'
       - 'verification/durable_retention_quota_v1_test.cpp'
+      - 'verification/durable_retention_provider_v1_test.cpp'
       - 'verification/durable_command_inbox_v1_test.cpp'
       - 'verification/durable_timer_inbox_v1_test.cpp'
       - 'verification/durable_activation_generation_v1_test.cpp'
@@ -40,7 +41,7 @@ jobs:
           test "$(git rev-parse --verify HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git rev-parse 'HEAD^{tree}'
-          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp verification/durable_timer_inbox_v1_test.cpp runtime/durable_wake_bridge_v1.hpp verification/durable_wake_bridge_v1_test.cpp verification/durable_activation_generation_v1_test.cpp verification/durable_outbox_v1_test.cpp runtime/durable_retention_quota_v1.hpp verification/durable_retention_quota_v1_test.cpp
+          git ls-files -s runtime/durable_command_inbox_v1.hpp verification/durable_command_inbox_v1_test.cpp verification/durable_timer_inbox_v1_test.cpp runtime/durable_wake_bridge_v1.hpp verification/durable_wake_bridge_v1_test.cpp verification/durable_activation_generation_v1_test.cpp verification/durable_outbox_v1_test.cpp runtime/durable_retention_quota_v1.hpp verification/durable_retention_quota_v1_test.cpp verification/durable_retention_provider_v1_test.cpp
       - name: Compile and execute SQLite command host with strict diagnostics
         shell: bash
         env:
@@ -136,3 +137,19 @@ jobs:
           "$CXX" $flags -I. verification/durable_retention_quota_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-quota"
           ASAN_OPTIONS=detect_leaks=1 timeout 60 "$RUNNER_TEMP/forge-quota" | tee "$RUNNER_TEMP/forge-quota.log"
           grep -Fx 'FORGE_RETAINED_QUOTA_HOST_PASS|checks=47|guest_atto=0' "$RUNNER_TEMP/forge-quota.log"
+      - name: Execute provider aggregate quota and retained receipt regression
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          "$CXX" $flags -I. verification/durable_retention_provider_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-retention-provider"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-retention-provider" | tee "$RUNNER_TEMP/forge-retention-provider.log"
+          grep -E '^FORGE_RETENTION_PROVIDER_HOST_PASS\|checks=[0-9]+\|guest_atto=0$' "$RUNNER_TEMP/forge-retention-provider.log"
