@@ -4,6 +4,7 @@
 #include <sqlite3.h>
 #include "runtime/durable_retention_quota_v1.hpp"
 #include "runtime/durable_journal_truncation_rows_v2.hpp"
+#include "runtime/durable_recovery_tail_v1.hpp"
 #include "runtime/durable_producer_progress_v1.hpp"
 #include "runtime/durable_compaction_rows_v1.hpp"
 #include <cstdint>
@@ -38,6 +39,12 @@ struct DurableSnapshotV1 {
   std::uint32_t schema;
   SnapshotDigestV1 anchor,digest;
   std::vector<std::uint8_t> state;
+};
+
+struct DurableRecoveryBundleV1 {
+  std::uint64_t head;
+  std::optional<DurableSnapshotV1> snapshot;
+  std::vector<RecoveryEventV1> tail;
 };
 
 class SqliteCommandInbox final {
@@ -1124,6 +1131,38 @@ class SqliteCommandInbox final {
       // Verify the surviving suffix still produces the exact saved snapshot.
       if(!read_verified_snapshot(id,timeline,head))throw std::runtime_error("MISSING_INCREMENTAL_SNAPSHOT");
       sql("COMMIT");return next;
+    }catch(...){rollback();throw;}
+  }
+
+  // Worker-side read only: capture authority, head, verified snapshot and
+  // structurally valid complete tail from ONE SQLite read transaction.
+  // Does not invoke a reducer, publish guest state or activate a scheduler.
+  // No snapshot means trusted initial state at version 0.
+  DurableRecoveryBundleV1 load_recovery_bundle(const Identity& id,std::uint64_t current,
+      std::uint64_t generation,const std::string& timeline){
+    verify_id(id,timeline);
+    if(!generation)throw std::invalid_argument("INVALID_RECOVERY_AUTHORITY");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      const auto head=version(id);
+      auto snap=read_verified_snapshot(id,timeline,head);
+      auto tail=read_recovery_tail_v1(db_,id.tenant,id.actor,id.slot,snap?snap->version:0,head);
+      sql("COMMIT");return {head,std::move(snap),std::move(tail)};
+    }catch(...){rollback();throw;}
+  }
+  // Recheck after worker-side reducer replay. This is only a point-in-time
+  // fence; supervisor must serialize state publication and turn admission
+  // with placement/activation transitions. Not a transferable capability.
+  bool recovery_head_current(const Identity& id,std::uint64_t current,
+      std::uint64_t generation,const std::string& timeline,std::uint64_t observed_head){
+    verify_id(id,timeline);
+    if(!generation||observed_head>INT64_MAX)throw std::invalid_argument("INVALID_RECOVERY_AUTHORITY");
+    std::lock_guard<std::mutex> held(mutex_);sql("BEGIN");
+    try{
+      authority_fence(id,current,generation);verify_slot_timeline(id,timeline);
+      const bool same=version(id)==observed_head;
+      sql("COMMIT");return same;
     }catch(...){rollback();throw;}
   }
 
