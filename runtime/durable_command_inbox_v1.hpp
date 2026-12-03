@@ -2,6 +2,7 @@
 // Trusted host SQLite WAL/FULL inbox; NEVER guest-facing or a compiler proof.
 // The matching Java/LLVM path uses the same big-endian batch framing.
 #include <sqlite3.h>
+#include "runtime/durable_retention_quota_v1.hpp"
 #include <cstdint>
 #include <climits>
 #include <cstring>
@@ -170,6 +171,7 @@ class SqliteCommandInbox final {
       if(n<0||n>256)throw std::runtime_error("CORRUPT_OUTBOX");
       if(effects.size()>256-static_cast<std::size_t>(n))throw std::runtime_error("OUTBOX_FULL");
     }
+    require_retained_quota_v1(db_,RetainedKindV1::Outbox,id.tenant,id.actor,effects.size());
     Statement s(db_,"INSERT INTO durable_outbox_v1(tenant,actor,slot,first_version,ordinal,destination,payload,ack) VALUES(?,?,?,?,?,?,?,NULL)");
     for(unsigned i=0;i<effects.size();++i){
       check(sqlite3_reset(s.value));check(sqlite3_clear_bindings(s.value));
@@ -321,6 +323,8 @@ class SqliteCommandInbox final {
       auto prior=lookup(id,current_epoch,op,request);
       if(prior){sql("COMMIT");return *prior;}
       if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
+      require_retained_quota_v1(db_,RetainedKindV1::Command,id.tenant,id.actor,1);
+      require_retained_quota_v1(db_,RetainedKindV1::Event,id.tenant,id.actor,events.size());
       const auto first=expected+1,last=expected+events.size();
       Statement head(db_,"INSERT INTO durable_head VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");
       bind_identity(head,id);head.integer(4,last);head.step();
@@ -405,6 +409,11 @@ class SqliteCommandInbox final {
         sql("COMMIT");return prior->status;
       }
       if(timer_count(id,false)==256){sql("COMMIT");return TimerStatus::Full;}
+      const auto limits=retained_limit_v1(RetainedKindV1::Timer);
+      if(!retained_scope_fits_v1(db_,RetainedKindV1::Timer,id.tenant,&id.actor,limits.actor,1)||
+         !retained_scope_fits_v1(db_,RetainedKindV1::Timer,id.tenant,nullptr,limits.tenant,1)){
+        sql("COMMIT");return TimerStatus::Full;
+      }
       Statement s(db_,"INSERT INTO durable_timers_v1(tenant,actor,slot,timer,due,payload,phase) VALUES(?,?,?,?,?,?,0)");
       bind_timer(s,id,timer);s.integer(5,due);s.blob(6,payload);s.step();
       sql("COMMIT");return TimerStatus::Scheduled;
@@ -518,6 +527,7 @@ class SqliteCommandInbox final {
       const auto batch=encode(events);
       if(expected>static_cast<std::uint64_t>(INT64_MAX)-events.size())throw std::invalid_argument("VERSION_EXHAUSTED");
       if(version(id)!=expected)throw std::runtime_error("VERSION_CONFLICT");
+      require_retained_quota_v1(db_,RetainedKindV1::Event,id.tenant,id.actor,events.size());
       const auto first=expected+1,last=expected+events.size();
       Statement head(db_,"INSERT INTO durable_head VALUES(?,?,?,?) ON CONFLICT(tenant,actor,slot) DO UPDATE SET version=excluded.version");
       bind_identity(head,id);head.integer(4,last);head.step();
