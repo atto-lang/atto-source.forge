@@ -44,6 +44,7 @@ int main(){
       require(s.pending_outbox(id,1,1,1)[0].id.ordinal==1,"excludes acked");
       require(s.schedule_timer(id,1,"timer",0,{},1)==S::Scheduled,"timer setup");
       require(s.enqueue_timer(id,1,"timer",0,1)==S::Queued,"timer enqueue");
+      require(!s.resolve_timer_receipt(id,1,"timer",1),"queued has no acknowledgement");
     }
     raw(path,"CREATE TRIGGER outbox_fault BEFORE INSERT ON durable_outbox_v1 WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'injected'); END");
     {
@@ -57,10 +58,14 @@ int main(){
       SqliteCommandInbox s(path);
       require(s.consume_timer(id,1,"timer",1,events,b("timer"),1,effects).last_version==2,"timer atomic commit");
       require(s.consume_timer(id,1,"timer",1,events,b("wrong"),1,effects).duplicate,"timer replay");
+      const auto receipt=s.resolve_timer_receipt(id,1,"timer",1);
+      require(receipt&&receipt->duplicate&&receipt->last_version==2&&receipt->reply==b("timer"),"read-only original timer ack");
       require(s.pending_outbox(id,1,1,16).size()==3,"timer duplicate no effects");
       s.retire_activation(id,1,1);require(s.begin_activation(id,1,1).generation==2,"replacement");
       require(rejects([&]{s.ack_outbox(id,1,1,{1,1},b("late"));}),"old ack denied");
       require(rejects([&]{s.pending_outbox(id,1,1,16);}),"old read denied");
+      require(rejects([&]{s.resolve_timer_receipt(id,1,"timer",1);}),"old timer ack lookup denied");
+      require(s.resolve_timer_receipt(id,1,"timer",2)->reply==b("timer"),"replacement reconciles original timer ack");
       require(rejects([&]{s.commit_command(id,1,"stale",2,{},events,{},1,effects);}),"old publication denied");
       s.grant_epoch(other.tenant,other.actor,1);s.begin_activation(other,1,0);
       require(s.pending_outbox(other,1,1,16).empty(),"tenant isolation");
