@@ -165,6 +165,52 @@ int main(){
       second.grant_epoch(q.tenant,q.actor,2);
       require(rejects([&]{s.pump_due_timers(q,1,18);}),"other connection fence");
     }
+    const std::string audit_path=std::string(dir)+"/audit.sqlite";
+    {
+      SqliteCommandInbox s(audit_path);s.grant_epoch(id.tenant,id.actor,1);
+      require(s.commit_command(id,1,"op",0,bytes("cmd"),{{1,bytes("e")}},bytes("ok")).last_version==1,"audit command");
+      require(s.schedule_timer(id,1,"a",0,{})==S::Scheduled,"audit first");
+      require(s.schedule_timer(id,1,"b",0,{})==S::Scheduled,"audit second");
+    }
+    raw_sql(audit_path,"UPDATE durable_fences SET epoch='1x'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.pump_due_timers(id,1,0);}),"noninteger epoch");
+      require(rejects([&]{s.grant_epoch(id.tenant,id.actor,2);}),"cannot silently repair malformed authority");
+    }
+    raw_sql(audit_path,"UPDATE durable_fences SET epoch=1; UPDATE durable_head SET version='1x'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.resolve(id,1,"op",bytes("cmd"));}),"noninteger head");
+    }
+    raw_sql(audit_path,"UPDATE durable_head SET version=1; UPDATE durable_command_inbox SET request='cmd'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.resolve(id,1,"op",bytes("cmd"));}),"text is not canonical request blob");
+    }
+    raw_sql(audit_path,"UPDATE durable_command_inbox SET request=X'636D64'; UPDATE durable_events SET schema='1x'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.resolve(id,1,"op",bytes("cmd"));}),"noninteger event schema");
+    }
+    raw_sql(audit_path,"UPDATE durable_events SET schema=1; UPDATE durable_timers_v1 SET first_version=1 WHERE timer='b'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.enqueue_timer(id,1,"b",0);}),"scheduled partial receipt rejected");
+      require(rejects([&]{s.pump_due_timers(id,1,0);}),"batch malformed receipt rollback");
+      require(s.list_timers(id,1)[0].status==S::Scheduled,"first timer not partially admitted");
+    }
+    raw_sql(audit_path,"UPDATE durable_timers_v1 SET first_version=NULL WHERE timer='b'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(s.pump_due_timers(id,1,0).newly_queued==2,"recovered valid batch");
+    }
+    raw_sql(audit_path,"UPDATE durable_timers_v1 SET reply=X'78' WHERE timer='b'");
+    {
+      SqliteCommandInbox s(audit_path);
+      require(rejects([&]{s.pump_due_timers(id,1,0);}),"queued partial receipt rejected");
+      require(rejects([&]{s.consume_timer(id,1,"b",1,{{1,bytes("x")}},{});}),"malformed queued consume rejected");
+    }
     std::filesystem::remove_all(dir);
     std::cout<<"FORGE_TIMER_HOST_PASS|checks="<<checks<<"|sigkill=3|guest_atto=0\n";
   }catch(...){std::filesystem::remove_all(dir);throw;}
