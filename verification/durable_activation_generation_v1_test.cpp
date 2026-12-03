@@ -5,6 +5,11 @@
 #include <future>
 #include <iostream>
 #include <stdexcept>
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <poll.h>
+#include <cerrno>
 using namespace oresforge::runtime::durable;
 using S=SqliteCommandInbox::TimerStatus;
 static unsigned checks=0;
@@ -77,7 +82,46 @@ int main(){
       s.retire_activation(a,2,3);
       require(s.begin_activation(a,2,3).generation==4,"supervisor explicit recovery");
     }
+    // Actual process death after durable activation commit but before reply.
+    {SqliteCommandInbox s(path);s.retire_activation(a,2,4);}
+    int pipes[2];if(pipe(pipes)!=0)throw std::runtime_error("pipe");
+    const auto pid=fork();
+    if(pid<0){close(pipes[0]);close(pipes[1]);throw std::runtime_error("fork");}
+    if(pid==0){
+      close(pipes[0]);
+      try{
+        SqliteCommandInbox s(path);
+        if(s.begin_activation(a,2,4).generation!=5)_exit(91);
+        const char ready='C';if(write(pipes[1],&ready,1)!=1)_exit(92);
+        for(;;)pause();
+      }catch(...){_exit(93);}
+    }
+    close(pipes[1]);pollfd fd{pipes[0],POLLIN,0};char ready=0;int rc;
+    do{rc=poll(&fd,1,10000);}while(rc<0&&errno==EINTR);
+    const auto n=rc>0?read(pipes[0],&ready,1):0;close(pipes[0]);
+    const int killed=kill(pid,SIGKILL);int status=0;pid_t waited;
+    do{waited=waitpid(pid,&status,0);}while(waited<0&&errno==EINTR);
+    require(n==1&&ready=='C'&&killed==0&&waited==pid&&WIFSIGNALED(status)&&WTERMSIG(status)==SIGKILL,"process kill after activation commit");
+    {
+      SqliteCommandInbox s(path);const auto prior=s.inspect_activation(a,2);
+      require(prior.active&&prior.generation==5,"lost activation receipt reconciles");
+      require(rejects([&]{s.begin_activation(a,2,4);}),"lost receipt cannot reissue");
+      require(rejects([&]{s.begin_activation(a,2,5);}),"no implicit takeover");
+      require(rejects([&]{s.list_timers(a,2,4);}),"stale before crash denied");
+      s.retire_activation(a,2,5);
+      require(s.begin_activation(a,2,5).generation==6,"explicit recovery after process death");
+    }
+    sqlite3* raw=nullptr;
+    if(sqlite3_open(path.c_str(),&raw)!=SQLITE_OK){if(raw)sqlite3_close(raw);throw std::runtime_error("audit open");}
+    const int changed=sqlite3_exec(raw,"UPDATE durable_activation_generations_v1 SET active=0,generation=9223372036854775807 WHERE tenant='tenant' AND actor='actor'",nullptr,nullptr,nullptr);
+    sqlite3_close(raw);
+    require(changed==SQLITE_OK,"exhaustion fixture");
+    {
+      SqliteCommandInbox s(path);
+      require(rejects([&]{s.begin_activation(a,2,static_cast<std::uint64_t>(INT64_MAX));}),"generation exhaustion");
+      require(!s.inspect_activation(a,2).active,"exhaustion failure atomic");
+    }
     std::filesystem::remove_all(dir);
   }catch(...){std::filesystem::remove_all(dir);throw;}
-  std::cout<<"FORGE_ACTIVATION_GENERATION_HOST_PASS|checks="<<checks<<"|guest_atto=0\n";
+  std::cout<<"FORGE_ACTIVATION_GENERATION_HOST_PASS|checks="<<checks<<"|sigkill=1|guest_atto=0\n";
 }
