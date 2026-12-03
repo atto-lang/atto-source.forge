@@ -256,6 +256,9 @@ struct Parser {
       if (precedence < min) break;
       ++at;
       if (op == "|>" || op == "<|") {
+        // Stored callable scope is deliberately straight-line; do not admit
+        // pipeline binder shadowing or callable-as-stage in this slice.
+        if (closed_body) fail("E_UNSUPPORTED");
         if (!current_direction.empty() && current_direction != op) fail("E_MIXED_PIPE");
         current_direction = op;
         if (op == "|>") {
