@@ -34,6 +34,7 @@ on:
       - 'runtime/durable_wake_bridge_v1.hpp'
       - 'verification/durable_wake_bridge_v1_test.cpp'
       - 'verification/durable_timer_wake_integration_v1_test.cpp'
+      - 'verification/durable_tenant_timer_quota_v1_test.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/event-sourced-durable-sqlite-host.yml'
       - 'docs/EVENT_SOURCING_DURABLE_COMMAND_HOST_V1.md'
@@ -347,3 +348,19 @@ jobs:
           "$CXX" $flags -I. verification/durable_timer_wake_integration_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-timer-wake"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-timer-wake" | tee "$RUNNER_TEMP/forge-timer-wake.log"
           grep -Fx 'FORGE_TIMER_WAKE_INTEGRATION_HOST_PASS|checks=398|guest_atto=0' "$RUNNER_TEMP/forge-timer-wake.log"
+      - name: Execute tenant-wide timer saturation
+        shell: bash
+        env:
+          CXX: ${{ matrix.compiler }}
+          MODE: ${{ matrix.mode }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic -Werror -pthread"
+          if [[ "$MODE" == sanitized ]]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie"
+          fi
+          "$CXX" $flags -I. verification/durable_tenant_timer_quota_v1_test.cpp -lsqlite3 -lcrypto -o "$RUNNER_TEMP/forge-tenant-timer-quota"
+          ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-tenant-timer-quota" | tee "$RUNNER_TEMP/forge-tenant-timer-quota.log"
+          grep -Fx 'FORGE_TENANT_TIMER_QUOTA_HOST_PASS|checks=15|seeded=65532|guest_atto=0' "$RUNNER_TEMP/forge-tenant-timer-quota.log"
