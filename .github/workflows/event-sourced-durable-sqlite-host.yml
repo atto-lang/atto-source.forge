@@ -65,4 +65,4 @@ jobs:
           fi
           "$CXX" $flags -I. verification/durable_timer_inbox_v1_test.cpp -lsqlite3 -o "$RUNNER_TEMP/forge-durable-timer"
           ASAN_OPTIONS=detect_leaks=1 timeout 120 "$RUNNER_TEMP/forge-durable-timer" | tee "$RUNNER_TEMP/forge-durable-timer.log"
-          grep -E '^FORGE_TIMER_HOST_PASS\|checks=[0-9]+\|sigkill=2\|guest_atto=0$' "$RUNNER_TEMP/forge-durable-timer.log"
+          grep -E '^FORGE_TIMER_HOST_PASS\|checks=[0-9]+\|sigkill=3\|guest_atto=0$' "$RUNNER_TEMP/forge-durable-timer.log"
