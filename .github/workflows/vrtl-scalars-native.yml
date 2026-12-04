@@ -13,6 +13,12 @@ jobs:
   guest:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    env:
+      CXX: ${{ matrix.cxx }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -29,11 +35,11 @@ jobs:
           test "$(git hash-object fixtures/vrtl-scalars/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
           test "$(git hash-object fixtures/vrtl-scalars/dsp_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
           git rev-parse HEAD 'HEAD^{tree}'
-          c++ --version
+          "$CXX" --version
           cmake --version
       - name: Build native compiler
         run: |
-          cmake -S . -B build-vrtl -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake -S . -B build-vrtl -DCMAKE_CXX_COMPILER="$CXX" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-vrtl --target oresforge -j2
       - name: Execute real native scalar guests independently
-        run: bash verification/vrtl_scalar_native.sh build-vrtl/oresforge c++
+        run: bash verification/vrtl_scalar_native.sh build-vrtl/oresforge "$CXX"
