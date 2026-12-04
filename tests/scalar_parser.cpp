@@ -350,6 +350,11 @@ int main() {
     "fnc main() -> string {return 42;}",
     "int -> main() {return 42;}"
   }) assert(!parse_source(bad_signature).ok());
+  // Public helpers remain closed scalar calls in the executable lane.
+  assert(parse_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}").ok());
+  assert(!parse_source("pub fnc main(int x): int {return x;}").ok());
+  assert(!parse_source("pub fnc pick(int x): int {return x;} pub fnc pick(int y): int {return y;} pub fnc main(): int {return pick(42);}").ok());
+  assert(!parse_source("type Bounded = int where self >= 0 and self <= 42; pub fnc pick(Bounded x): int {return x;} pub fnc main(): int {return pick(42);}").ok());
   // Value equality is an ordinary guard spelling, not a new strict lane.
   for (const auto* guard : {"eq", "=="}) {
     const auto helper = std::string("fnc pick(int x): int {if x ")+guard+
