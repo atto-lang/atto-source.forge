@@ -188,3 +188,16 @@ with tempfile.TemporaryDirectory() as directory:
         r=run(src,"src/invalid.atto")
         need(r.returncode!=0 and not r.stdout,"invalid conditional admitted")
     print("FORGE_TYPED_BRANCH_CFG_PASS cases=2 negatives=4")
+    for flag in ("true","false"):
+        src=("fnc pick(bool enabled,int a,int b): int { let int x = a; if enabled then set x = b; fi return x; }\n"
+             "fnc main(): int { return pick("+flag+",42,7); }\n")
+        r=run(src,"src/typed_versions.atto")
+        need(r.returncode==0 and not r.stderr,r.stderr)
+        doc=json.loads(r.stdout)
+        pick=next(f for f in doc["functions"] if f["name"]=="pick")
+        need(pick["params"]==["bool","int","int"],pick)
+        need(any(b["params"] for b in pick["blocks"]),pick)
+        need(r.stdout==run(src,"src/typed_versions.atto").stdout,"nondeterministic combined receipt")
+        facts=subprocess.run([sys.argv[1],"--index-facts-v1",str(path),"src/typed_versions.atto"],capture_output=True,timeout=30)
+        need(facts.returncode!=0 and not facts.stdout,"named facts expanded")
+    print("FORGE_TYPED_BINDING_COMPOSITION_PASS cases=2")

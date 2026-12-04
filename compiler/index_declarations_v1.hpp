@@ -141,10 +141,10 @@ inline bool body_facts(const calls::Module& m,const calls::Function& f,
     if(out.size()>4u*1024u*1024u)return false;
     result=std::move(out);return true;
 }
-inline calls::Module checked_declarations(std::string_view source, bool cfg_boolean_parameters=false) {
+inline calls::Module checked_declarations(std::string_view source,bool cfg_versions=false) {
     if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string_view::npos)
         throw std::runtime_error("BOM/NUL source not admitted");
-    auto m=calls::parse_index_root(source);
+    auto m=cfg_versions?calls::parse_index_cfg_root(source):calls::parse_index_root(source);
     const auto& main=m.functions.at(static_cast<std::size_t>(m.entry));
     if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_result || main.returns_scalar_option)
         throw std::runtime_error("index profile requires main(): int");
@@ -154,7 +154,7 @@ inline calls::Module checked_declarations(std::string_view source, bool cfg_bool
     for(const auto& f:m.functions) {
         const std::set<std::string> params(f.parameters.begin(),f.parameters.end());
         if(!names.insert(f.name).second || f.parameters.size()>128 || params.size()!=f.parameters.size() || !identifier(f.name) || f.returns_scalar_result || f.returns_scalar_option ||
-            (!cfg_boolean_parameters && std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})) ||
+            (!cfg_versions && std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})) ||
             (!f.boolean_parameters.empty() && f.boolean_parameters.size()!=f.parameters.size()) ||
             !std::all_of(f.parameters.begin(),f.parameters.end(),identifier))
             throw std::runtime_error("unsupported declaration metadata");

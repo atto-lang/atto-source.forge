@@ -922,6 +922,16 @@ if(BUILD_TESTING)
   set_tests_properties(oresforge_select_continuation_allocations_host PROPERTIES
     TIMEOUT 60 LABELS "host-only;continuation;allocation")
 
+  add_executable(oresforge_continuation_heap_retirement_host
+    verification/native_continuation_heap_retirement_test.cpp)
+  target_include_directories(oresforge_continuation_heap_retirement_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared" "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_continuation_heap_retirement_host PRIVATE cxx_std_20)
+  target_compile_definitions(oresforge_continuation_heap_retirement_host PRIVATE ATTO_FORGE_HEAP=1)
+  target_link_libraries(oresforge_continuation_heap_retirement_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_continuation_heap_retirement_host COMMAND oresforge_continuation_heap_retirement_host)
+  set_tests_properties(oresforge_continuation_heap_retirement_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;heap-retirement")
+
   set_tests_properties(oresforge_actor_private_frames_host PROPERTIES
     TIMEOUT 30 LABELS "host-only;actor-logical-frames")
 
@@ -2067,4 +2077,53 @@ if(BUILD_TESTING)
   target_compile_definitions(oresforge_trap_option_status_test PRIVATE ATTO_FORGE_PRODUCTION_TYPES=1)
   add_test(NAME forge_trap_option_status_mapping COMMAND oresforge_trap_option_status_test)
   set_tests_properties(forge_trap_option_status_mapping PROPERTIES TIMEOUT 30 LABELS "host-only")
+endif()
+
+# Bounded host-native transition replay; not guest/scheduler qualification.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(native_continuation_transition_replay_test verification/native_continuation_transition_replay_test.cpp)
+  target_include_directories(native_continuation_transition_replay_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(native_continuation_transition_replay_test PRIVATE cxx_std_20)
+  target_link_libraries(native_continuation_transition_replay_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_continuation_transition_replay_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME native_continuation_transition_replay_test COMMAND native_continuation_transition_replay_test)
+  set_tests_properties(native_continuation_transition_replay_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
+  foreach(target IN ITEMS continuation_lifetime_reference continuation_lifetime_reference_ndebug)
+    add_executable(${target} verification/formal/continuation_lifetime_v1.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+  endforeach()
+  target_compile_definitions(continuation_lifetime_reference_ndebug PRIVATE NDEBUG)
+  add_test(NAME continuation_lifetime_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  add_test(NAME continuation_reclamation_progress_v1 COMMAND continuation_lifetime_reference progress)
+  add_test(NAME continuation_reclamation_progress_v1_optimized COMMAND continuation_lifetime_reference_ndebug progress)
+  set_tests_properties(continuation_lifetime_v1 continuation_lifetime_v1_optimized
+    continuation_reclamation_progress_v1 continuation_reclamation_progress_v1_optimized
+    PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;formal")
+  # Preserve the preexisting Forge CTest aliases.
+  add_test(NAME continuation_lifetime_model_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_model_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  set_tests_properties(continuation_lifetime_model_v1 continuation_lifetime_model_v1_optimized
+    PROPERTIES TIMEOUT 30 LABELS "formal-model;continuation")
+endif()
+
+
+# Two-operation host race histories; no claim of general scheduler refinement.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(native_continuation_races_test verification/native_continuation_races_test.cpp)
+  target_include_directories(native_continuation_races_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(native_continuation_races_test PRIVATE cxx_std_20)
+  target_link_libraries(native_continuation_races_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_continuation_races_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
+  set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
 endif()
