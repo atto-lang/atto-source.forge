@@ -59,6 +59,8 @@ struct Node {
   // Children are in lexical evaluation order; nonempty map is formal to source.
   std::vector<std::string> actual_labels{};
   std::vector<std::size_t> formal_sources{};
+  // Experimental positional call suffix: integer literal actuals, in lexical order.
+  std::vector<std::int64_t> trailing_immediates{};
 };
 struct Function {
   std::string name;
