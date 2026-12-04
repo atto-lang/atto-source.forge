@@ -154,7 +154,8 @@ inline calls::Module checked_declarations(std::string_view source,bool cfg_versi
     for(const auto& f:m.functions) {
         const std::set<std::string> params(f.parameters.begin(),f.parameters.end());
         if(!names.insert(f.name).second || f.parameters.size()>128 || params.size()!=f.parameters.size() || !identifier(f.name) || f.returns_scalar_result || f.returns_scalar_option ||
-            std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
+            (!cfg_versions && std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})) ||
+            (!f.boolean_parameters.empty() && f.boolean_parameters.size()!=f.parameters.size()) ||
             !std::all_of(f.parameters.begin(),f.parameters.end(),identifier))
             throw std::runtime_error("unsupported declaration metadata");
     }

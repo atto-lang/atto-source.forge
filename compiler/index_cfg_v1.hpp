@@ -26,14 +26,14 @@ inline std::string emit(std::string_view source, std::string_view unit) {
     for (const auto& f : module.functions) {
         require(index_facts::identifier(f.name) && names.insert(f.name).second &&
             !f.returns_bool && !f.returns_scalar_result && !f.returns_scalar_option &&
-            f.parameters.size() <= 16 &&
-            std::none_of(f.boolean_parameters.begin(), f.boolean_parameters.end(), [](bool b){return b;}),
+            f.parameters.size() <= 16,
             "unsupported CFG signature");
     }
     std::string out = "{\"schema\":\"atto-index-scalar-cfg-v1\",\"producer\":\"atto-source.forge\",\"unit\":"+
         index_unit_v1::json_unit(unit)+",\"source_sha256\":\""+index_facts::source_digest(source)+
         "\",\"scope\":\"normal-flow-scalar-ssa\",\"functions\":[";
     std::size_t total_defs=0, total_uses=0,total_blocks=0;
+    auto bool_param=[](const calls::Function& f,std::size_t i){return !f.boolean_parameters.empty()&&f.boolean_parameters.at(i);};
     bool first_fn=true;
     for (const auto& f : module.functions) {
         if (!first_fn) out+=',';
@@ -41,11 +41,18 @@ inline std::string emit(std::string_view source, std::string_view unit) {
         out+="{\"name\":\""+f.name+"\",\"ret\":\"int\",\"entry\":\"b0\",\"params\":[";
         for(std::size_t i=0;i<f.parameters.size();++i) {
             if(i) out+=',';
-            out+="\"int\"";
+            out+=bool_param(f,i)?"\"bool\"":"\"int\"";
         }
-        const bool conditional=std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
-            return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary||n.kind==calls::Kind::BindInt;
+        const bool has_branch=std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
+            return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary;
         });
+        const bool has_bindings=std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
+            return n.kind==calls::Kind::BindInt;
+        });
+        const bool conditional=has_branch||has_bindings||std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
+            std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
+                return n.kind==calls::Kind::Boolean||n.kind==calls::Kind::BoolParameter;
+            });
         if(conditional) {
             struct Value { std::size_t id; bool boolean; };
             struct Block { std::vector<std::string> params,ops; std::string term; };
@@ -74,13 +81,14 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             };
             block();
             for(std::size_t k=0;k<f.parameters.size();++k)
-                emit("Argument",",\"integer\":\""+std::to_string(k)+"\"");
+                emit("Argument",",\"integer\":\""+std::to_string(k)+"\"",bool_param(f,k));
             // Every node must be within the restricted checked profile, even
             // dormant nodes. Do not turn an unsupported effect into evidence.
             using K=calls::Kind;
             for(const auto& n:f.nodes){
                 switch(n.kind){
-                    case K::Parameter:case K::Constant:case K::Boolean:case K::If:case K::Ternary:
+                    case K::Call:require(!has_branch&&!has_bindings,"unsupported CFG conditional/binding call");break;
+                    case K::Parameter:case K::BoolParameter:case K::Constant:case K::Boolean:case K::If:case K::Ternary:
                     case K::BindInt:case K::IntLocal:
                     case K::Add:case K::Sub:case K::Mul:case K::Div:case K::Less:case K::LessEqual:
                     case K::Greater:case K::GreaterEqual:case K::Equal:case K::NotEqual:case K::Not:break;
@@ -93,9 +101,30 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             std::function<Value(int,unsigned)> lower=[&](int at,unsigned depth)->Value{
                 require(depth<128&&++work<=16384&&at>=0&&static_cast<std::size_t>(at)<f.nodes.size(),"CFG tree budget");
                 const auto& n=f.nodes.at(static_cast<std::size_t>(at));
-                if(n.kind==K::Parameter){
+                if(n.kind==K::Parameter||n.kind==K::BoolParameter){
                     require(n.value>=0&&static_cast<std::size_t>(n.value)<f.parameters.size(),"CFG parameter");
-                    return {static_cast<std::size_t>(n.value),false};
+                    const auto i=static_cast<std::size_t>(n.value);
+                    const bool boolean=bool_param(f,i);
+                    require(boolean==(n.kind==K::BoolParameter),"CFG parameter type");
+                    return {i,boolean};
+                }
+                if(n.kind==K::Call){
+                    // Keep calls inside conditional trees outside this pilot.
+                    require(!has_branch&&!has_bindings,"unsupported CFG conditional call");
+                    require(n.callee>=0&&static_cast<std::size_t>(n.callee)<module.functions.size()&&
+                        n.actual_labels.empty()&&n.formal_sources.empty()&&n.trailing_immediates.empty(),"unsupported CFG call mapping");
+                    const auto& target=module.functions.at(static_cast<std::size_t>(n.callee));
+                    require(target.name==n.name&&target.parameters.size()==n.children.size()&&
+                        !target.returns_bool&&!target.returns_scalar_result&&!target.returns_scalar_option,"CFG call signature");
+                    std::string args;
+                    for(std::size_t i=0;i<n.children.size();++i){
+                        auto v=lower(n.children[i],depth+1);
+                        require(v.boolean==bool_param(target,i),"CFG call operand type");
+                        if(i)args+=',';
+                        args+=std::to_string(v.id);
+                    }
+                    uses(n.children.size());
+                    return emit("Call",",\"target\":\""+target.name+"\",\"args\":["+args+"]");
                 }
                 if(n.kind==K::Constant)return emit("ConstantI64",",\"integer\":\""+std::to_string(n.value)+"\"");
                 if(n.kind==K::Boolean){
