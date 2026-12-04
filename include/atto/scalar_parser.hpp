@@ -361,15 +361,8 @@ inline constexpr std::size_t max_trace_depth = 16;
 // Numeric separators belong to source syntax, not the host decimal API.
 // Require a digit on both sides; retain the bounded canonical conversion.
 [[nodiscard]] inline std::optional<i64> parse_source_decimal(std::string_view text) {
-  if(text.empty()||text.size()>64)return std::nullopt;
-  std::string digits;digits.reserve(text.size());
-  auto digit=[](char c){return c>='0'&&c<='9';};
-  for(std::size_t i=0;i<text.size();++i){
-    if(text[i]=='_'){
-      if(i==0||i+1==text.size()||!digit(text[i-1])||!digit(text[i+1]))return std::nullopt;
-    }else digits.push_back(text[i]);
-  }
-  return parse_decimal_i64(digits);
+  const auto digits=source_decimal_digits(text);
+  return digits?parse_decimal_i64(*digits):std::nullopt;
 }
 class Parser {
   std::string_view source_;
