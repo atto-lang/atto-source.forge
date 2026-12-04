@@ -361,15 +361,8 @@ inline constexpr std::size_t max_trace_depth = 16;
 // Numeric separators belong to source syntax, not the host decimal API.
 // Require a digit on both sides; retain the bounded canonical conversion.
 [[nodiscard]] inline std::optional<i64> parse_source_decimal(std::string_view text) {
-  if(text.empty()||text.size()>64)return std::nullopt;
-  std::string digits;digits.reserve(text.size());
-  auto digit=[](char c){return c>='0'&&c<='9';};
-  for(std::size_t i=0;i<text.size();++i){
-    if(text[i]=='_'){
-      if(i==0||i+1==text.size()||!digit(text[i-1])||!digit(text[i+1]))return std::nullopt;
-    }else digits.push_back(text[i]);
-  }
-  return parse_decimal_i64(digits);
+  const auto digits=source_decimal_digits(text);
+  return digits?parse_decimal_i64(*digits):std::nullopt;
 }
 class Parser {
   std::string_view source_;
@@ -1659,7 +1652,7 @@ class Parser {
     if(take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
     auto a=expr(0);if(!a)return std::nullopt;
     Op op,inverse;
-    if(take(Kind::equal_equal)){op=Op::eq;inverse=Op::ne;}
+    if(take(Kind::equal_equal)||(!strict_&&name("eq"))){op=Op::eq;inverse=Op::ne;}
     else if(take(Kind::not_equal)){op=Op::ne;inverse=Op::eq;}
     else if(current().kind==Kind::lt||current().kind==Kind::gt){
       bool lower=take(Kind::lt);if(!lower)++pos_;
@@ -2334,14 +2327,23 @@ class Parser {
     }return true;
   }
   [[nodiscard]] bool helper_declarations(){
-    while(current().kind==Kind::name&&text()=="fnc"&&pos_+1<tokens_.size()){
-      const auto& next=tokens_[pos_+1];
+    while(current().kind==Kind::name&&(text()=="fnc"||text()=="pub")){
+      const bool public_helper=text()=="pub";
+      const auto fnc_pos=pos_+(public_helper?1:0);
+      if(fnc_pos+1>=tokens_.size())break;
+      const auto& fnc_token=tokens_[fnc_pos];
+      if(fnc_token.kind!=Kind::name||source_.substr(fnc_token.offset,fnc_token.length)!="fnc")break;
+      const auto& next=tokens_[fnc_pos+1];
       const auto spelling=source_.substr(next.offset,next.length);
-      if(spelling=="main"||next.kind==Kind::lt)break; // angle entry is checked by the entry parser
-      // Keep existing type-first entrypoint spellings on the legacy path.
-      if((spelling=="int"||spelling=="infer")&&pos_+2<tokens_.size()&&tokens_[pos_+2].kind==Kind::left_arrow)break;
+      if(spelling=="main"||next.kind==Kind::lt)break;
+      if((spelling=="int"||spelling=="infer")&&fnc_pos+2<tokens_.size()&&tokens_[fnc_pos+2].kind==Kind::left_arrow)break;
+      // Closed ordinary scalar executable only: do not admit verified/refined
+      // public ABI or promise an externally callable native symbol.
+      if(public_helper&&(strict_||!refinements_.empty()||!units_.empty()||!dimensions_.empty())){
+        fail(ParseError::refinement_export);return false;
+      }
       if((strict_&&refinements_.empty())||helpers_.size()>=16)return false;
-      ++pos_;
+      pos_=fnc_pos+1;
       if(current().kind!=Kind::name||!binding_name(text()))return false;
       const auto fname=text();++pos_;
       if(!take(Kind::lparen))return false;
