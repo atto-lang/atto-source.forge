@@ -10,7 +10,19 @@ endif()
 add_executable(oresforge compiler/main.cpp)
 target_compile_definitions(oresforge PRIVATE ATTO_FORGE_BUILD_VERSION="${PROJECT_VERSION}")
 target_link_libraries(oresforge PRIVATE oresforge_core)
+# Build-tree compatibility alias: reuse the exact existing binary.
+# Not an install rule, separate compiler, or generic attoc dispatcher.
+add_custom_target(attoc-forge-cli
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:oresforge>"
+          "${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
+  DEPENDS oresforge VERBATIM)
 include(CTest)
+add_custom_target(attoc-forge-cli-test
+  COMMAND "${CMAKE_COMMAND}" "-DLEGACY=$<TARGET_FILE:oresforge>"
+          "-DCANONICAL=${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/verification/cli_alias_v1.cmake"
+  DEPENDS attoc-forge-cli VERBATIM)
 if(BUILD_TESTING)
   add_executable(oresforge_decimal_separator_parity tests/bootstrap_decimal_separator_parity.cpp)
   target_link_libraries(oresforge_decimal_separator_parity PRIVATE oresforge_core)
