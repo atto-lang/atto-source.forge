@@ -72,6 +72,8 @@ struct Function {
   bool returns_bool = false;
   // Empty is the historical all-int representation; otherwise one type per formal.
   std::vector<bool> boolean_parameters{};
+  // Host-only index-root source provenance; never used by guest lowering.
+  std::map<int,std::string> index_local_names{};
 };
 struct Module {
   std::vector<Function> functions;

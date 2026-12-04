@@ -32,7 +32,7 @@ inline void flow(std::string& out,const std::string& fn,const std::string& dst,
 }
 inline bool reads(const calls::Function& f,int index,const std::string& id,
                   std::vector<std::string>& keys,std::string& out,
-                  unsigned& visited,unsigned depth=0){
+                  unsigned& visited,unsigned depth=0,const std::map<int,std::string>& scope={}){
     using K=calls::Kind;
     if(depth>32||++visited>4096||out.size()>4u*1024u*1024u||
        index<0||static_cast<std::size_t>(index)>=f.nodes.size())return false;
@@ -45,17 +45,49 @@ inline bool reads(const calls::Function& f,int index,const std::string& id,
         if(std::find(keys.begin(),keys.end(),key)==keys.end())keys.push_back(key);
         return true;
     }
+    if(n.kind==K::IntLocal){
+        if(!n.children.empty()||n.value<0||static_cast<std::size_t>(n.value)>=f.nodes.size())return false;
+        const auto found=scope.find(static_cast<int>(n.value));
+        if(found==scope.end())return false;
+        const auto& key=found->second;
+        out+="{\"kind\":\"ref\",\"fn\":\""+id+"\",\"binding\":\""+key+"\",\"access\":\"read\""+tail();
+        if(std::find(keys.begin(),keys.end(),key)==keys.end())keys.push_back(key);
+        return true;
+    }
     if(n.kind==K::Add||n.kind==K::Sub||n.kind==K::Mul)
-        return n.children.size()==2&&reads(f,n.children[0],id,keys,out,visited,depth+1)&&
-            reads(f,n.children[1],id,keys,out,visited,depth+1);
+        return n.children.size()==2&&reads(f,n.children[0],id,keys,out,visited,depth+1,scope)&&
+            reads(f,n.children[1],id,keys,out,visited,depth+1,scope);
     return false;
 }
 inline bool body_facts(const calls::Module& m,const calls::Function& f,
                        const std::string& id,std::string& result){
     using K=calls::Kind;
     if(f.returns_bool||f.returns_scalar_option||f.returns_scalar_result||f.result<0||static_cast<std::size_t>(f.result)>=f.nodes.size())return false;
-    const auto& root=f.nodes[static_cast<std::size_t>(f.result)];
     std::string out;unsigned visited=0;
+    std::map<int,std::string> scope;
+    std::set<std::string> names(f.parameters.begin(),f.parameters.end());
+    int current=f.result;
+    while(f.nodes.at(static_cast<std::size_t>(current)).kind==K::BindInt){
+        if(++visited>4096||out.size()>4u*1024u*1024u)return false;
+        const auto& bind=f.nodes.at(static_cast<std::size_t>(current));
+        const auto meta=f.index_local_names.find(current);
+        if(meta==f.index_local_names.end()||!identifier(meta->second)||!names.insert(meta->second).second||
+           bind.children.size()!=2)return false;
+        const int init=bind.children[0],suffix=bind.children[1];
+        if(init<0||suffix<0||init>=current||suffix>=current||scope.contains(init))return false;
+        const auto& name=meta->second;
+        const auto key=id+"#"+name+"@0";
+        out+="{\"kind\":\"binding\",\"id\":\""+key+"\",\"fn\":\""+id+
+            "\",\"name\":\""+name+"\",\"type\":\"int\",\"mutable\":false,\"role\":\"local\",\"param_index\":null,\"line\":0,\"col\":0}\n";
+        std::vector<std::string> keys;
+        if(!reads(f,init,id,keys,out,visited,0,scope))return false;
+        const auto kind=f.nodes.at(static_cast<std::size_t>(init)).kind;
+        for(const auto& src:keys)flow(out,id,key,src,(kind==K::Parameter||kind==K::IntLocal)?"COPIED_FROM":"DERIVED_FROM");
+        out+="{\"kind\":\"ref\",\"fn\":\""+id+"\",\"binding\":\""+key+"\",\"access\":\"write\""+tail();
+        scope.emplace(init,key);
+        current=suffix;
+    }
+    const auto& root=f.nodes.at(static_cast<std::size_t>(current));
     if(root.kind==K::Call){
         if(root.callee<0||static_cast<std::size_t>(root.callee)>=m.functions.size()||
            !root.actual_labels.empty()||!root.trailing_immediates.empty())return false;
@@ -68,13 +100,14 @@ inline bool body_facts(const calls::Module& m,const calls::Function& f,
         const auto& target=m.functions[static_cast<std::size_t>(root.callee)];
         if(target.returns_bool||target.returns_scalar_option||target.returns_scalar_result||
            root.children.size()!=target.parameters.size()||
-           std::find(f.parameters.begin(),f.parameters.end(),target.name)!=f.parameters.end())return false;
+           names.contains(target.name))return false;
         const auto callee=target.name+"/"+std::to_string(target.parameters.size());
         std::string args="[";
         for(std::size_t i=0;i<root.children.size();++i){
             std::vector<std::string> keys;
-            if(!reads(f,root.children[i],id,keys,out,visited))return false;
-            bool direct=f.nodes[static_cast<std::size_t>(root.children[i])].kind==K::Parameter;
+            if(!reads(f,root.children[i],id,keys,out,visited,0,scope))return false;
+            const auto kind=f.nodes[static_cast<std::size_t>(root.children[i])].kind;
+            bool direct=kind==K::Parameter||kind==K::IntLocal;
             if(i)args+=",";
             args+="{\"reads\":[";
             for(std::size_t j=0;j<keys.size();++j){
@@ -89,8 +122,8 @@ inline bool body_facts(const calls::Module& m,const calls::Function& f,
         flow(out,id,id+"#return",callee+"#return","RETURNED_FROM");
     }else{
         std::vector<std::string> keys;
-        if(!reads(f,f.result,id,keys,out,visited))return false;
-        for(const auto& key:keys)flow(out,id,id+"#return",key,root.kind==K::Parameter?"COPIED_FROM":"DERIVED_FROM");
+        if(!reads(f,current,id,keys,out,visited,0,scope))return false;
+        for(const auto& key:keys)flow(out,id,id+"#return",key,(root.kind==K::Parameter||root.kind==K::IntLocal)?"COPIED_FROM":"DERIVED_FROM");
     }
     if(out.size()>4u*1024u*1024u)return false;
     result=std::move(out);return true;
