@@ -757,6 +757,10 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_native_stack_floor_v1
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_stack_floor_v1.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_stack_floor_v1 PROPERTIES TIMEOUT 120 LABELS "native;stack;experimental")
     add_test(NAME oresforge_native_canonical_remainder
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_remainder.py"
         "$<TARGET_FILE:oresforge>")
