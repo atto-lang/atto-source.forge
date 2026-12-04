@@ -30,6 +30,11 @@ int main() {
     assert(emit_cpp_source(input)==fixed);
   }
   assert(!emit_cpp_source("fnc main():int{const int x=1;const int x=42;return x;}"));
+  const auto value_eq = emit_cpp_source("fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}");
+  const auto identity_spelling = emit_cpp_source("fnc pick(int x): int {if x == 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}");
+  assert(value_eq && identity_spelling && value_eq == identity_spelling);
+  const auto public_eq = emit_cpp_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}");
+  assert(public_eq && public_eq == value_eq);
   const auto source = "pub fnc main(): int {return 4 + 5 * 6;}";
   const auto c = emit_cpp_source(source);
   assert(c && c == emit_cpp_source(source));

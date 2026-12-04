@@ -1,4 +1,5 @@
 #include "atto/scalar_emit.hpp"
+#include "atto/hosted_static_stdio_v1.hpp"
 #include "atto/list_pattern_guest.hpp"
 #include "atto/closed_recursive_source.hpp"
 #include "atto/durable_counter_emit.hpp"
@@ -61,9 +62,10 @@ int main(int argc, char** argv) {
   const bool scalar_codec = argc == 5 && std::string(argv[1]) == "--durable-scalar-codec-v1";
   const bool durable = scalar_codec || (argc == 5 && std::string(argv[1]) == "--durable-counter-actor-v1");
   const bool list_profile = argc == 5 && std::string(argv[1]) == "--list-pattern-v1";
-  const int offset = (strict || durable || list_profile) ? 1 : 0;
+  const bool hosted_stdio = argc == 5 && std::string(argv[1]) == "--hosted-static-stdio-v1";
+  const int offset = (strict || durable || list_profile || hosted_stdio) ? 1 : 0;
   if (argc != 4 + offset || std::string(argv[2+offset]) != "-o")
-    return deny("E_USAGE: forge_scalar [--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1] input.atto -o output.cpp");
+    return deny("E_USAGE: forge_scalar [--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1] input.atto -o output.cpp");
   const fs::path input(argv[1+offset]), output(argv[3+offset]);
   if (input.extension() != ".atto" || output.extension() != ".cpp")
     return deny("E_PATH: expected .atto and .cpp");
@@ -128,7 +130,10 @@ int main(int argc, char** argv) {
     return deny("E_SOURCE: changing or truncated input");
   }
   std::optional<std::string> generated;
-  if (list_profile) {
+  if (hosted_stdio) {
+    generated = atto::forge::hosted_stdio::compile(source);
+    if (!generated) return deny("E_HOSTED_STDIO_PROFILE");
+  } else if (list_profile) {
     auto list=atto::forge::list_guest::compile(source);
     if(!list.ok()) {
       std::cerr << atto::forge::list_guest::error_name(list.candidate ? list.error : atto::forge::list_guest::Error::unsupported) << " byte=" << list.offset << '\n';
