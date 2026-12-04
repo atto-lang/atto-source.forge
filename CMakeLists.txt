@@ -69,6 +69,8 @@ if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(NAME forge_index_declarations_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_declarations_v1.py" "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
+  add_test(NAME forge_index_cfg_call_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_cfg_call_v1.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_cfg_call_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   add_test(NAME forge_index_declarations_adapter_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/test_index_declarations_v1.py" --compiler "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_index_declarations_adapter_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   # Independent native logical-unit refinement, including malformed byte input.
