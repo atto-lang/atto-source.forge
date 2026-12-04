@@ -8,6 +8,8 @@ on:
       - 'tools/forge_scalar.cpp'
       - 'tests/closed_recursive_source_emit.cpp'
       - 'tests/closed_recursive_source_guest.py'
+      - 'tests/closed_recursive_fuel_emit.cpp'
+      - 'tests/closed_recursive_fuel_guest.py'
       - 'include/atto/checked_i64.hpp'
       - 'tests/closed_recursive_stage_emit.cpp'
       - 'tests/closed_recursive_stage_guest.sh'
@@ -40,6 +42,7 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git rev-parse HEAD^{tree}
           "$CXX" --version
+          for opt in 0 2; do OPT="$opt" python3 tests/closed_recursive_fuel_guest.py; done
           bash tests/closed_recursive_stage_guest.sh
           bash tests/closed_recursive_pipeline_guest.sh
           cmake -S . -B "$RUNNER_TEMP/forge-recursive-cli" -DCMAKE_CXX_COMPILER="$CXX" -DATTO_FORGE_SANITIZERS=ON
