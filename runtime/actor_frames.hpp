@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/CooperationBudget.hpp"
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +53,7 @@ public:
                 throw std::overflow_error("actor frame turn epoch exhausted");
             epoch_ = ++stack_.next_epoch_;
             stack_.carrier_ = std::this_thread::get_id();
+            stack_.budget_.begin_dispatch();
             stack_.active_ = true;
         }
         Turn(const Turn&) = delete;
@@ -69,8 +71,9 @@ public:
     };
 
     ActorFrameStack(std::uint64_t actor_id, std::uint64_t incarnation,
-                    std::size_t frames = max_frames, std::size_t bytes = max_bytes)
-        : storage_(validate(actor_id, incarnation, frames, bytes), 0), slots_(frames),
+                    std::size_t frames = max_frames, std::size_t bytes = max_bytes,
+                    std::uint64_t fuel = CooperationBudget::kMaxFuel)
+        : budget_(fuel), storage_(validate(actor_id, incarnation, frames, bytes), 0), slots_(frames),
           authority_(std::make_shared<Authority>()) {}
     ActorFrameStack(const ActorFrameStack&) = delete;
     ActorFrameStack& operator=(const ActorFrameStack&) = delete;
@@ -87,6 +90,25 @@ public:
         if (!active_ || retired_ || poisoned_ || carrier_ != std::this_thread::get_id())
             throw std::logic_error("no active actor frame turn");
         return Token(authority_, next_epoch_);
+    }
+    // Fixed bounded compiler callbacks charge before any frame/heap effects.
+    // This non-resumable profile cannot yield mid-callback: denial poisons the
+    // incarnation, and the caller must not execute the denied work.
+    void admit_bounded_callback(const Token& token) {
+        std::lock_guard lock(mutex_);
+        check_turn(token);
+        try {
+            if (budget_.admit_operation(1) == CooperationBudget::Admission::DispatchFull)
+                throw std::runtime_error("actor callback dispatch full");
+        } catch (...) {
+            poison();
+            throw;
+        }
+    }
+    std::uint64_t remaining_fuel(const Token& token) const {
+        std::lock_guard lock(mutex_);
+        check_turn(token);
+        return budget_.remaining_fuel();
     }
     Frame push(const Token& token, std::size_t bytes) {
         std::lock_guard lock(mutex_);
@@ -187,6 +209,7 @@ private:
         wipe_all();
     }
     mutable std::mutex mutex_;
+    CooperationBudget budget_;
     std::vector<std::uint8_t> storage_;
     std::vector<Slot> slots_;
     const std::shared_ptr<const Authority> authority_;
