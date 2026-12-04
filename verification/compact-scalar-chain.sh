@@ -20,5 +20,5 @@ while read -r id value tag effect; do
  "$work/case-$id" "$value" "$tag" "$effect"
  passed=$((passed+1))
 done < "$work/expected.txt"
-test "$passed" = 9
+test "$passed" = 15
 echo COMPACT_CHAIN_NATIVE_PASS cases="$passed"

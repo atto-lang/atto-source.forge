@@ -23,7 +23,13 @@ int main(int argc,char** argv){
  "fnc main():int{if true && (1/0==0) && false then return 0; fi return 42;}",
  "fnc f(int x):int{return x;} fnc main():int{return f(5)+f(6)+f(7)-f(4)+f(8)+f(9);}",
  "fnc main():int{const x=3; return x+x+x+x;}",
- "fnc main():int{if true && true && true then return 42; fi return 0;}"
+ "fnc main():int{if true && true && true then return 42; fi return 0;}",
+ "fnc main():int{return 0+0+42+0+0;}",
+ "fnc main():int{return 9223372036854775807+0+1+0+(1/0);}",
+ "fnc main():int{return 0+(1/0)+0+42;}",
+ "fnc main():int{if true && false && (1/0==0) then return 0; fi return 42;}",
+ "fnc main():int{if true && (1/0==0) && true then return 0; fi return 42;}",
+ "fnc main():int{const x=0+1+0; return x+0+41+0;}"
  };
  std::ofstream expected(dir+"/expected.txt");
  unsigned reduced=0;

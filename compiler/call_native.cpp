@@ -839,24 +839,53 @@ class Parser {
     // call binding and the independent verifier. Parser admission is already
     // charged for the original expression; the lowered tree still has its
     // original cap. Never intern or share owning children.
+    const auto plain_int=[&](const Node& operand) {
+      switch(operand.kind) {
+        case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
+        case Kind::Add: case Kind::AddChain: case Kind::Sub: case Kind::Mul: case Kind::Div:
+        case Kind::IntegerXor: case Kind::IntegerAnd:
+        case Kind::Remainder: case Kind::Modulus: return true;
+        case Kind::Call: {
+          const auto target=names_.find(operand.name);
+          if(target==names_.end()) return false;
+          const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+          return !callee.returns_bool && !callee.returns_scalar_result && !callee.returns_scalar_option;
+        }
+        default: return false;
+      }
+    };
+    // Match legacy left-spine identity removal before cloning a compact
+    // chain. Only discard literal neutral operands; never reassociate
+    // retained expressions or remove an absorbing Boolean operand.
+    if (!matcher_profile_ && (node.kind==Kind::AddChain || node.kind==Kind::AndChain)) {
+      const auto operand=[&](int child)->const Node& {return source.at(static_cast<std::size_t>(child));};
+      const auto zero=[&](int child) {const auto& n=operand(child);return n.kind==Kind::Constant && n.value==0;};
+      std::vector<int> kept;
+      if(node.kind==Kind::AddChain) {
+        std::size_t first=0;
+        if(zero(node.children[0]) && plain_int(operand(node.children[1]))) first=1;
+        kept.push_back(node.children[first]);
+        for(std::size_t j=first+1;j<node.children.size();++j) {
+          // At j>=2 the original left operand was a raw Add spine.
+          if(zero(node.children[j]) && (j>=2 || plain_int(operand(kept.front())))) continue;
+          kept.push_back(node.children[j]);
+        }
+      } else {
+        const auto& first=operand(node.children[0]);
+        const bool drop=first.kind==Kind::Boolean && first.value==1 && boolean_kind(operand(node.children[1]).kind);
+        kept.assign(node.children.begin()+(drop?1:0),node.children.end());
+      }
+      if(kept.size()==1) {
+        const int out=clone_flow_expr(source,kept.front(),mapped,d+1);
+        mapped.emplace(id,out);
+        return out;
+      }
+      if(kept.size()==2) node.kind=node.kind==Kind::AddChain?Kind::Add:Kind::And;
+      node.children=std::move(kept);
+    }
     if (!matcher_profile_ && node.children.size()==2) {
       const auto& left=source.at(static_cast<std::size_t>(node.children[0]));
       const auto& right=source.at(static_cast<std::size_t>(node.children[1]));
-      const auto plain_int=[&](const Node& operand) {
-        switch(operand.kind) {
-          case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
-          case Kind::Add: case Kind::Sub: case Kind::Mul: case Kind::Div:
-          case Kind::IntegerXor: case Kind::IntegerAnd:
-          case Kind::Remainder: case Kind::Modulus: return true;
-          case Kind::Call: {
-            const auto target=names_.find(operand.name);
-            if(target==names_.end()) return false;
-            const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
-            return !callee.returns_bool && !callee.returns_scalar_result && !callee.returns_scalar_option;
-          }
-          default: return false;
-        }
-      };
       int retained=-1;
       if(node.kind==Kind::Add) {
         if(left.kind==Kind::Constant && left.value==0 && plain_int(right))
