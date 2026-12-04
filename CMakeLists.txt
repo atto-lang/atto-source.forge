@@ -1949,3 +1949,7 @@ endif()
 add_executable(compact_scalar_chain_test tests/compact_scalar_chain.cpp)
 target_link_libraries(compact_scalar_chain_test PRIVATE oresforge_core)
 target_compile_features(compact_scalar_chain_test PRIVATE cxx_std_20)
+
+add_executable(zorde_compact_inventory tests/zorde_compact_inventory.cpp)
+target_link_libraries(zorde_compact_inventory PRIVATE oresforge_core)
+target_compile_features(zorde_compact_inventory PRIVATE cxx_std_20)
