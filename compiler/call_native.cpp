@@ -483,7 +483,7 @@ class Parser {
   // function-level locals, with a lexical map entry removed at arm exit.
   int closed_int_match_arm(std::size_t d) {
     depth(d);
-    if(take("val")) {
+    if(take("val") || take("const") || token_.text=="int") {
       expect("int");
       const auto name=identifier();
       if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
