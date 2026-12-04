@@ -834,6 +834,48 @@ class Parser {
                       std::map<int,int>& mapped,std::size_t d) {
     depth(d);
     Node node=source.at(static_cast<std::size_t>(id));
+    // Elide only a neutral literal whose evaluation cannot fail or have
+    // effects. The complete retained subtree still goes through lowering,
+    // call binding and the independent verifier. Parser admission is already
+    // charged for the original expression; the lowered tree still has its
+    // original cap. Never intern or share owning children.
+    if (!matcher_profile_ && node.children.size()==2) {
+      const auto& left=source.at(static_cast<std::size_t>(node.children[0]));
+      const auto& right=source.at(static_cast<std::size_t>(node.children[1]));
+      const auto plain_int=[&](const Node& operand) {
+        switch(operand.kind) {
+          case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
+          case Kind::Add: case Kind::Sub: case Kind::Mul: case Kind::Div:
+          case Kind::IntegerXor: case Kind::IntegerAnd:
+          case Kind::Remainder: case Kind::Modulus: return true;
+          case Kind::Call: {
+            const auto target=names_.find(operand.name);
+            if(target==names_.end()) return false;
+            const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+            return !callee.returns_bool && !callee.returns_scalar_result && !callee.returns_scalar_option;
+          }
+          default: return false;
+        }
+      };
+      int retained=-1;
+      if(node.kind==Kind::Add) {
+        if(left.kind==Kind::Constant && left.value==0 && plain_int(right))
+          retained=node.children[1];
+        else if(right.kind==Kind::Constant && right.value==0 && plain_int(left))
+          retained=node.children[0];
+      } else if(left.kind==Kind::Boolean && boolean_kind(right.kind) &&
+                ((node.kind==Kind::And && left.value==1) ||
+                 (node.kind==Kind::Or && left.value==0))) {
+        retained=node.children[1];
+      }
+      if(retained>=0) {
+        const int out=clone_flow_expr(source,retained,mapped,d+1);
+        // Locals use the original initializer's identity, not its opcode.
+        // Rebind that identity to the retained root without sharing a child.
+        mapped.emplace(id,out);
+        return out;
+      }
+    }
     for(auto& child:node.children) child=clone_flow_expr(source,child,mapped,d+1);
     if(node.kind==Kind::OptionPayload || node.kind==Kind::ResultPayload || node.kind==Kind::Local || node.kind==Kind::IntLocal) {
       const auto found=mapped.find(static_cast<int>(node.value));
