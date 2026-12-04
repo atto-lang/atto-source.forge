@@ -26,14 +26,14 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 77fbe08d8e699e19fbbc46dc806ab08fb5230c57
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 49bbd2fc1deba4b4119f4370b45b744261beda88
           proof=verification/formal/native-frame-budget-v1.smt2
-          test "$(git hash-object --no-filters "$proof")" = 643d81126fe2fd3a75fee4e707d9ec8183896f29
-          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          test "$(git hash-object --no-filters "$proof")" = 32330670d49323f985eaab1291fa6bb4534f7f38
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
           z3 --version
           timeout 60s z3 -smt2 "$proof" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
           test ! -s "$RUNNER_TEMP/errors"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
           cat "$RUNNER_TEMP/actual"
-          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=5 sat=3'
+          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=9 sat=5'
           git diff --exit-code HEAD --
