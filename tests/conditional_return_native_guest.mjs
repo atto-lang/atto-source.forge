@@ -6,6 +6,7 @@ import {join,resolve} from 'node:path';
 import {spawnSync} from 'node:child_process';
 assert.equal(process.argv.length,3);
 const compiler=resolve(process.argv[2]);
+const cc=process.env.CC||'cc';
 const dir=mkdtempSync(join(tmpdir(),'forge-conditional-'));
 const run=(cmd,args)=>{const r=spawnSync(cmd,args,{cwd:dir,encoding:'utf8',timeout:30000});assert.ifError(r.error);assert.equal(r.status,0,r.stderr);return r.stdout;};
 let positives=0, negatives=0;
@@ -31,10 +32,10 @@ try {
       assert.ok(asm.trim());
       writeFileSync(join(dir,'guest.s'),asm);
       writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={0,1,1}; oresforge_entry_effect(&o); return o.value!='+(BigInt(expected)===-9223372036854775808n?'INT64_MIN':'('+expected+'LL)')+' || o.tag || o.effect;}\n');
-      run('cc',['-c','guest.s','-o','guest.o']);
+      run(cc,['-c','guest.s','-o','guest.o']);
       assert.equal(run('nm',['-u','guest.o']).trim(),'');
       for(const opt of ['-O0','-O2']){
-        run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+        run(cc,['-std=c11',opt,'driver.c','guest.o','-o','guest']);
         run(join(dir,'guest'),[]); positives++;
       }
     }
@@ -91,10 +92,10 @@ try {
     assert.ok(asm.trim());
     writeFileSync(join(dir,'guest.s'),asm);
     writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.effect!='+effect+'ULL || o.tag || ('+effect+'==0 && o.value!='+expected+'LL);}\n');
-    run('cc',['-c','guest.s','-o','guest.o']);
+    run(cc,['-c','guest.s','-o','guest.o']);
     assert.equal(run('nm',['-u','guest.o']).trim(),'');
     for(const opt of ['-O0','-O2']){
-      run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+      run(cc,['-std=c11',opt,'driver.c','guest.o','-o','guest']);
       run(join(dir,'guest'),[]); positives++;
     }
   }
@@ -124,15 +125,67 @@ try {
     assert.equal(run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]),emitted.stdout,item.id+' deterministic');
     writeFileSync(join(dir,'guest.s'),emitted.stdout);
     writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.value!='+item.expectedReturn+'LL || o.tag || o.effect;}\n');
-    run('cc',['-c','guest.s','-o','guest.o']);
+    run(cc,['-c','guest.s','-o','guest.o']);
     assert.equal(run('nm',['-u','guest.o']).trim(),'');
     for(const opt of ['-O0','-O2']){
-      run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+      run(cc,['-std=c11',opt,'driver.c','guest.o','-o','guest']);
       assert.equal(run(join(dir,'guest'),[]),'',item.id);canonicalLinked++;
     }
     canonicalPositive++;
   }
   assert.equal(canonicalPositive,10);assert.equal(canonicalNegative,10);assert.equal(canonicalLinked,20);
+  const settlement=readFileSync(new URL('./fixtures/scoped-settlement-truth-table.atto',import.meta.url));
+  assert.equal(createHash('sha1').update(Buffer.from('blob '+settlement.length+'\0','ascii')).update(settlement).digest('hex'),'b0cac57dfd9792659b47748e7d73803f661a2dfb');
+  // Preserve the original canonical fixture and explicit monolithic budget denial.
+  writeFileSync(join(dir,'guest.atto'),settlement);
+  const oversized=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
+  assert.ifError(oversized.error);assert.equal(oversized.signal,null);
+  assert.notEqual(oversized.status,0);assert.equal(oversized.stdout,'');
+  assert.match(oversized.stderr,/callable AST node budget exceeded/);
+  const original=settlement.toString('utf8');
+  const mainStart=original.indexOf('pub fnc main(): int {');
+  assert.ok(mainStart>0);
+  const prefix=original.slice(0,mainStart);
+  const main=original.slice(mainStart+'pub fnc main(): int {'.length);
+  const pattern=/if \(settlement\((\d+), (true|false), (true|false), (true|false)\) eq (\d+)\) eq false then\s+return (\d+);\s+fi/g;
+  const rows=[...main.matchAll(pattern)];
+  assert.equal(rows.length,32);
+  assert.equal(main.replace(pattern,'').trim(),'return 42;\n}');
+  const keys=new Set();
+  for(const [i,row] of rows.entries()){
+    const [,request,scope,result,dead,expected,id]=row;
+    assert.equal(Number(id),i+1);
+    keys.add([request,scope,result,dead].join(','));
+    const oracle=scope==='true'?(request==='1'&&result==='true'?1:request==='2'&&dead==='true'?2:0):0;
+    assert.equal(Number(expected),oracle);
+  }
+  assert.equal(keys.size,32);
+  let settlementLinks=0,mutationLinks=0;
+  function executeSettlement(body,expected,mutation){
+    writeFileSync(join(dir,'guest.atto'),prefix+'pub fnc main(): int {\n'+body+'\nreturn 42;\n}\n');
+    const asm=run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]);
+    assert.ok(asm.trim());
+    writeFileSync(join(dir,'guest.s'),asm);
+    writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.value!='+expected+' || o.tag || o.effect;}\n');
+    run(cc,['-c','guest.s','-o','guest.o']);
+    assert.equal(run('nm',['-u','guest.o']).trim(),'');
+    for(const opt of ['-O0','-O2']){
+      run(cc,['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+      assert.equal(run(join(dir,'guest'),[]),'');
+      if(mutation)mutationLinks++;else settlementLinks++;
+    }
+  }
+  for(let i=0;i<rows.length;i+=4)
+    executeSettlement(rows.slice(i,i+4).map(row=>row[0]).join('\n'),42,false);
+  for(const row of rows){
+    const expected=Number(row[5]),wrong=(expected+1)%3;
+    const changed=row[0].replace(') eq '+expected+') eq false',') eq '+wrong+') eq false');
+    assert.notEqual(changed,row[0]);
+    executeSettlement(changed,Number(row[6]),true);
+  }
+  assert.equal(settlementLinks,16);assert.equal(mutationLinks,64);
+  console.log('FORGE_SCOPED_SETTLEMENT_NATIVE_PASS cases=32 links='+settlementLinks+' mutation_links='+mutationLinks+' monolithic_denied=1');
+
   console.log('FORGE_CONDITIONAL_CANONICAL_PASS accepted=10 rejected=10 linked=20 blob='+blob);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
