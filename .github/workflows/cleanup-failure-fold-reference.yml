@@ -36,6 +36,28 @@ jobs:
           z3 --version
           timeout 60s z3 formal/CleanupFailureFold.smt2 | tee "$RUNNER_TEMP/fold.log"
           printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/fold.log"
+          validate_transcript() {
+            awk 'NF != 1 || $0 !~ /^(sat|unsat)$/ { bad=1 } END { exit (bad || NR != 12) }' "$1"
+          }
+          # Independent negative controls for the admission gate itself.
+          for mode in valid truncated extra unknown blank malformed; do
+            file="$RUNNER_TEMP/transcript-$mode.log"
+            case "$mode" in
+              valid) cp "$RUNNER_TEMP/fold.log" "$file";;
+              truncated) head -n 11 "$RUNNER_TEMP/fold.log" > "$file";;
+              extra) { cat "$RUNNER_TEMP/fold.log"; echo sat; } > "$file";;
+              unknown) sed '1s/.*/unknown/' "$RUNNER_TEMP/fold.log" > "$file";;
+              blank) sed '1s/.*//' "$RUNNER_TEMP/fold.log" > "$file";;
+              malformed) sed '1s/.*/sat unsat/' "$RUNNER_TEMP/fold.log" > "$file";;
+            esac
+            if [ "$mode" = valid ]; then
+              validate_transcript "$file"
+            elif validate_transcript "$file"; then
+              echo "Invalid transcript accepted: $mode" >&2
+              exit 1
+            fi
+            echo "FOLD_TRANSCRIPT_CONTROL_PASS $mode"
+          done
           check_mutant() {
             local name="$1" from="$2" to="$3" query="$4"
             node --input-type=commonjs - "formal/CleanupFailureFold.smt2" "$RUNNER_TEMP/$name.smt2" "$from" "$to" <<'JS'
@@ -46,7 +68,7 @@ jobs:
           fs.writeFileSync(output, text.replace(old, () => replacement));
           JS
             timeout 60s z3 "$RUNNER_TEMP/$name.smt2" > "$RUNNER_TEMP/$name.log"
-            awk 'NF != 1 || $0 !~ /^(sat|unsat)$/ { bad=1 } END { exit (bad || NR != 12) }' "$RUNNER_TEMP/$name.log"
+            validate_transcript "$RUNNER_TEMP/$name.log"
             test "$(sed -n "${query}p" "$RUNNER_TEMP/$name.log")" = sat
             echo "FOLD_MUTANT_DETECTED $name"
           }
