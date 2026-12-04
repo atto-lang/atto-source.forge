@@ -123,11 +123,17 @@ with tempfile.TemporaryDirectory() as directory:
         ("fnc main(): int { return if true then 1 else 2 fi; }","main.atto"),
         ("fnc main(): int { return true; }","main.atto"),
         ("fnc main(): int { return 42; }","../main.atto"),
-        ("fnc main(): int { return 42; }","main.ores"),
-        ("fnc main(): int { return 42; }","x"*1020+".atto"),
+        ("fnc main(): int { return 42; }","src//main.atto"),
+        ("fnc main(): int { return 42; }","src/../main.atto"),
     ]:
         r = run(source, unit)
         need(r.returncode != 0 and not r.stdout, (source,unit,r.stdout))
         negatives += 1
     need((cases, negatives) == (24,6),"incomplete inventory")
     print(f"FORGE_CFG_CALL cases={cases} negatives={negatives}")
+
+    for unit in ('logical','main.ores','src/日本😀','x'*4096,'src/e\u0301'):
+        src='fnc main(): int { return 42; }'
+        r=run(src,unit)
+        need(r.returncode==0 and json.loads(r.stdout)['unit']==unit,r.stderr)
+    print('FORGE_CFG_LOGICAL_UNIT cases=5')

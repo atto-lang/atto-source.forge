@@ -1,0 +1,44 @@
+name: Continuation native replay and release rank
+on:
+  pull_request:
+    paths:
+      - 'tests/native_continuation_transition_replay_test.cpp'
+      - 'verification/formal/continuation_lifetime_v1.cpp'
+      - 'verification/formal/continuation_release_rank_v2.smt2'
+      - 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp'
+      - '.github/workflows/continuation-native-replay.yml'
+permissions:
+  contents: read
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify exact source and execute bounded replay
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='%H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object shared/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object tests/native_continuation_transition_replay_test.cpp)" = 76745a109b1a81189efb9d3f65f65ae92e6b6b04
+          test "$(git hash-object verification/formal/continuation_lifetime_v1.cpp)" = 66a5e5e7b65f176d47adceeae23a34ffdbcb9c2b
+          test "$(git hash-object verification/formal/continuation_release_rank_v2.smt2)" = ccdddb4f4888c75526a44c3d413fb3f16b5c1837
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          c++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -Ishared tests/native_continuation_transition_replay_test.cpp -o "$work/replay"
+          timeout 120 "$work/replay"
+          c++ -std=c++20 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror verification/formal/continuation_lifetime_v1.cpp -o "$work/lifetime"
+          timeout 60 "$work/lifetime" both
+          sudo apt-get update
+          sudo apt-get install -y z3
+          actual="$(timeout 30 z3 -smt2 verification/formal/continuation_release_rank_v2.smt2)"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          echo 'CONTINUATION_RELEASE_RANK_PASS unsat=8 sat=3'

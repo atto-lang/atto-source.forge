@@ -24,8 +24,18 @@ jobs:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - name: Build and execute actual shared worker host component
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
         run: |
-          ${{ matrix.compiler }} -std=c++17 ${{ matrix.optimization }} -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime verification/shared_reactor_pool_test.cpp -o /tmp/shared-reactor-check
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          case "$CXX" in g++) CC=gcc ;; clang++) CC=clang ;; *) exit 1 ;; esac
+          "$CC" -std=c11 "$OPT" -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ishared -c shared/oreslang/runtime/NativeTimerWheel.c -o /tmp/shared-reactor-wheel.o
+          ${{ matrix.compiler }} -std=c++17 ${{ matrix.optimization }} -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime -Ishared verification/shared_reactor_pool_test.cpp /tmp/shared-reactor-wheel.o -o /tmp/shared-reactor-check
           timeout 30 /tmp/shared-reactor-check
       - name: Measure counter layouts without a noisy performance pass threshold
         run: |

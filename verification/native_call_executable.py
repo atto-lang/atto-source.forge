@@ -419,6 +419,9 @@ INVALID = (
     ("integer-xor-equality-precedence", "fnc main():int{return 11 ^^ 4 eq 15 ? 42 : 7;}", "Boolean is not an int"),
     ("integer-xor-spaced", "fnc main():int{return 11 ^ ^ 4;}", "single caret is only a return statement"),
     ("integer-xor-infix-caret", "fnc main():int{return 11 ^ 4;}", "single caret is only a return statement"),
+    ("closed-match-missing-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return 42; } end; return nested; } on false -> { return 7; } end; return result; }", "nonexhaustive Boolean match"),
+    ("closed-match-wrong-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return false; } on false -> { return 7; } end; return nested; } on false -> { return 3; } end; return result; }", "Boolean is not an int"),
+    ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
     ("bare-record-arm", "fnc main():int{return true ? {status:42} : 7;}", "E_VALUE_ARM"),
@@ -508,7 +511,6 @@ def require(value,message):
 
 def build(compiler,cc,root,label,source,param_count,result_entry=False,option_entry=False):
     file=root/"entry.atto"
-    # Preserve canonical source bytes, including a preexisting final LF.
     file.write_bytes((source if source.endswith("\n") else source+"\n").encode("utf8"))
     emit=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
     require(emit.returncode==0 and not emit.stderr,

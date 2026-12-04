@@ -11,11 +11,13 @@ struct Instruction {
   std::int64_t value = 0;
   int a = -1;
   int b = -1;
+  bool operator==(const Instruction&) const = default;
 };
 struct Program {
   std::vector<Instruction> instructions;
   // Stage-0 native ABI: up to four signed i64 arguments, in source order.
   std::size_t parameter_count = 0;
+  bool operator==(const Program&) const = default;
 };
 void verify(const Program&);
 // Checked shared scalar semantics for trusted execution engines.

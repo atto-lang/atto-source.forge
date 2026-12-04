@@ -12,8 +12,7 @@ inline void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 inline std::string emit(std::string_view source, std::string_view unit) {
-    require(unit.size() <= 1024 && unit.ends_with(".atto") &&
-        index_unit_v1::logical_unit(unit), "invalid CFG logical unit");
+    require(index_unit_v1::logical_unit(unit), "invalid CFG logical unit");
     require(source.size() <= 1024u*1024u && !source.starts_with("\xef\xbb\xbf") &&
         source.find('\0') == std::string_view::npos, "invalid CFG source");
     const auto module = calls::parse_index_root(source); // parser invokes verify
@@ -79,7 +78,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                     ",\"right\":"+std::to_string(values.at(static_cast<std::size_t>(right))));
             } else if(n.kind==calls::Kind::Call) {
                 require(n.callee>=0 && static_cast<std::size_t>(n.callee)<module.functions.size() &&
-                    n.actual_labels.empty() && n.formal_sources.empty(),"unsupported CFG call mapping");
+                    n.actual_labels.empty() && n.formal_sources.empty() && n.trailing_immediates.empty(),"unsupported CFG call mapping");
                 const auto& target=module.functions.at(static_cast<std::size_t>(n.callee));
                 require(target.name==n.name && target.parameters.size()==n.children.size(),"invalid CFG callee");
                 std::string args="[";

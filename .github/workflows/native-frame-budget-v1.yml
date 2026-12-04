@@ -1,0 +1,39 @@
+name: Forge native frame budget accounting (model only)
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/native-frame-budget-v1.smt2'
+      - 'compiler/call_native.cpp'
+      - '.github/workflows/native-frame-budget-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact model and transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 77fbe08d8e699e19fbbc46dc806ab08fb5230c57
+          proof=verification/formal/native-frame-budget-v1.smt2
+          test "$(git hash-object --no-filters "$proof")" = 643d81126fe2fd3a75fee4e707d9ec8183896f29
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          z3 --version
+          timeout 60s z3 -smt2 "$proof" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=5 sat=3'
+          git diff --exit-code HEAD --

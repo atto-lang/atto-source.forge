@@ -125,3 +125,33 @@ for body in 'if n then return true; fi return false;' 'if n == 1 then return 1; 
   negative=$((negative+1))
 done
 echo "FORGE_EARLY_RETURN positive=15 negative=$negative failures=0"
+
+# Ordinary immutable locals are evaluated only on reached continuations.
+cat > "$work/immutable.atto" <<'ATTO'
+fnc guarded(int n): int {
+  if n eq 1 then return 20; fi
+  const x = 9223372036854775807 + n;
+  if x eq 0 then return 99; fi
+  val int y = x - 9223372036854775780;
+  return y + y;
+}
+pub fnc main(): int { return guarded(1) + guarded(-16); }
+ATTO
+"$compiler" emit-call-asm x86_64 "$work/immutable.atto" > "$work/immutable.s"
+test -s "$work/immutable.s"
+"$cxx" -x assembler "$work/immutable.s" -x c++ "$work/driver.cpp" -o "$work/immutable"
+(ulimit -s 256; timeout 10 "$work/immutable") > "$work/stdout" 2> "$work/stderr"
+cmp "$work/expected" "$work/stdout"
+test ! -s "$work/stderr"
+immutable_negative=0
+for body in 'const x = x; return 42;' 'const x = true; return 42;' 'const x = 1; const x = 2; return x;' 'const x = 1; set x = 2; return x;' 'if true then const x = 1; return x; fi return 42;' 'const x = 1; return x();'; do
+  printf 'pub fnc main(): int { %s }\n' "$body" > "$work/negative.atto"
+  status=0
+  "$compiler" emit-call-asm x86_64 "$work/negative.atto" > "$work/negative.s" 2> "$work/negative.err" || status=$?
+  test "$status" = 1
+  test ! -s "$work/negative.s"
+  test -s "$work/negative.err"
+  immutable_negative=$((immutable_negative+1))
+done
+test "$immutable_negative" = 6
+echo 'FORGE_IMMUTABLE_INT_LOCAL positive=1 negative=6'
