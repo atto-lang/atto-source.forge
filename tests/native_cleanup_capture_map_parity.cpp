@@ -2,7 +2,10 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
 using oresforge::calls::stack_envelope::CleanupCaptureMap;
+static_assert(std::is_same_v<CleanupCaptureMap, ::oreslang::runtime::CleanupCaptureMap>,
+              "Compiler and runtime must use the same canonical cleanup map type");
 static unsigned long long comparisons;
 static void verify(int capacity, std::uint64_t mask) {
     int n = 0;
