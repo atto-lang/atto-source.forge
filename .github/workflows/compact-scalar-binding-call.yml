@@ -37,6 +37,8 @@ jobs:
           for test in compact-scalar-chain compact-binding-sequence compact-call-immediate; do bash "verification/$test.sh" "$RUNNER_TEMP/build"; done
           ctest --test-dir "$RUNNER_TEMP/build" -R '^(callable_identity_(lowering_test|native_guest)|oresforge_native_stack_floor_v1)$' --no-tests=error --output-on-failure
       - name: Require original monolithic and all 47 bounded inventory guests
+        env:
+          CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail
           export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
