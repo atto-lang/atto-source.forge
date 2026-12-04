@@ -5,13 +5,14 @@ on:
       - 'compiler/native_cleanup_capture_map.hpp'
       - 'shared/oreslang/runtime/CleanupCaptureMap.hpp'
       - 'tests/native_cleanup_capture_map_parity.cpp'
+      - 'verification/cleanup-capture-map-v1.smt2'
       - '.github/workflows/compiler-cleanup-map-parity.yml'
 permissions:
   contents: read
 jobs:
   parity:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -30,4 +31,14 @@ jobs:
           done
           clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
           "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          git diff --exit-code HEAD --
+      - name: Replay full-width arithmetic model and nonvacuity controls
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/cleanup-capture-map-v1.smt2)" = 37eee7dfb62d9e4c66991e7ab2479d4f4a1fd4c9
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -version
+          z3 verification/cleanup-capture-map-v1.smt2 | tee "$RUNNER_TEMP/map-smt.log"
+          printf '%s\n' unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/map-smt.log"
           git diff --exit-code HEAD --
