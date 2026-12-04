@@ -277,8 +277,13 @@ class Parser {
     return result;
   }
   int add(Kind kind,std::int64_t value=0,std::string name={},std::vector<int> children={}) {
-    if (++node_count_>kMaxNodes || current_->nodes.size()>=(matcher_profile_?kMaxMatcherNodesPerFunction:kMaxNodesPerFunction))
-      fail("callable AST node budget exceeded");
+    const auto function_cap=matcher_profile_?kMaxMatcherNodesPerFunction:kMaxNodesPerFunction;
+    if (++node_count_>kMaxNodes)
+      throw std::runtime_error("callable AST node budget exceeded: unit limit="+
+        std::to_string(kMaxNodes)+" function="+current_->name+" at byte "+std::to_string(token_.offset));
+    if (current_->nodes.size()>=function_cap)
+      throw std::runtime_error("callable AST node budget exceeded: function limit="+
+        std::to_string(function_cap)+" function="+current_->name+" at byte "+std::to_string(token_.offset));
     const int idx=static_cast<int>(current_->nodes.size());
     current_->nodes.push_back({kind,value,std::move(name),std::move(children),-1});
     return idx;
