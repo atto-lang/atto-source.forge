@@ -62,6 +62,7 @@ struct Node {
   // Experimental positional call suffix: integer literal actuals, in lexical order.
   std::vector<std::int64_t> trailing_immediates{};
 };
+enum class IndexLocalKind { Immutable, Mutable, Set };
 struct Function {
   std::string name;
   std::vector<std::string> parameters;
@@ -74,6 +75,7 @@ struct Function {
   std::vector<bool> boolean_parameters{};
   // Host-only index-root source provenance; never used by guest lowering.
   std::map<int,std::string> index_local_names{};
+  std::map<int,IndexLocalKind> index_local_kinds{};
 };
 struct Module {
   std::vector<Function> functions;
