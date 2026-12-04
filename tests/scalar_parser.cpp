@@ -350,6 +350,14 @@ int main() {
     "fnc main() -> string {return 42;}",
     "int -> main() {return 42;}"
   }) assert(!parse_source(bad_signature).ok());
+  // Value equality is an ordinary guard spelling, not a new strict lane.
+  for (const auto* guard : {"eq", "=="}) {
+    const auto helper = std::string("fnc pick(int x): int {if x ")+guard+
+        " 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}";
+    assert(parse_source(helper).ok());
+  }
+  assert(!parse_source("fnc main(): int {if 1 eq then return 42; else return 0; fi}").ok());
+  assert(!parse_source("fnc main(): int {return 1 eq 1;}").ok());
   auto a = parse_source("pub fnc main(): int { return 4 + 5 * (6 - 1); }");
   assert(a.ok() && a.nodes[a.root].op == Op::add);
   assert(a.nodes.size() == 7);

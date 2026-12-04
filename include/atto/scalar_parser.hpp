@@ -1659,7 +1659,7 @@ class Parser {
     if(take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
     auto a=expr(0);if(!a)return std::nullopt;
     Op op,inverse;
-    if(take(Kind::equal_equal)){op=Op::eq;inverse=Op::ne;}
+    if(take(Kind::equal_equal)||(!strict_&&name("eq"))){op=Op::eq;inverse=Op::ne;}
     else if(take(Kind::not_equal)){op=Op::ne;inverse=Op::eq;}
     else if(current().kind==Kind::lt||current().kind==Kind::gt){
       bool lower=take(Kind::lt);if(!lower)++pos_;
