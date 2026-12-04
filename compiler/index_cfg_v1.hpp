@@ -16,7 +16,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
     require(index_unit_v1::logical_unit(unit), "invalid CFG logical unit");
     require(source.size() <= 1024u*1024u && !source.starts_with("\xef\xbb\xbf") &&
         source.find('\0') == std::string_view::npos, "invalid CFG source");
-    const auto module = index_facts::checked_declarations(source); // shared identity and checked parser admission
+    const auto module = index_facts::checked_declarations(source,true); // shared identity and checked parser admission
     require(!module.functions.empty() && module.functions.size() <= 65 &&
         module.entry >= 0 && static_cast<std::size_t>(module.entry) < module.functions.size(),
         "invalid CFG function inventory");
@@ -44,7 +44,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             out+="\"int\"";
         }
         const bool conditional=std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
-            return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary;
+            return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary||n.kind==calls::Kind::BindInt;
         });
         if(conditional) {
             struct Value { std::size_t id; bool boolean; };
@@ -81,11 +81,14 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             for(const auto& n:f.nodes){
                 switch(n.kind){
                     case K::Parameter:case K::Constant:case K::Boolean:case K::If:case K::Ternary:
+                    case K::BindInt:case K::IntLocal:
                     case K::Add:case K::Sub:case K::Mul:case K::Div:case K::Less:case K::LessEqual:
                     case K::Greater:case K::GreaterEqual:case K::Equal:case K::NotEqual:case K::Not:break;
                     default:throw std::runtime_error("unsupported conditional CFG node");
                 }
             }
+            // Lexical environment keyed by verified initializer node, never by name.
+            std::map<int,Value> locals;
             std::size_t work=0;
             std::function<Value(int,unsigned)> lower=[&](int at,unsigned depth)->Value{
                 require(depth<128&&++work<=16384&&at>=0&&static_cast<std::size_t>(at)<f.nodes.size(),"CFG tree budget");
@@ -98,6 +101,21 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                 if(n.kind==K::Boolean){
                     require(n.value==0||n.value==1,"CFG bool literal");
                     return emit("ConstantBool",n.value?",\"boolean\":true":",\"boolean\":false",true);
+                }
+                if(n.kind==K::IntLocal){
+                    require(n.children.empty()&&n.value>=0&&static_cast<std::uint64_t>(n.value)<f.nodes.size(),"CFG local reference");
+                    const auto it=locals.find(static_cast<int>(n.value));
+                    require(it!=locals.end(),"CFG local dominance");
+                    return it->second;
+                }
+                if(n.kind==K::BindInt){
+                    require(n.children.size()==2,"CFG binding arity");
+                    const int init=n.children[0];
+                    auto v=lower(init,depth+1);
+                    require(!v.boolean&&locals.emplace(init,v).second,"CFG initializer identity");
+                    auto result=lower(n.children[1],depth+1);
+                    require(locals.erase(init)==1,"CFG binding retirement");
+                    return result;
                 }
                 if(n.kind==K::If||n.kind==K::Ternary){
                     require(n.children.size()==3,"CFG condition arity");
@@ -136,7 +154,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                 }
                 return emit(opcode,",\"left\":"+std::to_string(a.id)+",\"right\":"+std::to_string(b.id),boolean);
             };
-            auto result=lower(f.result,0);require(!result.boolean,"CFG return type");uses(1);
+            auto result=lower(f.result,0);require(!result.boolean&&locals.empty(),"CFG return type or live binding");uses(1);
             term(current,"{\"op\":\"return\",\"value\":"+std::to_string(result.id)+"}");
             out+="],\"blocks\":[";
             for(std::size_t k=0;k<blocks.size();++k){
