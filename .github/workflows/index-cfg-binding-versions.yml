@@ -1,0 +1,62 @@
+name: Forge normal-flow binding version projection
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.*'
+      - 'compiler/index_cfg_v1.hpp'
+      - 'compiler/index_declarations_v1.hpp'
+      - 'verification/index_cfg_binding_versions.py'
+      - 'verification/formal/index-cfg-binding-versions-v1.smt2'
+      - '.github/workflows/index-cfg-binding-versions.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    env:
+      CXX: ${{ matrix.cxx }}
+      EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute real compiler and index
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/index_cfg_binding_versions.py)" = 35d7d6b8529dcb6fc4250044e686db1108163980
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+          python3 verification/index_cfg_binding_versions.py "$RUNNER_TEMP/build/oresforge" "$CXX"
+          python3 verification/index_cfg_call_v1.py "$RUNNER_TEMP/build/oresforge"
+          python3 verification/index_conditional_cfg.py "$RUNNER_TEMP/build/oresforge" "$CXX"
+          python3 verification/test_index_declarations_v1.py --compiler "$RUNNER_TEMP/build/oresforge"
+          git diff --exit-code HEAD --
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact abstract model results
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object verification/formal/index-cfg-binding-versions-v1.smt2)" = cb943fa5d3729c6c85ced277aa3daa896093b673
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          timeout 60s z3 -smt2 verification/formal/index-cfg-binding-versions-v1.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat | diff - "$RUNNER_TEMP/actual"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'

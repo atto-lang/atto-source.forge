@@ -95,8 +95,9 @@ std::size_t source_for_formal(const Node& node,std::size_t formal) {
 class Parser {
  public:
   explicit Parser(std::string_view text,bool compact=false) : text_(text), compact_chains_(compact) { next(); }
-  Module parse(bool index_root=false) {
+  Module parse(bool index_root=false,bool cfg_versions=false) {
     retain_index_names_=index_root;
+    index_cfg_versions_=cfg_versions;
     bool has_namespace=false;
     if(take("use")) {
       if(index_root) fail("index profile does not retain namespace identity");
@@ -144,6 +145,7 @@ class Parser {
   std::string_view text_;
   bool compact_chains_=false;
   bool retain_index_names_=false;
+  bool index_cfg_versions_=false;
   std::size_t at_=0;
   Token token_;
   Module module_;
@@ -763,7 +765,7 @@ class Parser {
       if(!allow_bindings || current_->returns_bool)
         fail("ordinary int local requires function-level int callable");
       const bool writable=token_.text=="let";
-      if(writable && retain_index_names_) fail("mutable int local index lineage not qualified");
+      if(writable && retain_index_names_ && !index_cfg_versions_) fail("mutable int local index lineage not qualified");
       next();
       if(writable) expect("int"); else take("int");
       const auto name=identifier();
@@ -853,7 +855,7 @@ class Parser {
       const bool explicit_set=take("set");
       const auto legacy_target=int_locals_.find(token_.text);
       if(explicit_set || (legacy_target!=int_locals_.end() && legacy_target->second.writable)) {
-        if(!allow_bindings || current_->returns_bool || retain_index_names_)
+        if(!allow_bindings || current_->returns_bool || (retain_index_names_ && !index_cfg_versions_))
           fail("guarded update requires qualified function-level int callable");
         const auto name=identifier();
         const auto binding=int_locals_.find(name);
@@ -1927,6 +1929,15 @@ Module parse_index_root(std::string_view source) {
   oresforge::source::validate_utf8(source);
   oresforge::source::reject_unlowered_topic_publish(source);
   auto module=Parser(source).parse(true);
+  verify(module);
+  return module;
+}
+// Normal-flow SSA uses verified initializer identities, not declaration names.
+Module parse_index_cfg_root(std::string_view source) {
+  if(source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
+  oresforge::source::validate_utf8(source);
+  oresforge::source::reject_unlowered_topic_publish(source);
+  auto module=Parser(source).parse(true,true);
   verify(module);
   return module;
 }

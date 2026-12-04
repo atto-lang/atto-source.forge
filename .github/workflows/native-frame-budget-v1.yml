@@ -26,7 +26,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 49bbd2fc1deba4b4119f4370b45b744261beda88
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 2d66bcd52bfd3acf1f5ffd33d86de3e40b5ab7d7
           proof=verification/formal/native-frame-budget-v1.smt2
           test "$(git hash-object --no-filters "$proof")" = 32330670d49323f985eaab1291fa6bb4534f7f38
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"

@@ -83,6 +83,7 @@ Module parse(std::string_view source);
 // Experimental compact ordered scalar tree; not selected by ordinary CLI/actor paths.
 Module parse_compact_scalar_chains(std::string_view source);
 Module parse_index_root(std::string_view source);
+Module parse_index_cfg_root(std::string_view source);
 void verify(const Module& program);
 std::int64_t interpret(const Module& program, std::span<const std::int64_t> args);
 // Only the explicitly typed Result<int,Error> entry may use this API.
