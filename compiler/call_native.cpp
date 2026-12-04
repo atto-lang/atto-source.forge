@@ -857,7 +857,8 @@ class Parser {
     // Match legacy left-spine identity removal before cloning a compact
     // chain. Only discard literal neutral operands; never reassociate
     // retained expressions or remove an absorbing Boolean operand.
-    if (!matcher_profile_ && (node.kind==Kind::AddChain || node.kind==Kind::AndChain)) {
+    const bool was_chain=node.kind==Kind::AddChain || node.kind==Kind::AndChain;
+    if (!matcher_profile_ && was_chain) {
       const auto operand=[&](int child)->const Node& {return source.at(static_cast<std::size_t>(child));};
       const auto zero=[&](int child) {const auto& n=operand(child);return n.kind==Kind::Constant && n.value==0;};
       std::vector<int> kept;
@@ -883,7 +884,7 @@ class Parser {
       if(kept.size()==2) node.kind=node.kind==Kind::AddChain?Kind::Add:Kind::And;
       node.children=std::move(kept);
     }
-    if (!matcher_profile_ && node.children.size()==2) {
+    if (!matcher_profile_ && !was_chain && node.children.size()==2) {
       const auto& left=source.at(static_cast<std::size_t>(node.children[0]));
       const auto& right=source.at(static_cast<std::size_t>(node.children[1]));
       int retained=-1;
