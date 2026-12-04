@@ -20,21 +20,28 @@ inline bool identifier(std::string_view s) {
 inline bool logical_unit(std::string_view s) {
     return index_unit_v1::logical_unit(s);
 }
-inline std::string emit(std::string_view source, std::string_view unit) {
-    if(!logical_unit(unit)) throw std::runtime_error("invalid logical unit path");
+inline calls::Module checked_declarations(std::string_view source) {
     if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string_view::npos)
         throw std::runtime_error("BOM/NUL source not admitted");
-    const auto m=calls::parse_index_root(source);
+    auto m=calls::parse_index_root(source);
     const auto& main=m.functions.at(static_cast<std::size_t>(m.entry));
-    if(!main.parameters.empty() || main.returns_bool)
+    if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_result || main.returns_scalar_option)
         throw std::runtime_error("index profile requires main(): int");
     // No sum return or inferred facts about body/effects in this profile.
+    if(m.functions.size()>512) throw std::runtime_error("oversized declaration inventory");
+    std::set<std::string> names;
     for(const auto& f:m.functions) {
-        if(!identifier(f.name) || f.returns_scalar_result || f.returns_scalar_option ||
+        const std::set<std::string> params(f.parameters.begin(),f.parameters.end());
+        if(!names.insert(f.name).second || f.parameters.size()>128 || params.size()!=f.parameters.size() || !identifier(f.name) || f.returns_scalar_result || f.returns_scalar_option ||
             std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
             !std::all_of(f.parameters.begin(),f.parameters.end(),identifier))
             throw std::runtime_error("unsupported declaration metadata");
     }
+    return m;
+}
+inline std::string emit(std::string_view source, std::string_view unit) {
+    if(!logical_unit(unit)) throw std::runtime_error("invalid logical unit path");
+    const auto m=checked_declarations(source);
     const auto digest=source_digest(source);
     const auto lines=std::count(source.begin(),source.end(),'\n')+
         (!source.empty()&&source.back()!='\n'?1:0);

@@ -74,26 +74,12 @@ int main(int argc,char** argv) {
     // source digest and logical unit to these compiler-issued declarations.
     if (argc==3 && std::string(argv[1])=="index-declaration-rows-v1") {
       const auto source=read_file(argv[2]);
-      if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string::npos)
-        throw std::runtime_error("invalid exact-byte source");
-      const auto program=oresforge::calls::parse_index_root(source);
-      const auto& main=program.functions.at(static_cast<std::size_t>(program.entry));
-      if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_option || main.returns_scalar_result)
-        throw std::runtime_error("index profile requires main(): int");
-      const auto identifier=[](std::string_view text) {
-        const auto first=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';};
-        if(text.empty()||text.size()>128||!first(text.front()))return false;
-        for(char c:text)if(!first(c)&&!(c>='0'&&c<='9'))return false;
-        return true;
-      };
+      const auto program=oresforge::index_facts::checked_declarations(source);
       std::ostringstream rows;
       for(const auto& fn:program.functions) {
-        if(!identifier(fn.name)||fn.returns_scalar_option||fn.returns_scalar_result)
-          throw std::runtime_error("unsupported index declaration");
         rows<<"F\t"<<fn.name<<'\t'<<fn.parameters.size()<<'\t'
             <<(fn.returns_bool?"bool":"int")<<'\n';
         for(const auto& p:fn.parameters) {
-          if(!identifier(p))throw std::runtime_error("unsupported parameter identity");
           rows<<"P\t"<<p<<'\n';
         }
       }
