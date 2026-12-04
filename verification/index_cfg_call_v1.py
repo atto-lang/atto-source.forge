@@ -120,7 +120,7 @@ with tempfile.TemporaryDirectory() as directory:
     negatives = 0
     for source, unit in [
         ("fnc main(): int { return missing; }","main.atto"),
-        ("fnc main(): int { return if true then 1 else 2 fi; }","main.atto"),
+        ("fnc f():int{return 1;} fnc main():int{return true ? f() : 2;}","main.atto"),
         ("fnc main(): int { return true; }","main.atto"),
         ("fnc main(): int { return 42; }","../main.atto"),
         ("fnc main(): int { return 42; }","src//main.atto"),
