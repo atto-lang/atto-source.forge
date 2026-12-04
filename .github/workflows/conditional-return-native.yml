@@ -4,6 +4,7 @@ on:
     paths:
       - 'compiler/**'
       - 'tests/conditional_return_native_guest.mjs'
+      - 'tests/fixtures/scoped-settlement-truth-table.atto'
       - 'tests/conditional_selector_native_guest.mjs'
       - 'tests/fixtures/conditional-return-selector-corpus*'
       - '.github/workflows/conditional-return-native.yml'
@@ -13,6 +14,10 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -30,6 +35,8 @@ jobs:
           cmake -S . -B build-return -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build build-return --target oresforge --parallel 2
       - name: Execute native guests and rejected source controls
+        env:
+          CC: ${{ matrix.cc }}
         run: |
           set -euo pipefail
           node tests/conditional_return_native_guest.mjs build-return/oresforge
