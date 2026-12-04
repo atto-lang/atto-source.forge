@@ -18,8 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        cxx: [g++, clang++]
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
     env:
+      CC: ${{ matrix.cc }}
       CXX: ${{ matrix.cxx }}
       EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -37,7 +42,7 @@ jobs:
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
           python3 verification/index_cfg_binding_versions.py "$RUNNER_TEMP/build/oresforge" "$CXX"
           python3 verification/index_cfg_call_v1.py "$RUNNER_TEMP/build/oresforge"
-          python3 verification/index_conditional_cfg.py "$RUNNER_TEMP/build/oresforge" "$CXX"
+          python3 verification/index_conditional_cfg.py "$RUNNER_TEMP/build/oresforge" "$CC"
           python3 verification/test_index_declarations_v1.py --compiler "$RUNNER_TEMP/build/oresforge"
           git diff --exit-code HEAD --
   proof:
