@@ -1,0 +1,33 @@
+name: Forge compiler cleanup capture-map parity
+on:
+  pull_request:
+    paths:
+      - 'compiler/native_cleanup_capture_map.hpp'
+      - 'shared/oreslang/runtime/CleanupCaptureMap.hpp'
+      - 'tests/native_cleanup_capture_map_parity.cpp'
+      - '.github/workflows/compiler-cleanup-map-parity.yml'
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and execute compiler-facing parity oracle
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+            "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Icompiler tests/native_cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+          "$RUNNER_TEMP/map" | grep -Fx 'CLEANUP_CAPTURE_MAP_PARITY comparisons=1253545'
+          git diff --exit-code HEAD --
