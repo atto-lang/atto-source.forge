@@ -43,9 +43,12 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             if(i) out+=',';
             out+=bool_param(f,i)?"\"bool\"":"\"int\"";
         }
-        const bool conditional=std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
+        const bool has_branch=std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
+            return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary;
+        });
+        const bool conditional=has_branch||std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;}) ||
             std::any_of(f.nodes.begin(),f.nodes.end(),[](const auto& n){
-                return n.kind==calls::Kind::If||n.kind==calls::Kind::Ternary||n.kind==calls::Kind::Boolean||n.kind==calls::Kind::BoolParameter;
+                return n.kind==calls::Kind::Boolean||n.kind==calls::Kind::BoolParameter;
             });
         if(conditional) {
             struct Value { std::size_t id; bool boolean; };
@@ -99,6 +102,8 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                     return {i,boolean};
                 }
                 if(n.kind==K::Call){
+                    // Keep calls inside conditional trees outside this pilot.
+                    require(!has_branch,"unsupported CFG conditional call");
                     require(n.callee>=0&&static_cast<std::size_t>(n.callee)<module.functions.size()&&
                         n.actual_labels.empty()&&n.formal_sources.empty()&&n.trailing_immediates.empty(),"unsupported CFG call mapping");
                     const auto& target=module.functions.at(static_cast<std::size_t>(n.callee));
