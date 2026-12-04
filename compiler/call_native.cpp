@@ -847,6 +847,18 @@ class Parser {
     // call binding and the independent verifier. Parser admission is already
     // charged for the original expression; the lowered tree still has its
     // original cap. Never intern or share owning children.
+    // Match binary neutral-prefix lowering for compact conjunctions.
+    // Only leading literal true operands may disappear: a later false
+    // must never suppress a preceding fault or other observable effect.
+    // Keep the last two operands for the existing binary identity rule.
+    if (!matcher_profile_ && node.kind==Kind::AndChain) {
+      while(node.children.size()>2) {
+        const auto& first=source.at(static_cast<std::size_t>(node.children.front()));
+        if(first.kind!=Kind::Boolean || first.value!=1) break;
+        node.children.erase(node.children.begin());
+      }
+      if(node.children.size()==2) node.kind=Kind::And;
+    }
     if (!matcher_profile_ && node.children.size()==2) {
       const auto& left=source.at(static_cast<std::size_t>(node.children[0]));
       const auto& right=source.at(static_cast<std::size_t>(node.children[1]));
