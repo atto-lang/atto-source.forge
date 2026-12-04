@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 
 using Frames = oresforge::runtime::ActorFrameStack;
@@ -36,5 +37,28 @@ int main() {
     require(b.try_send(br, 1) == Actor::Send::Closed);
     require(b.run_one().value == PEER_SECOND);
     require(b.done() && b.frame_stack().retired());
+    // Exact same generated initializer and receive body, with a small
+    // actor-owned allowance. Initialization + two receives spend all three.
+    Actor fuel(2, 1, 2, oresforge_actor_init, oresforge_actor_handle, 3);
+    const auto fr = fuel.ref();
+    require(fuel.try_send(fr, 2) == Actor::Send::Accepted);
+    require(fuel.try_send(fr, 3) == Actor::Send::Accepted);
+    require(fuel.run_one().value == FIRST);
+    Actor::Result migrated{};
+    std::thread next([&] { migrated = fuel.run_one(); });
+    next.join();
+    require(migrated.status == Actor::Turn::Executed && migrated.value == SECOND);
+    require(fuel.try_send(fr, OVERFLOW_INPUT) == Actor::Send::Accepted);
+    require(fuel.try_send(fr, 1) == Actor::Send::Accepted);
+    bool exhausted = false;
+    try { (void)fuel.run_one(); }
+    catch (const std::runtime_error& ex) {
+        require(std::string_view(ex.what()) == "logical guest fuel exhausted");
+        exhausted = true;
+    }
+    // The overflow input proves the fuel guard fires before arithmetic.
+    require(exhausted && fuel.done() && fuel.queued() == 0 && fuel.frame_stack().retired());
+    require(fuel.try_send(fr, 1) == Actor::Send::Closed);
+    std::puts("FORGE_EMITTED_ACTOR_FUEL_PASS");
     std::puts("FORGE_STAGE0_NATIVE_GUEST=PASS");
 }
