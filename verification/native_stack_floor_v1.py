@@ -39,6 +39,9 @@ static void *worker(void *unused) {
   require(oresforge_entry_stack_checked_v1(NULL,floor)==1);
   require(invoke_available(&r,REQUIRED-1)==1); untouched(r);
   require(invoke_available(&r,0)==1); untouched(r);
+  // A deliberately larger trusted reserve leaves only 32 bytes at the
+  // caller's current RSP, within the actual pthread stack mapping.
+  require(oresforge_entry_stack_checked_v1(&r,sp-32)==1); untouched(r);
   require(invoke_available(&r,REQUIRED)==0);
   require(r.value==42 && r.tag==0 && r.effect==0);
   r=(struct outcome){-99,123,456};
@@ -96,7 +99,7 @@ def main():
         executions=0
         for label, text in [
             ("leaf","fnc main():int{return 42;}"),
-            ("recursive","fnc f(int n):int{if n eq 0 then return 42; fi return f(n-1);} fnc main():int{return f(2);}"),
+            ("recursive","fnc f(int n):int{if n eq 0 then return 42; fi return f(n-1);} fnc main():int{return f(126);}"),
         ]:
             src.write_text(text)
             emitted=run([compiler,"emit-stack-guarded-call-asm-v1","x86_64",str(src)])
@@ -116,14 +119,18 @@ def main():
                 result=run([str(exe)])
                 require(result.returncode==0 and result.stdout==b"STACK_FLOOR_EXECUTED\n",(label,opt,result.returncode,result.stderr))
                 executions+=1
-        for source in ["fnc main(int x):int{return x;}","fnc main():bool{return true;}","fnc main():Option<int>{return Some(1);}"]:
+        for source,diagnostic in [
+            ("fnc main(int x):int{return x;}",b"E_FORGE_STACK_PROFILE"),
+            ("fnc main():bool{return true;}",b"Boolean entry requires explicit int adapter in this profile"),
+            ("fnc main():Option<int>{return Some(1);}",b"E_FORGE_STACK_PROFILE"),
+        ]:
             src.write_text(source)
             denied=run([compiler,"emit-stack-guarded-call-asm-v1","x86_64",str(src)])
-            require(denied.returncode!=0 and denied.stdout==b"" and b"E_FORGE_STACK_PROFILE" in denied.stderr,denied)
+            require(denied.returncode!=0 and denied.stdout==b"" and diagnostic in denied.stderr,denied)
         src.write_text("fnc main():int{return 42;}")
         denied=run([compiler,"emit-stack-guarded-call-asm-v1","aarch64",str(src)])
         require(denied.returncode!=0 and denied.stdout==b"" and b"E_FORGE_STACK_PROFILE" in denied.stderr,denied)
         require(executions==4,"missing execution")
-        print("FORGE_STACK_FLOOR_PASS native_executions=4 boundary_denials=20 profile_denials=4")
+        print("FORGE_STACK_FLOOR_PASS native_executions=4 boundary_denials=24 profile_denials=4")
 if __name__=="__main__":
     main()
