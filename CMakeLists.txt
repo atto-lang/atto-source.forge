@@ -1974,6 +1974,15 @@ if(BUILD_TESTING)
   set_tests_properties(forge_selectable_channel_batch_host PROPERTIES TIMEOUT 60)
 endif()
 
+# Experimental host-only compact scalar chain profile; explicit native regression.
+add_executable(compact_scalar_chain_test tests/compact_scalar_chain.cpp)
+target_link_libraries(compact_scalar_chain_test PRIVATE oresforge_core)
+target_compile_features(compact_scalar_chain_test PRIVATE cxx_std_20)
+
+add_executable(zorde_compact_inventory tests/zorde_compact_inventory.cpp)
+target_link_libraries(zorde_compact_inventory PRIVATE oresforge_core)
+target_compile_features(zorde_compact_inventory PRIVATE cxx_std_20)
+
 # Restricted independent functional-pipeline Atto frontend. The preexisting
 # forge_scalar syntax and its 100+ oracle/execution cases are unchanged.
 add_executable(forge_functional tools/forge_functional.cpp)
