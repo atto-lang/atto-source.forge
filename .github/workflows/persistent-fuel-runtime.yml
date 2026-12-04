@@ -1,0 +1,41 @@
+name: Persistent actor fuel runtime refinement witness
+on:
+  pull_request:
+    paths:
+      - 'runtime/CooperationBudget.hpp'
+      - 'runtime/actor_frames.hpp'
+      - 'verification/persistent_fuel_runtime.cpp'
+      - 'verification/formal/persistent-fuel-runtime-v1.smt2'
+      - '.github/workflows/persistent-fuel-runtime.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Native implementation and arithmetic model
+        env:
+          CXX: ${{ matrix.cxx }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -I. verification/persistent_fuel_runtime.cpp -o "$RUNNER_TEMP/fuel"
+          "$RUNNER_TEMP/fuel" | tee "$RUNNER_TEMP/native"
+          grep -E '^PERSISTENT_FUEL_RUNTIME_PASS cases=1966080 .* carrier_turns=528 poisoned=33$' "$RUNNER_TEMP/native"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 verification/formal/persistent-fuel-runtime-v1.smt2 | tee "$RUNNER_TEMP/proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof"
+          git diff --exit-code HEAD --

@@ -1,0 +1,34 @@
+name: Forge partitioned scoped settlement native guests
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'tests/scoped_settlement_partitioned.mjs'
+      - 'tests/fixtures/scoped-settlement-truth-table.atto'
+      - '.github/workflows/scoped-settlement-partitioned.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and build actual compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object tests/fixtures/scoped-settlement-truth-table.atto)" = b0cac57dfd9792659b47748e7d73803f661a2dfb
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+      - name: Execute bounded truth-table groups and mutation witnesses
+        run: |
+          set -euo pipefail
+          node tests/scoped_settlement_partitioned.mjs "$RUNNER_TEMP/build/oresforge"
+          git diff --exit-code HEAD --

@@ -17,6 +17,17 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Checked division: dynamic operands, truncation toward zero, both faults.
+    ("index-division-positive", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(84, 2); }\n", ((42,0,0),)),
+    ("index-division-negative", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 7, 3); }\n", ((-2,0,0),)),
+    ("index-division-negative-divisor", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(7, 0 - 3); }\n", ((-2,0,0),)),
+    ("index-division-zero", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(42, 0); }\n", ((0,0,65538),)),
+    ("index-division-overflow", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 9223372036854775807 - 1, 0 - 1); }\n", ((0,0,65537),)),
+    # Identical UTF-8 source fixtures from AttoIndex run 46556778833.
+    ("gradual-add", "int", "fnc calculate(int a, int b): int { return a + b; }\npub fnc main(): int { return calculate(40, 2); }\n", ((42,0,0),)),
+    ("gradual-subtract", "int", "fnc calculate(int a, int b): int { return a - b; }\npub fnc main(): int { return calculate(44, 2); }\n", ((42,0,0),)),
+    ("gradual-multiply", "int", "fnc calculate(int a, int b): int { return a * b; }\npub fnc main(): int { return calculate(6, 7); }\n", ((42,0,0),)),
+    ("gradual-intermediate", "int", "fnc calculate(int a, int b): int { return (a + b) - b; }\npub fnc main(): int { return calculate(9223372036854775807, 1); }\n", ((0,0,65537),)),
     # Recovered unique boundary intentions from #248/#249. Preserve the
     # current three-channel ABI instead of restoring obsolete tag registers.
     ("recovered-overflow-before-divzero", "int",
@@ -308,6 +319,9 @@ POSITIVE = (
     ("result-match-wildcards", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(_):int -> 42, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
     ("result-match-lazy", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> n, on Err():int -> 1/0, end;}", ((42,42),(0,0))),
     ("result-match-nested", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> match<int> trap! (2/0) over on Ok(m):int -> m, on Err():int -> n+2, end, on Err():int -> 0, end;}", ((40,42),(0,2))),
+    ("closed-match-fixed-val-const", "fnc main(a:int):int{val int result = match a eq 0 over on true -> { val int local = 7; return local; } on false -> { const int local = 9; return local; } end; return result;}", ((0,7),(1,9),(-1,9))),
+    ("closed-match-implicit-fixed", "fnc main():int{return match true over on true -> { int local = 40; return local+2; } on false -> { return 0; } end;}", ((42,),)),
+    ("closed-match-fixed-const-lazy", "fnc main(a:int):int{return match a eq 0 over on true -> { const int local = 42; return local; } on false -> { const int local = 84/a; return local; } end;}", ((0,42),(2,42),(-2,-42))),
     ("no-args", "fnc main():int{return 42;}", ((42,),)),
 )
 # Exact shared Git blobs, including the final newline added by build().
@@ -408,6 +422,13 @@ INVALID = (
     ("integer-xor-equality-precedence", "fnc main():int{return 11 ^^ 4 eq 15 ? 42 : 7;}", "Boolean is not an int"),
     ("integer-xor-spaced", "fnc main():int{return 11 ^ ^ 4;}", "single caret is only a return statement"),
     ("integer-xor-infix-caret", "fnc main():int{return 11 ^ 4;}", "single caret is only a return statement"),
+    ("closed-match-missing-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return 42; } end; return nested; } on false -> { return 7; } end; return result; }", "nonexhaustive Boolean match"),
+    ("closed-match-wrong-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return false; } on false -> { return 7; } end; return nested; } on false -> { return 3; } end; return result; }", "Boolean is not an int"),
+    ("closed-match-mutable-prefix", "fnc main():int{return match true over on true -> { let int local = 7; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-nonint", "fnc main():int{return match true over on true -> { const bool local = true; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-wrong-init", "fnc main():int{return match true over on true -> { const int local = true; return local; } on false -> 0 end;}", "Boolean is not an int"),
+    ("closed-match-const-duplicate", "fnc main():int{return match true over on true -> { const int local = 7; val int local = 9; return local; } on false -> 0 end;}", "invalid or duplicate match arm int local"),
+    ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
     ("bare-record-arm", "fnc main():int{return true ? {status:42} : 7;}", "E_VALUE_ARM"),
@@ -497,7 +518,7 @@ def require(value,message):
 
 def build(compiler,cc,root,label,source,param_count,result_entry=False,option_entry=False):
     file=root/"entry.atto"
-    file.write_text(source+"\n",encoding="utf8")
+    file.write_bytes((source if source.endswith("\n") else source+"\n").encode("utf8"))
     emit=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
     require(emit.returncode==0 and not emit.stderr,
             "emit failed "+label+": "+emit.stderr.decode(errors="replace"))
@@ -622,6 +643,16 @@ def main():
                     legacy=execute([str(exe),"--checked",*map(str,inp)],root)
                     require(legacy.returncode==-signal.SIGILL and not legacy.stdout,
                             "escaping effect must not become a tagged return "+label)
+                if label.startswith("gradual-"):
+                    pins={
+                        "gradual-add":"7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570",
+                        "gradual-subtract":"2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f",
+                        "gradual-multiply":"daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0",
+                        "gradual-intermediate":"7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9",
+                    }
+                    digest=hashlib.sha256(file.read_bytes()).hexdigest()
+                    require(digest==pins[label], "native source hash mismatch "+label)
+                    print(f"GRADUAL_FORGE_NATIVE fixture={label[8:]} source_sha256={digest} outcome={row[-3]}:{row[-2]}:{row[-1]}")
                 positives+=1
         for label,source,cases in OPTION_CASES:
             count=len(cases[0])-2

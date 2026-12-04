@@ -1,0 +1,34 @@
+name: Virtual clock and restart scalar reference
+on:
+  pull_request:
+    paths:
+      - 'fixtures/vrtl-scalars/clock.atto'
+      - 'fixtures/vrtl-scalars/restart.atto'
+      - 'verification/formal/vrtl-clock-restart-v1.smt2'
+      - '.github/workflows/vrtl-clock-restart-proof.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact scalar reference obligations
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object fixtures/vrtl-scalars/clock.atto)" = 283459214b3d0dfcf4ebfed7972693de96736bd5
+          test "$(git hash-object fixtures/vrtl-scalars/restart.atto)" = 78c5a8202cbd360bbd18959bf86bcc47a47097f3
+          test "$(git hash-object verification/formal/vrtl-clock-restart-v1.smt2)" = a82c0edc3394a0d940d3f3f3fd25fd9a468f773a
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          timeout 60s z3 -smt2 verification/formal/vrtl-clock-restart-v1.smt2 | tee "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --

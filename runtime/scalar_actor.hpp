@@ -40,7 +40,8 @@ public:
     ScalarActor(std::uint64_t id, std::size_t fields, std::size_t mailbox_capacity,
                 Initializer, Handler);
     ScalarActor(std::uint64_t id, std::size_t fields, std::size_t mailbox_capacity,
-                FramedInitializer, FramedHandler);
+                FramedInitializer, FramedHandler,
+                std::uint64_t fuel = CooperationBudget::kMaxFuel);
     ~ScalarActor() noexcept;
     ScalarActor(const ScalarActor&) = delete;
     ScalarActor& operator=(const ScalarActor&) = delete;
@@ -56,7 +57,7 @@ public:
     std::size_t queued() const;
 private:
     ScalarActor(std::uint64_t id, std::size_t fields, std::size_t mailbox_capacity,
-                Initializer, Handler, FramedInitializer, FramedHandler);
+                Initializer, Handler, FramedInitializer, FramedHandler, std::uint64_t fuel);
     const std::uint64_t id_;
     std::shared_ptr<const ScalarActorIdentity> identity_;
     std::vector<std::int64_t> ring_;
