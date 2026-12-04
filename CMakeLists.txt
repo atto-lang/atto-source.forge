@@ -1987,6 +1987,14 @@ add_executable(zorde_compact_inventory tests/zorde_compact_inventory.cpp)
 target_link_libraries(zorde_compact_inventory PRIVATE oresforge_core)
 target_compile_features(zorde_compact_inventory PRIVATE cxx_std_20)
 
+add_executable(compact_binding_sequence_test tests/compact_binding_sequence.cpp)
+target_link_libraries(compact_binding_sequence_test PRIVATE oresforge_core)
+target_compile_features(compact_binding_sequence_test PRIVATE cxx_std_20)
+
+add_executable(compact_call_immediate_test tests/compact_call_immediate.cpp)
+target_link_libraries(compact_call_immediate_test PRIVATE oresforge_core)
+target_compile_features(compact_call_immediate_test PRIVATE cxx_std_20)
+
 # Restricted independent functional-pipeline Atto frontend. The preexisting
 # forge_scalar syntax and its 100+ oracle/execution cases are unchanged.
 add_executable(forge_functional tools/forge_functional.cpp)

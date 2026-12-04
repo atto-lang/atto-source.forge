@@ -17,7 +17,7 @@ namespace oresforge::calls {
 // legacy scalar IR; no misleading claims about the general Oreslang ABI.
 enum class Kind {
   Constant, Parameter, Add, Sub, Mul, Less, LessEqual, Greater,
-  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain
+  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq
 };
 // Provisional scalar native status ABI. Two INTEGER-class eightbytes on
 // SysV x86-64: value in RAX, error code in RDX. No heap allocation.
@@ -59,6 +59,8 @@ struct Node {
   // Children are in lexical evaluation order; nonempty map is formal to source.
   std::vector<std::string> actual_labels{};
   std::vector<std::size_t> formal_sources{};
+  // Experimental positional call suffix: integer literal actuals, in lexical order.
+  std::vector<std::int64_t> trailing_immediates{};
 };
 struct Function {
   std::string name;

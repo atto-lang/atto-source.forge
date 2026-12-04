@@ -56,8 +56,16 @@ bool reserved_predicate_word(std::string_view s) {
 }
 
 // This binding computation is host-only; guest code projects evaluated slots.
+std::size_t actual_count(const Node& node) {
+  if(node.children.size()>kInternalArgs || node.trailing_immediates.size()>kInternalArgs ||
+     node.trailing_immediates.size()>kInternalArgs-node.children.size())
+    throw std::runtime_error("call argument budget exceeded");
+  return node.children.size()+node.trailing_immediates.size();
+}
 std::vector<std::size_t> bind_call_slots(const Node& node,const Function& target) {
-  if(node.children.size()!=target.parameters.size())throw std::runtime_error("function arity mismatch");
+  if(!node.trailing_immediates.empty() && !node.actual_labels.empty())
+    throw std::runtime_error("compact call literals require positional actuals");
+  if(actual_count(node)!=target.parameters.size())throw std::runtime_error("function arity mismatch");
   if(node.actual_labels.empty())return {};
   const auto count=node.children.size();
   if(count>kInternalArgs||node.actual_labels.size()!=count)throw std::runtime_error("invalid named actual metadata");
@@ -916,6 +924,7 @@ class Parser {
     const int out=add(node.kind,node.value,std::move(node.name),std::move(node.children));
     auto& placed=current_->nodes.at(static_cast<std::size_t>(out));
     placed.actual_labels=std::move(node.actual_labels);
+    placed.trailing_immediates=std::move(node.trailing_immediates);
     mapped.emplace(id,out);
     return out;
   }
@@ -931,6 +940,22 @@ class Parser {
     const int expression=clone_flow_expr(source,flow.expression,mapped,0);
     if(flow.returning) return expression;
     if(flow.binding) {
+      if(compact_chains_) {
+        std::vector<int> children{expression};
+        int after=flow.after;
+        std::size_t next_depth=d+1;
+        // Consecutive immutable bindings only. No movement across branches.
+        while(after>=0 && children.size()<kMaxChainOperands &&
+              flows.at(static_cast<std::size_t>(after)).binding) {
+          depth(next_depth++);
+          const auto& binding=flows.at(static_cast<std::size_t>(after));
+          children.push_back(clone_flow_expr(source,binding.expression,mapped,0));
+          after=binding.after;
+        }
+        children.push_back(lower_flow(flows,source,after,continuation,next_depth,mapped));
+        const auto kind=children.size()==2?Kind::BindInt:Kind::BindSeq;
+        return add(kind,0,{},std::move(children));
+      }
       const int suffix=lower_flow(flows,source,flow.after,continuation,d+1,mapped);
       return add(Kind::BindInt,0,{}, {expression,suffix});
     }
@@ -1258,8 +1283,23 @@ class Parser {
       const auto found=names_.find(name);
       const bool bool_target=found!=names_.end() &&
           module_.functions.at(static_cast<std::size_t>(found->second)).returns_bool;
+      std::vector<std::int64_t> immediates;
+      // Only remove freshly parsed, owned literal leaves at the vector tail.
+      // Named actuals and every nonliteral expression retain their old shape.
+      if(compact_chains_ && !named) {
+        while(!args.empty() && args.back()==static_cast<int>(current_->nodes.size())-1 &&
+              current_->nodes.back().kind==Kind::Constant) {
+          immediates.push_back(current_->nodes.back().value);
+          current_->nodes.pop_back();
+          args.pop_back();
+          --node_count_;
+        }
+        std::reverse(immediates.begin(),immediates.end());
+      }
       const int id=add(bool_target?Kind::BoolCall:Kind::Call,0,name,std::move(args));
-      if(named)current_->nodes.at(static_cast<std::size_t>(id)).actual_labels=std::move(labels);
+      auto& call=current_->nodes.at(static_cast<std::size_t>(id));
+      call.trailing_immediates=std::move(immediates);
+      if(named)call.actual_labels=std::move(labels);
       return id;
     }
     fail("expected callable expression");
@@ -1352,6 +1392,10 @@ struct Evaluator {
     if(n.kind==Kind::OptionCall) {
       std::vector<std::int64_t> source_vals;
       for(int child:n.children) source_vals.push_back(visit(fn,child,args,depth,local));
+      for(const auto literal:n.trailing_immediates) {
+        if(remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+        source_vals.push_back(literal);
+      }
       std::vector<std::int64_t> vals;
       for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       return evaluate_option(static_cast<std::size_t>(n.callee),vals,depth+1);
@@ -1370,6 +1414,17 @@ struct Evaluator {
     if(n.kind==Kind::Ok)return visit(fn,n.children[0],args,depth,local);
     if(n.kind==Kind::Local)return local.value;
     if(n.kind==Kind::IntLocal)return local.payloads.at(static_cast<int>(n.value));
+    if(n.kind==Kind::BindSeq) {
+      for(std::size_t i=0;i+1<n.children.size();++i) {
+        // Same work charge and evaluation order as nested BindInt nodes.
+        if(i!=0 && remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+        const auto value=visit(fn,n.children[i],args,depth,local);
+        local.payloads.emplace(n.children[i],value);
+      }
+      const auto result=visit(fn,n.children.back(),args,depth,local);
+      for(std::size_t i=n.children.size()-1;i>0;--i) local.payloads.erase(n.children[i-1]);
+      return result;
+    }
     if(n.kind==Kind::BindInt) {
       const auto value=visit(fn,n.children[0],args,depth,local);
       local.payloads.emplace(n.children[0],value);
@@ -1440,6 +1495,10 @@ struct Evaluator {
     if(n.kind==Kind::Call || n.kind==Kind::ResultCall || n.kind==Kind::BoolCall) {
       std::vector<std::int64_t> source_vals;
       for (int arg:n.children)source_vals.push_back(visit(fn,arg,args,depth,local));
+      for(const auto literal:n.trailing_immediates) {
+        if(remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+        source_vals.push_back(literal);
+      }
       std::vector<std::int64_t> vals;
       for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       if(n.kind==Kind::ResultCall) {
@@ -1519,6 +1578,8 @@ struct Native {
       out<<".Lores_result_end_"<<tag<<":\n";
     } else if(n.kind==Kind::Local||n.kind==Kind::IntLocal||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload) {
       out<<"  movq "<<value_slot(static_cast<int>(n.value))<<", %rax\n";
+    } else if(n.kind==Kind::BindSeq) {
+      for(int child:n.children)emit_node(fn,child);
     } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -1592,13 +1653,21 @@ struct Native {
       // All expressions were evaluated before touching outgoing stack slots.
       // r8 remains the depth counter and r9 the effect status. Extra private
       // arguments occupy a 16-byte-aligned caller-owned stack area.
-      const auto extra=n.children.size()>kEntryArgs?n.children.size()-kEntryArgs:0u;
+      const auto count=actual_count(n);
+      const auto extra=count>kEntryArgs?count-kEntryArgs:0u;
       const auto stack_bytes=((extra*8u+15u)/16u)*16u;
       if(stack_bytes)out<<"  subq $"<<stack_bytes<<", %rsp\n";
-      for(std::size_t i=kEntryArgs;i<n.children.size();++i)
-        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", %rax\n  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
-      for (std::size_t i=0;i<std::min(n.children.size(),kEntryArgs);++i)
-        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", "<<argument_reg(i)<<"\n";
+      const auto load_actual=[&](std::size_t formal,const char* reg) {
+        const auto source=source_for_formal(n,formal);
+        if(source<n.children.size())out<<"  movq "<<value_slot(n.children[source])<<", "<<reg<<"\n";
+        else out<<"  movabsq $"<<n.trailing_immediates.at(source-n.children.size())<<", "<<reg<<"\n";
+      };
+      for(std::size_t i=kEntryArgs;i<count;++i) {
+        load_actual(i,"%rax");
+        out<<"  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
+      }
+      for (std::size_t i=0;i<std::min(count,kEntryArgs);++i)
+        load_actual(i,argument_reg(i));
       out<<"  movq -72(%rbp), %r8\n"
          <<"  addq $1, %r8\n"
          <<"  call "<<symbol(static_cast<std::size_t>(n.callee))<<"\n";
@@ -1845,7 +1914,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -1861,6 +1930,11 @@ void verify(const Module& m) {
       if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::IntLocal||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
+      else if(n.kind==Kind::BindSeq) {
+        if(n.children.size()<3||n.children.size()>kMaxChainOperands+1||n.value!=0)
+          throw std::runtime_error("invalid compact binding sequence shape");
+        size=n.children.size();
+      }
       else if(n.kind==Kind::AddChain||n.kind==Kind::AndChain) {
         if(n.children.size()<3||n.children.size()>kMaxChainOperands||n.value!=0)
           throw std::runtime_error("invalid compact scalar chain shape");
@@ -1929,6 +2003,15 @@ void verify(const Module& m) {
       }
       if(n.kind==Kind::Trap && child_bool(0))
         throw std::runtime_error("scalar trap must be an int or Result operand");
+      if(n.kind==Kind::BindSeq) {
+        if(fn.returns_bool||fn.returns_scalar_result||fn.returns_scalar_option)
+          throw std::runtime_error("invalid compact binding sequence return type");
+        for(std::size_t j=0;j<n.children.size();++j) {
+          const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[j])).kind;
+          if(child_bool(j)||option_kind(k)||result_kind(k)||k==Kind::BindResult)
+            throw std::runtime_error("invalid compact binding sequence operand type");
+        }
+      }
       if(n.kind==Kind::BindInt) {
         if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
            n.value!=0 || child_bool(0) || child_bool(1) ||
@@ -2012,19 +2095,20 @@ void verify(const Module& m) {
           throw std::runtime_error("callable Boolean target type mismatch; declare bool helpers before use");
         if(n.kind==Kind::OptionCall && n.callee==m.entry)
           throw std::runtime_error("calls to scalar Option entry are unsupported");
-        if(n.children.size()!=m.functions[static_cast<std::size_t>(n.callee)].parameters.size())
+        if(actual_count(n)!=target.parameters.size())
           throw std::runtime_error("function arity mismatch");
         if(n.name!=target.name)throw std::runtime_error("callable target/name mismatch");
         if(n.formal_sources!=bind_call_slots(n,target))throw std::runtime_error("invalid callable slot permutation");
         if(!target.boolean_parameters.empty()&&target.boolean_parameters.size()!=target.parameters.size())
           throw std::runtime_error("invalid callable formal type inventory");
         for(std::size_t j=0;j<target.parameters.size();++j) {
-          const bool actual=child_bool(source_for_formal(n,j));
+          const auto source=source_for_formal(n,j);
+          const bool actual=source<n.children.size()?child_bool(source):false;
           if(actual!=bool_formal(target,j))throw std::runtime_error(actual?"Boolean is not an int argument":"int is not a Boolean argument");
         }
         if(!n.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),n.name)!=fn.parameters.end())
           throw std::runtime_error("named callable target shadowed by parameter");
-      } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty())
+      } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty()||!n.trailing_immediates.empty())
         throw std::runtime_error("unexpected callable target or slot metadata");
     }
     for(std::size_t i=0;i<fn.nodes.size();++i) {
@@ -2079,6 +2163,14 @@ void verify(const Module& m) {
           if(owner.kind==Kind::BindInt && owner.children[0]==n.value && owner.children[1]==current) {
             dominated=true;
             break;
+          }
+          if(owner.kind==Kind::BindSeq) {
+            const auto init=std::find(owner.children.begin(),owner.children.end(),static_cast<int>(n.value));
+            const auto use=std::find(owner.children.begin(),owner.children.end(),current);
+            if(init!=owner.children.end() && use!=owner.children.end() && init<use) {
+              dominated=true;
+              break;
+            }
           }
           current=owner_id;
         }
