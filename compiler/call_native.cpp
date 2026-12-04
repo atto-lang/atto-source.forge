@@ -55,8 +55,16 @@ bool reserved_predicate_word(std::string_view s) {
 }
 
 // This binding computation is host-only; guest code projects evaluated slots.
+std::size_t actual_count(const Node& node) {
+  if(node.children.size()>kInternalArgs || node.trailing_immediates.size()>kInternalArgs ||
+     node.trailing_immediates.size()>kInternalArgs-node.children.size())
+    throw std::runtime_error("call argument budget exceeded");
+  return node.children.size()+node.trailing_immediates.size();
+}
 std::vector<std::size_t> bind_call_slots(const Node& node,const Function& target) {
-  if(node.children.size()!=target.parameters.size())throw std::runtime_error("function arity mismatch");
+  if(!node.trailing_immediates.empty() && !node.actual_labels.empty())
+    throw std::runtime_error("compact call literals require positional actuals");
+  if(actual_count(node)!=target.parameters.size())throw std::runtime_error("function arity mismatch");
   if(node.actual_labels.empty())return {};
   const auto count=node.children.size();
   if(count>kInternalArgs||node.actual_labels.size()!=count)throw std::runtime_error("invalid named actual metadata");
@@ -843,6 +851,7 @@ class Parser {
     const int out=add(node.kind,node.value,std::move(node.name),std::move(node.children));
     auto& placed=current_->nodes.at(static_cast<std::size_t>(out));
     placed.actual_labels=std::move(node.actual_labels);
+    placed.trailing_immediates=std::move(node.trailing_immediates);
     mapped.emplace(id,out);
     return out;
   }
@@ -1201,8 +1210,23 @@ class Parser {
       const auto found=names_.find(name);
       const bool bool_target=found!=names_.end() &&
           module_.functions.at(static_cast<std::size_t>(found->second)).returns_bool;
+      std::vector<std::int64_t> immediates;
+      // Only remove freshly parsed, owned literal leaves at the vector tail.
+      // Named actuals and every nonliteral expression retain their old shape.
+      if(compact_chains_ && !named) {
+        while(!args.empty() && args.back()==static_cast<int>(current_->nodes.size())-1 &&
+              current_->nodes.back().kind==Kind::Constant) {
+          immediates.push_back(current_->nodes.back().value);
+          current_->nodes.pop_back();
+          args.pop_back();
+          --node_count_;
+        }
+        std::reverse(immediates.begin(),immediates.end());
+      }
       const int id=add(bool_target?Kind::BoolCall:Kind::Call,0,name,std::move(args));
-      if(named)current_->nodes.at(static_cast<std::size_t>(id)).actual_labels=std::move(labels);
+      auto& call=current_->nodes.at(static_cast<std::size_t>(id));
+      call.trailing_immediates=std::move(immediates);
+      if(named)call.actual_labels=std::move(labels);
       return id;
     }
     fail("expected callable expression");
@@ -1295,6 +1319,10 @@ struct Evaluator {
     if(n.kind==Kind::OptionCall) {
       std::vector<std::int64_t> source_vals;
       for(int child:n.children) source_vals.push_back(visit(fn,child,args,depth,local));
+      for(const auto literal:n.trailing_immediates) {
+        if(remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+        source_vals.push_back(literal);
+      }
       std::vector<std::int64_t> vals;
       for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       return evaluate_option(static_cast<std::size_t>(n.callee),vals,depth+1);
@@ -1394,6 +1422,10 @@ struct Evaluator {
     if(n.kind==Kind::Call || n.kind==Kind::ResultCall || n.kind==Kind::BoolCall) {
       std::vector<std::int64_t> source_vals;
       for (int arg:n.children)source_vals.push_back(visit(fn,arg,args,depth,local));
+      for(const auto literal:n.trailing_immediates) {
+        if(remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+        source_vals.push_back(literal);
+      }
       std::vector<std::int64_t> vals;
       for(std::size_t i=0;i<source_vals.size();++i)vals.push_back(source_vals.at(source_for_formal(n,i)));
       if(n.kind==Kind::ResultCall) {
@@ -1548,13 +1580,21 @@ struct Native {
       // All expressions were evaluated before touching outgoing stack slots.
       // r8 remains the depth counter and r9 the effect status. Extra private
       // arguments occupy a 16-byte-aligned caller-owned stack area.
-      const auto extra=n.children.size()>kEntryArgs?n.children.size()-kEntryArgs:0u;
+      const auto count=actual_count(n);
+      const auto extra=count>kEntryArgs?count-kEntryArgs:0u;
       const auto stack_bytes=((extra*8u+15u)/16u)*16u;
       if(stack_bytes)out<<"  subq $"<<stack_bytes<<", %rsp\n";
-      for(std::size_t i=kEntryArgs;i<n.children.size();++i)
-        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", %rax\n  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
-      for (std::size_t i=0;i<std::min(n.children.size(),kEntryArgs);++i)
-        out<<"  movq "<<value_slot(n.children[source_for_formal(n,i)])<<", "<<argument_reg(i)<<"\n";
+      const auto load_actual=[&](std::size_t formal,const char* reg) {
+        const auto source=source_for_formal(n,formal);
+        if(source<n.children.size())out<<"  movq "<<value_slot(n.children[source])<<", "<<reg<<"\n";
+        else out<<"  movabsq $"<<n.trailing_immediates.at(source-n.children.size())<<", "<<reg<<"\n";
+      };
+      for(std::size_t i=kEntryArgs;i<count;++i) {
+        load_actual(i,"%rax");
+        out<<"  movq %rax, "<<(i-kEntryArgs)*8u<<"(%rsp)\n";
+      }
+      for (std::size_t i=0;i<std::min(count,kEntryArgs);++i)
+        load_actual(i,argument_reg(i));
       out<<"  movq -72(%rbp), %r8\n"
          <<"  addq $1, %r8\n"
          <<"  call "<<symbol(static_cast<std::size_t>(n.callee))<<"\n";
@@ -1959,19 +1999,20 @@ void verify(const Module& m) {
           throw std::runtime_error("callable Boolean target type mismatch; declare bool helpers before use");
         if(n.kind==Kind::OptionCall && n.callee==m.entry)
           throw std::runtime_error("calls to scalar Option entry are unsupported");
-        if(n.children.size()!=m.functions[static_cast<std::size_t>(n.callee)].parameters.size())
+        if(actual_count(n)!=target.parameters.size())
           throw std::runtime_error("function arity mismatch");
         if(n.name!=target.name)throw std::runtime_error("callable target/name mismatch");
         if(n.formal_sources!=bind_call_slots(n,target))throw std::runtime_error("invalid callable slot permutation");
         if(!target.boolean_parameters.empty()&&target.boolean_parameters.size()!=target.parameters.size())
           throw std::runtime_error("invalid callable formal type inventory");
         for(std::size_t j=0;j<target.parameters.size();++j) {
-          const bool actual=child_bool(source_for_formal(n,j));
+          const auto source=source_for_formal(n,j);
+          const bool actual=source<n.children.size()?child_bool(source):false;
           if(actual!=bool_formal(target,j))throw std::runtime_error(actual?"Boolean is not an int argument":"int is not a Boolean argument");
         }
         if(!n.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),n.name)!=fn.parameters.end())
           throw std::runtime_error("named callable target shadowed by parameter");
-      } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty())
+      } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty()||!n.trailing_immediates.empty())
         throw std::runtime_error("unexpected callable target or slot metadata");
     }
     for(std::size_t i=0;i<fn.nodes.size();++i) {
