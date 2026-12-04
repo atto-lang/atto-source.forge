@@ -7,15 +7,15 @@ struct ScalarActorIdentity final {};
 
 ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capacity,
                          Initializer initialize, Handler handler)
-    : ScalarActor(id, fields, capacity, initialize, handler, nullptr, nullptr) {}
+    : ScalarActor(id, fields, capacity, initialize, handler, nullptr, nullptr, CooperationBudget::kMaxFuel) {}
 
 ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capacity,
-                         FramedInitializer initialize, FramedHandler handler)
-    : ScalarActor(id, fields, capacity, nullptr, nullptr, initialize, handler) {}
+                         FramedInitializer initialize, FramedHandler handler, std::uint64_t fuel)
+    : ScalarActor(id, fields, capacity, nullptr, nullptr, initialize, handler, fuel) {}
 
 ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capacity,
                          Initializer initialize, Handler handler,
-                         FramedInitializer framed_initialize, FramedHandler framed_handler)
+                         FramedInitializer framed_initialize, FramedHandler framed_handler, std::uint64_t fuel)
     : id_(id), initializer_(initialize), handler_(handler),
       framed_initializer_(framed_initialize), framed_handler_(framed_handler) {
     // Validate before allocating either mailbox storage or an authority.
@@ -28,7 +28,7 @@ ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capac
         throw std::invalid_argument("invalid bounded scalar actor configuration");
     // Reserve actor-private frame bytes during construction, never in a
     // guest turn. Failure does not publish an actor with half a stack.
-    auto frames = std::make_unique<ActorFrameStack>(id, 1);
+    auto frames = std::make_unique<ActorFrameStack>(id, 1, ActorFrameStack::max_frames, ActorFrameStack::max_bytes, fuel);
     identity_ = std::make_shared<ScalarActorIdentity>();
     ring_.resize(capacity);
     heap_ = ores_actor_i64_heap_open(id, 1, fields);
