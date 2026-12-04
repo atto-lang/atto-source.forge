@@ -114,7 +114,7 @@ The `forge_scalar` AOT emitter accepts nested and fallthrough
 `using telemetry.span("checkout") as span { ... }` scopes around a scalar
 return. Operation names use 1–256 printable ASCII bytes without quote or
 backslash escapes. Link scoped guests with a hosted provider of
-`ores_native_telemetry_span_begin` and `ores_native_telemetry_span_end`.
+`ores_native_telemetry_span_begin` and `ores_native_telemetry_span_end` (historical Oreslang ABI symbols retained for AttoLang compatibility; do not rename without verified provider and consumer migration).
 Generated lexical guards close active scopes on normal return and checked
 arithmetic failure. The hosted provider controls recording.
 
