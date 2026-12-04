@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cxx="${CXX:-c++}"
+"$cxx" --version
 probe="$(realpath "$1")"
 original="$(realpath "$2")"
 work="$(mktemp -d)"
@@ -47,7 +49,7 @@ for profile in legacy compact; do
     "$probe" "$profile" "$input" "$base.s" >"$base.log" 2>"$base.err" || status=$?
     if test "$status" = 0; then
       grep -E "^GUEST_OUTCOME $expected 0 0 [0-9]+$" "$base.log"
-      c++ -std=c++20 -O2 "$work/driver.cpp" "$base.s" -o "$base.exe"
+      "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror "$work/driver.cpp" "$base.s" -o "$base.exe"
       "$base.exe" "$expected"
       echo "GUEST_NATIVE_PASS profile=$profile case=$n"
       if test "$n" != positive && test "$n" != negative-control; then passed=$((passed+1)); fi

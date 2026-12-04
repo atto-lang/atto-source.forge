@@ -4,6 +4,7 @@
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
+#include "include/atto/decimal_i64.hpp"
 #include <algorithm>
 #include <charconv>
 #include <memory>
@@ -279,7 +280,10 @@ class Parser {
     if (ascii_digit(c)) {
       ++at_;
       while (at_<source_.size() &&
-        ascii_digit(static_cast<unsigned char>(source_[at_]))) ++at_;
+        (ascii_digit(static_cast<unsigned char>(source_[at_])) || source_[at_]=='_')) ++at_;
+      if (!atto::forge::source_decimal_digits(source_.substr(start,at_-start)))
+        throw std::runtime_error("E_DECIMAL_SEPARATOR: invalid or oversized integer token at byte "+
+                                 std::to_string(start));
       // Forge is a checked i64 bootstrap: do not lex 1.25 or 1e10 as
       // integer tokens followed by unrelated punctuation/identifiers.
       bool unsupported_real = false;
@@ -432,12 +436,18 @@ class Parser {
     }
     return true;
   }
+  std::string number_digits() const {
+    const auto digits=atto::forge::source_decimal_digits(tok_.text);
+    if (!digits) throw std::runtime_error("E_DECIMAL_SEPARATOR: invalid integer token at byte "+
+                                          std::to_string(tok_.offset));
+    return *digits;
+  }
   std::int64_t aggregate_integer() {
     const bool negative=take("-");
     if (tok_.kind!=Kind::Number || tok_.text.size()>64)
       error("E_TYPE_INFER_AMBIGUOUS: scalar aggregate requires literal bool or int");
     std::string digits=negative ? "-" : "";
-    digits.append(tok_.text);
+    digits.append(number_digits());
     std::int64_t value=0;
     const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),value);
     if (parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size())
@@ -499,8 +509,9 @@ class Parser {
       expect("[");
       if (tok_.kind!=Kind::Number) error("tuple projection requires constant index");
       std::uint64_t index=0;
-      const auto parsed=std::from_chars(tok_.text.data(),tok_.text.data()+tok_.text.size(),index);
-      if (parsed.ec!=std::errc{} || parsed.ptr!=tok_.text.data()+tok_.text.size())
+      const auto digits=number_digits();
+      const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),index);
+      if (parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size())
         error("invalid tuple index");
       key=std::to_string(index);
       next();
@@ -757,7 +768,7 @@ class Parser {
         }
         if (tok_.kind!=Kind::Number)
           error("E_TUPLE_LITERAL_ONLY: no effects, loans or dynamic operands");
-        literal+=tok_.text;
+        literal+=number_digits();
         std::int64_t value=0;
         const auto result=std::from_chars(literal.data(),literal.data()+literal.size(),value);
         if (result.ec!=std::errc{} || result.ptr!=literal.data()+literal.size())
@@ -773,7 +784,7 @@ class Parser {
     if (tok_.kind!=Kind::Number)
       error("E_TUPLE_INDEX: constant nonnegative slot required");
     unsigned int slot=0;
-    const auto digits=tok_.text;
+    const auto digits=number_digits();
     const auto idx=std::from_chars(digits.data(),digits.data()+digits.size(),slot);
     if (idx.ec!=std::errc{} || idx.ptr!=digits.data()+digits.size())
       error("E_TUPLE_INDEX: constant bounded slot required");
@@ -813,7 +824,7 @@ class Parser {
       error("runtime ownership operation requires typed lowering in Forge");
     }
     if (take("-")) {
-      if (tok_.kind==Kind::Number && tok_.text=="9223372036854775808") {
+      if (tok_.kind==Kind::Number && number_digits()=="9223372036854775808") {
         next();
         return node(Expr::Tag::Constant,{},std::numeric_limits<std::int64_t>::min());
       }
@@ -827,9 +838,10 @@ class Parser {
     }
     if (tok_.kind==Kind::Number) {
       std::int64_t n=0;
-      const char* begin=tok_.text.data();
-      const auto parsed=std::from_chars(begin,begin+tok_.text.size(),n);
-      if (parsed.ec!=std::errc{} || parsed.ptr!=begin+tok_.text.size())
+      const auto digits=number_digits();
+      const char* begin=digits.data();
+      const auto parsed=std::from_chars(begin,begin+digits.size(),n);
+      if (parsed.ec!=std::errc{} || parsed.ptr!=begin+digits.size())
         error("invalid i64");
       next(); return node(Expr::Tag::Constant,{},n);
     }

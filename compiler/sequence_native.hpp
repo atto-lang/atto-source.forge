@@ -14,7 +14,8 @@
 namespace oresforge::sequence_native {
 class Parser {
   struct Index { bool dynamic; std::int64_t value; };
-  struct Op { Index index; bool write; std::int64_t value; };
+  enum class Sort { None, Asc, Desc };
+  struct Op { Index index; bool write; std::int64_t value; Sort sort=Sort::None; };
   std::vector<std::string> tokens_;
   std::size_t at_=0;
   std::int64_t selected_=0;
@@ -76,8 +77,16 @@ class Parser {
       if(eat("stdio")){
         need(".");need("println");need("(");need(root);
         auto i=index(binding);need(")");need(";");ops_.push_back({i,false,0});
+      }else if(array&&eat("Integer")){
+        need(".");need("sort");need("(");need(root);need(")");need(";");ops_.push_back({{false,0},false,0,Sort::Asc});
       }else if(array&&eat(root)){
-        auto i=index(binding);need("=");auto v=number();need(";");ops_.push_back({i,true,v});
+        if(eat(".")){
+          const auto sort=eat("sort")?Sort::Asc:eat("sort_desc")?Sort::Desc:Sort::None;
+          if(sort==Sort::None)bad();
+          need("(");need(")");need(";");ops_.push_back({{false,0},false,0,sort});
+        }else{
+          auto i=index(binding);need("=");auto v=number();need(";");ops_.push_back({i,true,v});
+        }
       }else bad();
     }
     need(";");need("}");if(at_!=tokens_.size()||ops_.empty())bad();
@@ -113,6 +122,25 @@ class Parser {
     }
     for(std::size_t k=0;k<ops_.size();++k){
       const auto& op=ops_[k];
+      if(op.sort!=Sort::None){
+        // Compare adjacent signed i64 cells, without calls or subtraction.
+        // Heap32 uses the live lent span; never address stack cells in this mode.
+        // r8 is caller-saved and no call occurs in the compare-exchange loop.
+        if(heap32)out<<"  movq -16(%rbp), %r8\n";
+        for(std::size_t pass=1;pass<cells_.size();++pass){
+          for(std::size_t j=0;j<cells_.size()-pass;++j){
+            const auto address=[heap32](std::size_t i){
+              return heap32?std::to_string(i*8)+"(%r8)":"-"+std::to_string((i+2)*8)+"(%rbp)";
+            };
+            const auto left=address(j),right=address(j+1);
+            const auto label=".Lseq_sort_"+std::to_string(k)+"_"+std::to_string(pass)+"_"+std::to_string(j);
+            out<<"  movq "<<left<<", %rax\n  movq "<<right<<", %rdx\n  cmpq %rdx, %rax\n"
+               <<(op.sort==Sort::Asc?"  jle ":"  jge ")<<label<<"\n"
+               <<"  movq %rdx, "<<left<<"\n  movq %rax, "<<right<<"\n"<<label<<":\n";
+          }
+        }
+        continue;
+      }
       if(op.index.dynamic)out<<"  movq -8(%rbp), %rax\n";
       else out<<"  movabsq $"<<op.index.value<<", %rax\n";
       out<<"  cmpq $0, %rax\n  jl .Lseq_denied\n  cmpq $"<<cells_.size()<<", %rax\n  jge .Lseq_denied\n";

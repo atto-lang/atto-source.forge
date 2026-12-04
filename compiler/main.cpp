@@ -1,9 +1,11 @@
 #include "compiler/frontend.hpp"
 #include "compiler/readonly_native.hpp"
 #include "compiler/sequence_native.hpp"
+#include "compiler/growing_array_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/index_declarations_v1.hpp"
+#include "compiler/index_cfg_v1.hpp"
 #include "compiler/source_input.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
@@ -64,6 +66,14 @@ int main(int argc,char** argv) {
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
+    if(argc==4 && std::string_view(argv[1])=="--index-cfg-v1") {
+      if(!std::string_view(argv[2]).ends_with(".atto"))
+        throw std::runtime_error("CFG requires .atto source");
+      const auto receipt=oresforge::index_cfg::emit(read_file(argv[2]),argv[3]);
+      std::cout<<receipt;
+      std::cout.flush();
+      return 0;
+    }
     if(argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
       const auto facts=oresforge::index_facts::emit(read_file(argv[2]),argv[3]);
       std::cout<<facts;
@@ -74,26 +84,12 @@ int main(int argc,char** argv) {
     // source digest and logical unit to these compiler-issued declarations.
     if (argc==3 && std::string(argv[1])=="index-declaration-rows-v1") {
       const auto source=read_file(argv[2]);
-      if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string::npos)
-        throw std::runtime_error("invalid exact-byte source");
-      const auto program=oresforge::calls::parse_index_root(source);
-      const auto& main=program.functions.at(static_cast<std::size_t>(program.entry));
-      if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_option || main.returns_scalar_result)
-        throw std::runtime_error("index profile requires main(): int");
-      const auto identifier=[](std::string_view text) {
-        const auto first=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';};
-        if(text.empty()||text.size()>128||!first(text.front()))return false;
-        for(char c:text)if(!first(c)&&!(c>='0'&&c<='9'))return false;
-        return true;
-      };
+      const auto program=oresforge::index_facts::checked_declarations(source);
       std::ostringstream rows;
       for(const auto& fn:program.functions) {
-        if(!identifier(fn.name)||fn.returns_scalar_option||fn.returns_scalar_result)
-          throw std::runtime_error("unsupported index declaration");
         rows<<"F\t"<<fn.name<<'\t'<<fn.parameters.size()<<'\t'
             <<(fn.returns_bool?"bool":"int")<<'\n';
         for(const auto& p:fn.parameters) {
-          if(!identifier(p))throw std::runtime_error("unsupported parameter identity");
           rows<<"P\t"<<p<<'\n';
         }
       }
@@ -171,6 +167,11 @@ int main(int argc,char** argv) {
       } else std::cout<<oresforge::calls::interpret(program,args)<<'\n';
       std::cout.flush();
       return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-growing-array-asm-v1") {
+      if(!std::string_view(argv[3]).ends_with(".atto"))throw std::runtime_error("E_SEQUENCE_PROFILE: expected .atto");
+      std::cout<<oresforge::growing_array_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]));
+      std::cout.flush();return 0;
     }
     // Explicit bounded sequence guest lane; leave existing callable profile unchanged.
     if (argc==4 && (std::string(argv[1])=="emit-sequence-asm" || std::string(argv[1])=="emit-sequence-heap32-asm-v1")) {
@@ -256,7 +257,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
