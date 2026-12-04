@@ -2,6 +2,7 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
 #include <charconv>
@@ -406,9 +407,54 @@ class Parser {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
       expect("{");
-      current_->result=terminal_body(0);
+      if (name=="main" && !current_->returns_bool &&
+          token_.text=="val" && peek_next()=="Option")
+        current_->result=closed_trap_status_body(0);
+      else current_->result=terminal_body(0);
     }
     expect("}");
+  }
+  // One immutable, nonescaping Option local. Lower the later trap status
+  // directly to the existing verified native OptionMatch. The subject stays
+  // outside a Trap node: initializer arithmetic failures must still escape.
+  int closed_trap_status_body(std::size_t d) {
+    depth(d);
+    expect("val"); expect("Option"); expect("<"); expect("int"); expect(">");
+    const auto binding=identifier();
+    if(binding=="_" || binding=="int" || binding=="bool" ||
+       binding=="main" || binding=="const" || binding=="let" ||
+       binding=="set" || binding=="fnc" || binding=="return" ||
+       binding=="if" || binding=="then" || binding=="else" ||
+       binding=="do" || binding=="while" || binding=="loop" ||
+       binding=="break" || binding=="continue" ||
+       names_.contains(binding) ||
+       std::find(current_->parameters.begin(),current_->parameters.end(),binding)!=current_->parameters.end())
+      fail("invalid closed Option local name");
+    expect("=");
+    if(token_.text!="Some" && token_.text!="None" && token_.text!="if")
+      fail("closed Option status requires a constructor or lazy conditional");
+    const int subject=option_return(d+1);
+    expect(";");
+    if(!take("^")) expect("return");
+    expect("(");
+    if(!take("trap!")) expect("trap");
+    if(identifier()!=binding) fail("closed Option status requires exact local");
+    expect(")"); expect(".");
+    const bool wants_ok=take("is_ok");
+    if(!wants_ok) expect("is_err");
+    expect("("); expect(")"); expect("?");
+    const int yes=expr(d+1); require_integer(yes);
+    expect(":");
+    const int no=expr(d+1); require_integer(no);
+    expect(";");
+    // Complete body required. The whitelist excludes calls, captures,
+    // other sums/matches, ownership operations and references to the local.
+    if(token_.text!="}") fail("closed Option status requires terminal return");
+    for(const auto& node:current_->nodes)
+      if(!closed_trap_status_kind(node.kind))
+        fail("unsupported closed Option status operand");
+    const auto children=trap_status_match_children(subject,yes,no,wants_ok);
+    return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
   }
   int option_return(std::size_t d) {
     depth(d);
