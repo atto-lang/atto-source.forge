@@ -4,6 +4,7 @@ on:
     paths:
       - 'compiler/**'
       - 'tests/conditional_return_native_guest.mjs'
+      - 'tests/fixtures/scoped-settlement-truth-table.atto'
       - 'tests/conditional_selector_native_guest.mjs'
       - 'tests/fixtures/conditional-return-selector-corpus*'
       - '.github/workflows/conditional-return-native.yml'

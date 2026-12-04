@@ -133,6 +133,21 @@ try {
     canonicalPositive++;
   }
   assert.equal(canonicalPositive,10);assert.equal(canonicalNegative,10);assert.equal(canonicalLinked,20);
+  const settlement=readFileSync(new URL('./fixtures/scoped-settlement-truth-table.atto',import.meta.url));
+  assert.equal(createHash('sha1').update(Buffer.from('blob '+settlement.length+'\0','ascii')).update(settlement).digest('hex'),'b0cac57dfd9792659b47748e7d73803f661a2dfb');
+  writeFileSync(join(dir,'guest.atto'),settlement);
+  const settlementAsm=run(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')]);
+  assert.ok(settlementAsm.trim());
+  writeFileSync(join(dir,'guest.s'),settlementAsm);
+  writeFileSync(join(dir,'driver.c'),'#include <stdint.h>\nstruct outcome { int64_t value; uint64_t tag,effect; };\nextern void oresforge_entry_effect(struct outcome*);\nint main(void){struct outcome o={-1,1,1}; oresforge_entry_effect(&o); return o.value!=42 || o.tag || o.effect;}\n');
+  run('cc',['-c','guest.s','-o','guest.o']);
+  assert.equal(run('nm',['-u','guest.o']).trim(),'');
+  for(const opt of ['-O0','-O2']){
+    run('cc',['-std=c11',opt,'driver.c','guest.o','-o','guest']);
+    assert.equal(run(join(dir,'guest'),[]),'');
+  }
+  console.log('FORGE_SCOPED_SETTLEMENT_NATIVE_PASS cases=32 links=2');
+
   console.log('FORGE_CONDITIONAL_CANONICAL_PASS accepted=10 rejected=10 linked=20 blob='+blob);
   console.log('FORGE_CONDITIONAL_RETURN_PASS native='+positives+' negatives='+negatives);
 }finally{rmSync(dir,{recursive:true,force:true});}
