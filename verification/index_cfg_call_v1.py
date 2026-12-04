@@ -160,3 +160,31 @@ with tempfile.TemporaryDirectory() as directory:
         rejected=run(bad,"logical")
         need(rejected.returncode!=0 and not rejected.stdout,"unsupported signature published")
     print("FORGE_CFG_INVARIANCE assembly_pairs=3 signature_denials=2")
+
+    for flag in ("true","false"):
+        src=("fnc pick(bool enabled,int a,int b): int { return if enabled then a else b fi; }\n"
+             "fnc main(): int { return pick("+flag+",42,7); }\n")
+        unit="src/branch.atto"
+        r=run(src,unit)
+        need(r.returncode==0 and not r.stderr,r.stderr)
+        doc=json.loads(r.stdout)
+        fs={f["name"]:f for f in doc["functions"]}
+        pick,main=fs["pick"],fs["main"]
+        need(pick["params"]==["bool","int","int"],pick)
+        need(pick["blocks"][0]["ops"][0]=={"id":0,"type":"bool","op":"Argument","integer":"0"},pick)
+        need(pick["blocks"][0]["term"]["op"]=="branch",pick)
+        need(any(b["params"] for b in pick["blocks"]),pick)
+        need(main["blocks"][0]["ops"][0]=={"id":0,"type":"bool","op":"ConstantBool","boolean":flag=="true"},main)
+        need(main["blocks"][0]["ops"][-1]["op"]=="Call",main)
+        need(r.stdout==run(src,unit).stdout,"nondeterministic branch receipt")
+        facts=subprocess.run([sys.argv[1],"--index-facts-v1",str(path),unit],capture_output=True,timeout=30)
+        need(facts.returncode!=0 and not facts.stdout,"declaration profile unintentionally widened")
+    for src in [
+        "fnc pick(bool enabled,int a,int b):int{return if enabled then a else b fi;} fnc main():int{return pick(1,42,7);}",
+        "fnc main():int{return if 1 then 42 else 7 fi;}",
+        "fnc main():int{return if true then 42 else false fi;}",
+        "fnc main():int{return if true then 42 else missing fi;}",
+    ]:
+        r=run(src,"src/invalid.atto")
+        need(r.returncode!=0 and not r.stdout,"invalid conditional admitted")
+    print("FORGE_TYPED_BRANCH_CFG_PASS cases=2 negatives=4")
