@@ -31,6 +31,7 @@ int main(int argc,char** argv){
   auto legacy=parse(sources[i]), compact=parse_compact_scalar_chains(sources[i]);
   auto a=interpret_effect(legacy,{}),b=interpret_effect(compact,{});
   require(same(a,b),"interpreter divergence");
+  std::cerr<<"COMPACT_CHAIN_NODES case="<<i<<" legacy="<<count(legacy)<<" compact="<<count(compact)<<"\n";
   require(count(compact)<=count(legacy),"node count grew");
   reduced+=count(compact)<count(legacy);
   std::ofstream(dir+"/case-"+std::to_string(i)+".s")<<emit_asm(compact,Arch::X86_64);
