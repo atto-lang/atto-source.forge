@@ -27,11 +27,11 @@ permissions:
 jobs:
   host-only:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        config: [gcc, clang-sanitized]
+        config: [gcc, clang-sanitized, gcc-sanitized, clang]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -45,7 +45,6 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
-          test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object shared/oreslang/runtime/NativeTimerWheel.c)" = "$(git rev-parse HEAD:shared/oreslang/runtime/NativeTimerWheel.c)"
           test "$(git hash-object shared/oreslang/runtime/NativeTimerWheel.h)" = "$(git rev-parse HEAD:shared/oreslang/runtime/NativeTimerWheel.h)"
@@ -55,6 +54,8 @@ jobs:
           case "$CONFIG" in
             gcc) cc=gcc; flags=(-O2);;
             clang-sanitized) cc=clang; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all);;
+            gcc-sanitized) cc=gcc; flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie);;
+            clang) cc=clang; flags=(-O2);;
             *) exit 1;;
           esac
           "$cc" -std=c11 "${flags[@]}" -Wall -Wextra -Werror -pedantic -fno-builtin -Ishared verification/native_timer_wheel_lifecycle_test.c shared/oreslang/runtime/NativeTimerWheel.c -Wl,--wrap=calloc -Wl,--wrap=free -o "$RUNNER_TEMP/lifecycle"
