@@ -1,0 +1,43 @@
+name: Compact scalar chain native and model gate
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.*'
+      - 'tests/compact_scalar_chain.cpp'
+      - 'verification/compact-scalar-chain.sh'
+      - 'verification/formal/ordered-scalar-chain.smt2'
+      - 'CMakeLists.txt'
+      - '.github/workflows/compact-scalar-chain.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact native chain and solver gate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_CXX_COMPILER="$CXX" -DATTO_FORGE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/build" --target compact_scalar_chain_test --parallel 2
+          bash verification/compact-scalar-chain.sh "$RUNNER_TEMP/build"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -T:60 verification/formal/ordered-scalar-chain.smt2 | tee "$RUNNER_TEMP/proof"
+          grep -E '^(sat|unsat|unknown)$' "$RUNNER_TEMP/proof" > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --

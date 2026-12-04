@@ -20,6 +20,7 @@ constexpr std::size_t kMaxSource = 1024u * 1024u;
 constexpr std::size_t kMaxFunctions = 64;
 constexpr std::size_t kMaxNodes = 4096;
 constexpr std::size_t kMaxNodesPerFunction = 256;
+constexpr std::size_t kMaxChainOperands = 64;
 // A 64-alternative balanced equality tree needs 255 nodes before its subject
 // and lazy result arms. Keep the ordinary source budget unchanged.
 constexpr std::size_t kMaxMatcherNodesPerFunction = 512;
@@ -36,7 +37,7 @@ struct Token { std::string_view text; std::size_t offset=0; };
 // Predicate types are statically derived from verified opcode identity.
 // Scalar payloads, typed variants, and ordinary effects remain distinct.
 bool boolean_kind(Kind k) {
-  return k==Kind::BoolConditionalReturn || k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::Or || k==Kind::BooleanXor ||
+  return k==Kind::BoolConditionalReturn || k==Kind::BoolParameter || k==Kind::BoolIf || k==Kind::BoolCall || k==Kind::Boolean || k==Kind::Not || k==Kind::And || k==Kind::AndChain || k==Kind::Or || k==Kind::BooleanXor ||
          k==Kind::Less || k==Kind::LessEqual || k==Kind::Greater ||
          k==Kind::GreaterEqual || k==Kind::Equal || k==Kind::NotEqual;
 }
@@ -84,7 +85,7 @@ std::size_t source_for_formal(const Node& node,std::size_t formal) {
 }
 class Parser {
  public:
-  explicit Parser(std::string_view text) : text_(text) { next(); }
+  explicit Parser(std::string_view text,bool compact=false) : text_(text), compact_chains_(compact) { next(); }
   Module parse(bool index_root=false) {
     bool has_namespace=false;
     if(take("use")) {
@@ -131,6 +132,7 @@ class Parser {
   }
  private:
   std::string_view text_;
+  bool compact_chains_=false;
   std::size_t at_=0;
   Token token_;
   Module module_;
@@ -838,24 +840,54 @@ class Parser {
     // call binding and the independent verifier. Parser admission is already
     // charged for the original expression; the lowered tree still has its
     // original cap. Never intern or share owning children.
-    if (!matcher_profile_ && node.children.size()==2) {
+    const auto plain_int=[&](const Node& operand) {
+      switch(operand.kind) {
+        case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
+        case Kind::Add: case Kind::AddChain: case Kind::Sub: case Kind::Mul: case Kind::Div:
+        case Kind::IntegerXor: case Kind::IntegerAnd:
+        case Kind::Remainder: case Kind::Modulus: return true;
+        case Kind::Call: {
+          const auto target=names_.find(operand.name);
+          if(target==names_.end()) return false;
+          const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+          return !callee.returns_bool && !callee.returns_scalar_result && !callee.returns_scalar_option;
+        }
+        default: return false;
+      }
+    };
+    // Match legacy left-spine identity removal before cloning a compact
+    // chain. Only discard literal neutral operands; never reassociate
+    // retained expressions or remove an absorbing Boolean operand.
+    const bool was_chain=node.kind==Kind::AddChain || node.kind==Kind::AndChain;
+    if (!matcher_profile_ && was_chain) {
+      const auto operand=[&](int child)->const Node& {return source.at(static_cast<std::size_t>(child));};
+      const auto zero=[&](int child) {const auto& n=operand(child);return n.kind==Kind::Constant && n.value==0;};
+      std::vector<int> kept;
+      if(node.kind==Kind::AddChain) {
+        std::size_t first=0;
+        if(zero(node.children[0]) && plain_int(operand(node.children[1]))) first=1;
+        kept.push_back(node.children[first]);
+        for(std::size_t j=first+1;j<node.children.size();++j) {
+          // At j>=2 the original left operand was a raw Add spine.
+          if(zero(node.children[j]) && (j>=2 || plain_int(operand(kept.front())))) continue;
+          kept.push_back(node.children[j]);
+        }
+      } else {
+        const auto& first=operand(node.children[0]);
+        const bool drop=first.kind==Kind::Boolean && first.value==1 && boolean_kind(operand(node.children[1]).kind);
+        kept.assign(node.children.begin()+(drop?1:0),node.children.end());
+      }
+      if(kept.size()==1) {
+        const int out=clone_flow_expr(source,kept.front(),mapped,d+1);
+        mapped.emplace(id,out);
+        return out;
+      }
+      if(kept.size()==2) node.kind=node.kind==Kind::AddChain?Kind::Add:Kind::And;
+      node.children=std::move(kept);
+    }
+    if (!matcher_profile_ && !was_chain && node.children.size()==2) {
       const auto& left=source.at(static_cast<std::size_t>(node.children[0]));
       const auto& right=source.at(static_cast<std::size_t>(node.children[1]));
-      const auto plain_int=[&](const Node& operand) {
-        switch(operand.kind) {
-          case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
-          case Kind::Add: case Kind::Sub: case Kind::Mul: case Kind::Div:
-          case Kind::IntegerXor: case Kind::IntegerAnd:
-          case Kind::Remainder: case Kind::Modulus: return true;
-          case Kind::Call: {
-            const auto target=names_.find(operand.name);
-            if(target==names_.end()) return false;
-            const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
-            return !callee.returns_bool && !callee.returns_scalar_result && !callee.returns_scalar_option;
-          }
-          default: return false;
-        }
-      };
       int retained=-1;
       if(node.kind==Kind::Add) {
         if(left.kind==Kind::Constant && left.value==0 && plain_int(right))
@@ -1010,6 +1042,18 @@ class Parser {
   int logical_and(std::size_t d) {
     depth(d);
     int left=integer_xor(d+1);
+    if(compact_chains_ && token_.text=="&&") {
+      std::vector<int> operands{left};
+      require_boolean(left);
+      while(take("&&")) {
+        if(operands.size()>=kMaxChainOperands) fail("compact scalar chain operand budget exceeded");
+        const int right=integer_xor(d+1);
+        require_boolean(right);
+        operands.push_back(right);
+      }
+      const auto kind=operands.size()==2?Kind::And:Kind::AndChain;
+      return add(kind,0,{},std::move(operands));
+    }
     while (take("&&")) {
       require_boolean(left);
       const int right=integer_xor(d+1);
@@ -1072,11 +1116,24 @@ class Parser {
     depth(d);
     int left=term(d+1);
     while (token_.text=="+"||token_.text=="-") {
-      const bool plus=take("+");
-      if (!plus)expect("-");
-      const int right=term(d+1);
-      require_integer(left); require_integer(right);
-      left=add(plus?Kind::Add:Kind::Sub,0,{}, {left,right});
+      if(compact_chains_ && token_.text=="+") {
+        std::vector<int> operands{left};
+        require_integer(left);
+        while(take("+")) {
+          if(operands.size()>=kMaxChainOperands) fail("compact scalar chain operand budget exceeded");
+          const int right=term(d+1);
+          require_integer(right);
+          operands.push_back(right);
+        }
+        const auto kind=operands.size()==2?Kind::Add:Kind::AddChain;
+        left=add(kind,0,{},std::move(operands));
+      } else {
+        const bool plus=take("+");
+        if (!plus)expect("-");
+        const int right=term(d+1);
+        require_integer(left); require_integer(right);
+        left=add(plus?Kind::Add:Kind::Sub,0,{}, {left,right});
+      }
     }
     return left;
   }
@@ -1346,6 +1403,19 @@ struct Evaluator {
       local.value=visit(fn,n.children[0],args,depth,local);
       return visit(fn,n.children[1],args,depth,local);
     }
+    if(n.kind==Kind::AddChain||n.kind==Kind::AndChain) {
+      // A left-associated binary spine charges all operator visits before
+      // its leftmost operand. Preserve the same interpreter budget order.
+      for(std::size_t i=2;i<n.children.size();++i)
+        if(remaining--==0)throw std::runtime_error("callable execution budget exceeded");
+      auto value=visit(fn,n.children[0],args,depth,local);
+      for(std::size_t i=1;i<n.children.size();++i) {
+        if(n.kind==Kind::AndChain && !value) return 0;
+        const auto next=visit(fn,n.children[i],args,depth,local);
+        value=n.kind==Kind::AddChain?checked(Kind::Add,value,next):next;
+      }
+      return value;
+    }
     if(n.kind==Kind::Not)return !visit(fn,n.children[0],args,depth,local);
     if(n.kind==Kind::And) {
       if(!visit(fn,n.children[0],args,depth,local)) return 0;
@@ -1467,6 +1537,27 @@ struct Native {
     } else if(n.kind==Kind::Not) {
       emit_node(fn,n.children[0]);
       out<<"  xorq $1, %rax\n";
+    } else if(n.kind==Kind::AddChain) {
+      // The chain owns its operands, and its own stack slot is the running
+      // accumulator. A later call cannot clobber it. Check each prefix sum.
+      emit_node(fn,n.children[0]);
+      out<<"  movq %rax, "<<value_slot(index)<<"\n";
+      for(std::size_t i=1;i<n.children.size();++i) {
+        emit_node(fn,n.children[i]);
+        out<<"  movq "<<value_slot(index)<<", %rax\n"
+           <<"  addq "<<value_slot(n.children[i])<<", %rax\n"
+           <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::Overflow)<<", %r9d\n"
+           <<"  jo "<<effect_target<<"\n"
+           <<"  movq %rax, "<<value_slot(index)<<"\n";
+      }
+    } else if(n.kind==Kind::AndChain) {
+      const auto tag=label++;
+      emit_node(fn,n.children[0]);
+      for(std::size_t i=1;i<n.children.size();++i) {
+        out<<"  cmpq $0, %rax\n  je .Lores_logical_end_"<<tag<<"\n";
+        emit_node(fn,n.children[i]);
+      }
+      out<<".Lores_logical_end_"<<tag<<":\n";
     } else if(n.kind==Kind::And||n.kind==Kind::Or) {
       const auto tag=label++;
       emit_node(fn,n.children[0]);
@@ -1675,6 +1766,12 @@ Module parse(std::string_view source) {
   oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source).parse();
 }
+Module parse_compact_scalar_chains(std::string_view source) {
+  if(source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
+  oresforge::source::validate_utf8(source);
+  oresforge::source::reject_unlowered_topic_publish(source);
+  return Parser(source,true).parse();
+}
 Module parse_index_root(std::string_view source) {
   if(source.size()>kMaxSource) throw std::runtime_error("callable source budget exceeded");
   oresforge::source::validate_utf8(source);
@@ -1748,7 +1845,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -1764,6 +1861,11 @@ void verify(const Module& m) {
       if(n.kind==Kind::Constant||n.kind==Kind::Boolean||n.kind==Kind::Parameter||n.kind==Kind::BoolParameter||n.kind==Kind::Local||n.kind==Kind::IntLocal||n.kind==Kind::None||n.kind==Kind::OptionPayload||n.kind==Kind::ResultPayload)size=0;
       else if(n.kind==Kind::Not||n.kind==Kind::Trap||n.kind==Kind::Some||n.kind==Kind::Ok)size=1;
       else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf||n.kind==Kind::OptionMatch||n.kind==Kind::ResultMatch)size=3;
+      else if(n.kind==Kind::AddChain||n.kind==Kind::AndChain) {
+        if(n.children.size()<3||n.children.size()>kMaxChainOperands||n.value!=0)
+          throw std::runtime_error("invalid compact scalar chain shape");
+        size=n.children.size();
+      }
       else if(n.kind==Kind::ConditionalReturn||n.kind==Kind::BoolConditionalReturn) {
         if(n.children.size()<2||n.children.size()>66||n.value!=0)
           throw std::runtime_error("invalid conditional return shape");
@@ -1853,6 +1955,13 @@ void verify(const Module& m) {
         if(n.kind==Kind::BoolIf) {
           if(!child_bool(1)||!child_bool(2)) throw std::runtime_error("Boolean conditional requires bool arms");
         } else if(child_bool(1)||child_bool(2)) throw std::runtime_error("conditional branch is not int");
+      } else if(n.kind==Kind::AddChain||n.kind==Kind::AndChain) {
+        const bool want_bool=n.kind==Kind::AndChain;
+        for(std::size_t j=0;j<n.children.size();++j) {
+          const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[j])).kind;
+          if(child_bool(j)!=want_bool||option_kind(k)||result_kind(k)||k==Kind::BindResult)
+            throw std::runtime_error("invalid compact scalar chain operand type");
+        }
       } else if(n.kind==Kind::And||n.kind==Kind::Or) {
         if(!child_bool(0)||!child_bool(1))
           throw std::runtime_error("condition_not_bool: logical operands require bool");
