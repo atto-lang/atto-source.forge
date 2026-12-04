@@ -85,6 +85,11 @@ ArithmeticResult interpret_result(const Module& program, std::span<const std::in
 ScalarOption interpret_option(const Module& program, std::span<const std::int64_t> args);
 ScalarOutcome interpret_effect(const Module& program, std::span<const std::int64_t> args);
 std::string emit_asm(const Module& program, Arch arch);
+// Opt-in x86-64 main():int artifact. Its only public entry takes
+// (ScalarOutcome* out, uintptr_t trusted_usable_stack_floor), returns 0 on
+// execution or 1 on stack admission denial (out unchanged). Host must supply
+// the real current carrier's floor and reserve; this is not OS isolation.
+std::string emit_stack_guarded_asm(const Module& program, Arch arch);
 // Trusted host-only assembler adapter; must deterministically assemble the
 // supplied exact x86-64 assembly with immutable toolchain/options. No guest
 // authority. All objects must be linked together; no persistent storage.

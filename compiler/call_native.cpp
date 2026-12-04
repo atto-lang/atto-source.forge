@@ -2,6 +2,7 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -1595,6 +1596,29 @@ struct Native {
        <<".Lores_return_variant:\n  xorl %eax, %eax\n  xorl %r9d, %r9d\n  leave\n  ret\n"
        <<".section .note.GNU-stack,\"\",@progbits\n";
   }
+  // The guarded artifact exports only this entry. The host supplies the
+  // trusted usable stack floor (guard area + host reserve already excluded).
+  // RSP is sampled before any push or callee entry. The envelope includes
+  // the legacy wrapper overhead and is conservative relative to this RSP.
+  std::string build_stack_guarded(std::size_t required) {
+    out<<".text\n.globl oresforge_entry_stack_checked_v1\n"
+       <<".type oresforge_entry_stack_checked_v1, @function\n"
+       <<"oresforge_entry_stack_checked_v1:\n"
+       <<"  testq %rdi, %rdi\n  je .Lores_stack_denied\n"
+       <<"  testq %rsi, %rsi\n  je .Lores_stack_denied\n"
+       <<"  cmpq %rsi, %rsp\n  jb .Lores_stack_denied\n"
+       <<"  movq %rsp, %rax\n  subq %rsi, %rax\n"
+       <<"  cmpq $"<<required<<", %rax\n  jb .Lores_stack_denied\n"
+       <<"  pushq %rdi\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n"
+       <<"  popq %r10\n  movq %rax, 0(%r10)\n  movq %rdx, 8(%r10)\n  movq %r9, 16(%r10)\n"
+       <<"  xorl %eax, %eax\n  ret\n"
+       <<".Lores_stack_denied:\n  movl $1, %eax\n  ret\n"
+       <<".size oresforge_entry_stack_checked_v1, .-oresforge_entry_stack_checked_v1\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build() {
     emit_entry();
     for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
@@ -1973,6 +1997,17 @@ std::string emit_asm(const Module& m,Arch arch) {
     throw std::runtime_error("native callable backend currently supports x86_64 only");
   verify(m);
   return Native{m}.build();
+}
+std::string emit_stack_guarded_asm(const Module& m,Arch arch) {
+  if(arch!=Arch::X86_64)
+    throw std::runtime_error("E_FORGE_STACK_PROFILE: x86_64 only");
+  verify(m);
+  const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(!entry.parameters.empty() || entry.returns_bool || entry.returns_scalar_option || entry.returns_scalar_result)
+    throw std::runtime_error("E_FORGE_STACK_PROFILE: requires main(): int");
+  // The estimator rejects graph shapes outside its verified scalar envelope.
+  const auto required=native_stack_envelope(m);
+  return Native{m}.build_stack_guarded(required);
 }
 
 // Separate assembly generated only at compiler-owned function boundaries.
