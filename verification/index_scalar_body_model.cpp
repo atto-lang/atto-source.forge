@@ -20,12 +20,13 @@ int main(){
     std::string result="sentinel";
     if(!body_facts(m,f,"relay/2",result)) return 1;
     std::cout<<"CASE "<<a<<" "<<b<<"\n"<<result;
-    for(int mode=0;mode<4;++mode){
+    for(int mode=0;mode<5;++mode){
       auto bad=f;
       if(mode==0)bad.nodes.back().actual_labels={"a","b"};
       if(mode==1)bad.nodes.back().formal_sources={1,0};
       if(mode==2)bad.nodes.back().callee=-1;
       if(mode==3)bad.nodes[y].kind=Kind::Call;
+      if(mode==4)bad.nodes.back().trailing_immediates={7};
       result="sentinel";
       if(body_facts(m,bad,"relay/2",result)||result!="sentinel")return 2;
     }
@@ -45,5 +46,5 @@ int main(){
       if(body_facts(m,bad,"relay/2",result)||result!="sentinel")return 4;
     }
   }
-  std::cerr<<"900 call cases, 30 return cases, 3690 denial controls\n";
+  std::cerr<<"900 call cases, 30 return cases, 4590 denial controls\n";
 }

@@ -37,4 +37,4 @@ for line in result.stdout.splitlines():
     else:rows.append(json.loads(line))
 finish()
 if seen!=set(product(range(30),repeat=2))|{(a,) for a in range(30)}:raise RuntimeError('incomplete')
-print('FORGE_EXACT_HEADER_MODEL_PASS call_cases=900 return_cases=30 denial_controls=3690')
+print('FORGE_EXACT_HEADER_MODEL_PASS call_cases=900 return_cases=30 denial_controls=4590')

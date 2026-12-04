@@ -1,5 +1,6 @@
 #include "compiler/frontend.hpp"
 #include "compiler/readonly_native.hpp"
+#include "compiler/sequence_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/index_declarations_v1.hpp"
@@ -28,6 +29,36 @@ int main(int argc,char** argv) {
   try {
     // Report failed publication (e.g. read-only stdout) as compilation failure.
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+    for (int i=1;i<argc;++i) {
+      if (std::string_view(argv[i])!="--venv-compiler-facts-v1") continue;
+      if (argc!=2) throw std::runtime_error("--venv-compiler-facts-v1 must be used alone");
+#if defined(__x86_64__) || defined(_M_X64)
+      const char* arch="x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+      const char* arch="aarch64";
+#else
+      const char* arch="unknown";
+#endif
+#if defined(__linux__)
+      const char* os="linux";
+#elif defined(__APPLE__)
+      const char* os="macos";
+#elif defined(_WIN32)
+      const char* os="windows";
+#else
+      const char* os="unknown";
+#endif
+      std::cout<<"atto-compiler-facts-v1\nbackend=forge\nversion="
+#ifdef ATTO_FORGE_BUILD_VERSION
+               <<ATTO_FORGE_BUILD_VERSION
+#else
+               <<"unverified"
+#endif
+               <<"\ncompiler_host_arch="<<arch<<"\ncompiler_host_os="<<os
+               <<"\noutput_family=native-assembly-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n";
+      std::cout.flush();
+      return 0;
+    }
     auto optimization = oresforge::cli::parse_optimization_options(argc, argv);
     argc = static_cast<int>(optimization.positional.size());
     argv = optimization.positional.data();
@@ -43,26 +74,12 @@ int main(int argc,char** argv) {
     // source digest and logical unit to these compiler-issued declarations.
     if (argc==3 && std::string(argv[1])=="index-declaration-rows-v1") {
       const auto source=read_file(argv[2]);
-      if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string::npos)
-        throw std::runtime_error("invalid exact-byte source");
-      const auto program=oresforge::calls::parse_index_root(source);
-      const auto& main=program.functions.at(static_cast<std::size_t>(program.entry));
-      if(!main.parameters.empty() || main.returns_bool || main.returns_scalar_option || main.returns_scalar_result)
-        throw std::runtime_error("index profile requires main(): int");
-      const auto identifier=[](std::string_view text) {
-        const auto first=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||c=='_';};
-        if(text.empty()||text.size()>128||!first(text.front()))return false;
-        for(char c:text)if(!first(c)&&!(c>='0'&&c<='9'))return false;
-        return true;
-      };
+      const auto program=oresforge::index_facts::checked_declarations(source);
       std::ostringstream rows;
       for(const auto& fn:program.functions) {
-        if(!identifier(fn.name)||fn.returns_scalar_option||fn.returns_scalar_result)
-          throw std::runtime_error("unsupported index declaration");
         rows<<"F\t"<<fn.name<<'\t'<<fn.parameters.size()<<'\t'
             <<(fn.returns_bool?"bool":"int")<<'\n';
         for(const auto& p:fn.parameters) {
-          if(!identifier(p))throw std::runtime_error("unsupported parameter identity");
           rows<<"P\t"<<p<<'\n';
         }
       }
@@ -141,6 +158,20 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    // Explicit bounded sequence guest lane; leave existing callable profile unchanged.
+    if (argc==4 && (std::string(argv[1])=="emit-sequence-asm" || std::string(argv[1])=="emit-sequence-heap32-asm-v1")) {
+      std::cout<<oresforge::sequence_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]),std::string(argv[1])=="emit-sequence-heap32-asm-v1");
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-stack-guarded-call-asm-v1") {
+      const auto arch=oresforge::parse_arch(argv[2]);
+      const auto program=oresforge::calls::parse(read_file(argv[3]));
+      const auto assembly=oresforge::calls::emit_stack_guarded_asm(program,arch);
+      std::cout<<assembly;
+      std::cout.flush();
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-call-asm") {
       const auto arch=oresforge::parse_arch(argv[2]);
       auto program=oresforge::calls::parse(read_file(argv[3]));
@@ -211,7 +242,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';

@@ -1,0 +1,27 @@
+name: Actual cleanup DAG independent path oracle
+on:
+  pull_request:
+    paths: ['compiler/native_cleanup_dag_bound.hpp','compiler/native_stack_envelope.hpp','tests/native_cleanup_dag_path_oracle.cpp','.github/workflows/native-cleanup-dag-path.yml']
+  push:
+    branches: [main]
+    paths: ['compiler/native_cleanup_dag_bound.hpp','compiler/native_stack_envelope.hpp','tests/native_cleanup_dag_path_oracle.cpp','.github/workflows/native-cleanup-dag-path.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          for cc in g++ clang++; do
+            "$cc" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all tests/native_cleanup_dag_path_oracle.cpp -o "$RUNNER_TEMP/oracle"
+            timeout 180 "$RUNNER_TEMP/oracle" | tee "$RUNNER_TEMP/result"
+            grep -E '^CLEANUP_DAG_PATH_ORACLE_PASS cases=98304 budget_denials=98304 paths=[1-9][0-9]* malformed=4$' "$RUNNER_TEMP/result"
+          done
+          git diff --exit-code HEAD --
