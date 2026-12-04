@@ -14,7 +14,8 @@ a = p.parse_args()
 root = pathlib.Path(__file__).resolve().parents[1]
 flags = ['-Wall', '-Wextra', '-Wpedantic', '-Werror', '-O1' if a.sanitize else '-O2']
 if a.sanitize:
-    flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer']
+    flags += ['-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie']
+link_flags = ['-no-pie'] if a.sanitize else []
 
 def run(cmd):
     return subprocess.run(cmd, check=True, timeout=30, cwd=root)
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory() as tmp:
     work = pathlib.Path(tmp)
     emitter = work / 'emitter'
     heap = work / 'heap.o'
-    run([a.cxx, '-std=c++20', *flags, '-I.', 'compiler/actor_source.cpp',
+    run([a.cxx, '-std=c++20', *flags, *link_flags, '-I.', 'compiler/actor_source.cpp',
          'verification/scalar_actor_stage0_emit.cpp', '-o', str(emitter)])
     run([a.cc, '-std=c11', *flags, '-c', 'runtime/arena/ActorOwnedI64Heap.c', '-o', str(heap)])
     def source(initial, op):
@@ -32,6 +33,20 @@ with tempfile.TemporaryDirectory() as tmp:
         return f'define actor Counter as state {{ let int total: {initial}; }} receive(int msg) -> int :: return state_w(|s| -> {{ s.total = s.total {op} msg; return s.total; }}); end end\n'
     def read_source():
         return 'define actor Counter as state { let int total: 42; } receive(int msg) -> int :: return state_ro(|s| -> s.total); end end\n'
+    def boundary(cpp, label, initial, expected, overflow, protected, readonly, mutation=False):
+        binary = work / (label + '-fuel-boundary')
+        macros = [f'-D{k}={v}' for k,v in zip(
+            ['INITIAL','EXPECTED','OVERFLOW_INPUT','PROTECTED','READ_ONLY'],
+            [initial,expected,overflow,int(protected),int(readonly)])]
+        run([a.cxx, '-std=c++20', *flags, *link_flags, '-pthread', '-I.', *macros,
+             str(cpp), str(heap), 'runtime/scalar_actor.cpp',
+             'verification/scalar_actor_stage0_fuel_boundary.cpp', '-o', str(binary)])
+        if not mutation:
+            run([str(binary)])
+        else:
+            got = subprocess.run([str(binary)], capture_output=True, timeout=10)
+            if got.returncode != 1 or b'EMITTED_FUEL_BOUNDARY_FAIL' not in got.stderr or b'ERROR: AddressSanitizer' in got.stderr or b'runtime error:' in got.stderr:
+                raise RuntimeError('mutation was not rejected by semantic witness: ' + label)
     for label, initial, op, expected in [('add', 37, '+', [39,38,42,40,'INT64_MAX']),
                                           ('sub', 47, '-', [45,46,42,44,'INT64_MIN']),
                                           ('sealed_add', 37, '+', [39,38,42,40,'INT64_MAX']),
@@ -43,9 +58,10 @@ with tempfile.TemporaryDirectory() as tmp:
             subprocess.run([str(emitter), str(src)], stdout=out, check=True, timeout=10)
         binary = work / label
         macros = [f'-D{k}={v}' for k,v in zip(['FIRST','PEER_FIRST','SECOND','PEER_SECOND','OVERFLOW_INPUT'],expected)]
-        run([a.cxx, '-std=c++20', *flags, '-pthread', '-I.', *macros, str(cpp), str(heap),
+        run([a.cxx, '-std=c++20', *flags, *link_flags, '-pthread', '-I.', *macros, str(cpp), str(heap),
              'runtime/scalar_actor.cpp', 'verification/scalar_actor_stage0_guest.cpp', '-o', str(binary)])
         run([str(binary)])
+        boundary(cpp, label, initial, expected[0], expected[4], label.startswith('sealed_'), False)
     # Read-only compiled callback is exercised with the same real actor heap.
     src = work / 'sealed_read.atto'
     src.write_text(read_source(), encoding='ascii')
@@ -53,9 +69,21 @@ with tempfile.TemporaryDirectory() as tmp:
     with cpp.open('wb') as out:
         subprocess.run([str(emitter), str(src)], stdout=out, check=True, timeout=10)
     binary = work / 'sealed_read'
-    run([a.cxx, '-std=c++20', *flags, '-pthread', '-I.', str(cpp), str(heap),
+    run([a.cxx, '-std=c++20', *flags, *link_flags, '-pthread', '-I.', str(cpp), str(heap),
          'runtime/scalar_actor.cpp', 'verification/scalar_actor_stage0_read_guest.cpp', '-o', str(binary)])
     run([str(binary)])
+    boundary(cpp, 'sealed_read', 42, 42, 0, True, True)
+    # Remove each charge independently from actual compiler output. The
+    # semantic test must reject the mutant, not merely fail to build it.
+    original = (work / 'sealed_add.cpp').read_text(encoding='ascii')
+    for name, charge in [('missing-init','  frames.admit_bounded_callback(frames.current_turn());'),
+                         ('missing-handler','  frames.admit_bounded_callback(token);')]:
+        if original.count(charge)!=1:
+            raise RuntimeError('unexpected emitted charge inventory')
+        mutant = work / (name + '.cpp')
+        mutant.write_text(original.replace(charge, ''), encoding='ascii')
+        boundary(mutant, name, 37, 39, 'INT64_MAX', True, False, mutation=True)
+    print('EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2')
     # The canonical aliases must emit byte-identical native code, not just
     # coincidentally produce the same scalar result.
     alias_cases = [
@@ -149,7 +177,7 @@ int main(int argc, char** argv) {
 }
 ''', encoding='ascii')
     binary = work / 'sealed_heap_probe'
-    run([a.cc, '-std=c11', *flags, '-I.', str(probe), str(heap), '-o', str(binary)])
+    run([a.cc, '-std=c11', *flags, *link_flags, '-I.', str(probe), str(heap), '-o', str(binary)])
     run([str(binary), 'ok'])
     for mode in ('field-read','field-write','slot-read','slot-write','slot-borrow',
                  'slot-borrow-mut','slot-drop','readonly-write','shared-conflict',
