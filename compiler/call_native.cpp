@@ -19,6 +19,9 @@ constexpr std::size_t kMaxSource = 1024u * 1024u;
 constexpr std::size_t kMaxFunctions = 64;
 constexpr std::size_t kMaxNodes = 4096;
 constexpr std::size_t kMaxNodesPerFunction = 256;
+// A 64-alternative balanced equality tree needs 255 nodes before its subject
+// and lazy result arms. Keep the ordinary source budget unchanged.
+constexpr std::size_t kMaxMatcherNodesPerFunction = 512;
 constexpr std::size_t kMaxDepth = 128;
 constexpr std::size_t kMaxStackDepth = 128;
 constexpr std::size_t kEntryArgs = 4;
@@ -88,6 +91,11 @@ class Parser {
       expect("namespace"); (void)identifier(); expect(";");
       has_namespace=true;
     }
+    if(token_.text=="const" && peek_next()=="Pattern") {
+      if(index_root) fail("index profile does not retain Pattern descriptor identity");
+      matcher_profile_=true;
+      while(token_.text=="const") read_pattern_constant();
+    }
     while (!token_.text.empty()) {
       if(token_.text=="use" || token_.text=="namespace")
         fail(has_namespace?"FORGE_NAMESPACE_DUPLICATE: duplicate file header":
@@ -126,6 +134,9 @@ class Parser {
   Token token_;
   Module module_;
   std::map<std::string,int> names_;
+  bool matcher_profile_=false;
+  struct MatcherDescriptor { bool array; std::vector<std::vector<std::int64_t>> elements; };
+  std::map<std::string,MatcherDescriptor> matcher_constants_;
   std::size_t node_count_=0;
   Function* current_=nullptr;
   std::string local_name_;
@@ -225,7 +236,7 @@ class Parser {
       if(at_<text_.size() && text_[at_]=='=') ++at_;
     } else if (c=='^' && at_<text_.size() && text_[at_]=='^') {
       ++at_;
-    } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos) {
+    } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos && !(matcher_profile_ && c=='|')) {
       at_=begin;
       fail("invalid character");
     }
@@ -258,6 +269,7 @@ class Parser {
   std::string identifier() {
     if (token_.text.empty() || !letter(token_.text[0])) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
+    if(matcher_constants_.contains(std::string(token_.text))) fail("compile-time Pattern cannot escape or be shadowed");
     if (token_.text=="return?" || token_.text=="return?=")
       fail("conditional return marker is statement-only");
     const std::string result(token_.text);
@@ -265,7 +277,7 @@ class Parser {
     return result;
   }
   int add(Kind kind,std::int64_t value=0,std::string name={},std::vector<int> children={}) {
-    if (++node_count_>kMaxNodes || current_->nodes.size()>=kMaxNodesPerFunction)
+    if (++node_count_>kMaxNodes || current_->nodes.size()>=(matcher_profile_?kMaxMatcherNodesPerFunction:kMaxNodesPerFunction))
       fail("callable AST node budget exceeded");
     const int idx=static_cast<int>(current_->nodes.size());
     current_->nodes.push_back({kind,value,std::move(name),std::move(children),-1});
@@ -464,7 +476,109 @@ class Parser {
     if(yes<0||no<0)fail("nonexhaustive Boolean match");
     return add(Kind::If,0,{}, {subject,yes,no});
   }
+  std::int64_t matcher_literal() {
+    const auto [is_bool,value]=conditional_literal();
+    if(is_bool)fail("matcher requires signed i64 literal");
+    return value;
+  }
+  std::vector<std::int64_t> read_matcher_descriptor(const std::string& declaring) {
+    if(take("on"))return {matcher_literal()};
+    expect("match"); expect("|");
+    const auto parameter=identifier();
+    if(parameter=="_" || parameter=="Pattern" || parameter==declaring ||
+       parameter=="fnc" || parameter=="const" || parameter=="return" || parameter=="int" || parameter=="bool")
+      fail("reserved or shadowed matcher parameter");
+    expect("|");expect("->");
+    std::vector<std::int64_t> values;
+    do {
+      if(values.size()>=64)fail("matcher alternatives exceed 64");
+      if(token_.text!=parameter)fail("matcher must compare its own subject");
+      next();
+      if(!take("eq") && !take("=="))fail("matcher requires exact integer equality");
+      const auto value=matcher_literal();
+      if(std::find(values.begin(),values.end(),value)!=values.end())fail("duplicate matcher alternative");
+      values.push_back(value);
+    }while(take("||"));
+    return values;
+  }
+  void read_pattern_constant() {
+    expect("const");expect("Pattern");
+    const bool array=take("[");if(array)expect("]");
+    const auto name=identifier();
+    if(name=="_"||name=="Pattern"||name=="main"||name=="int"||name=="bool"||name=="fnc"||name=="const"||name=="return"||
+       matcher_constants_.size()>=128)fail("reserved or excessive Pattern name");
+    expect("=");
+    MatcherDescriptor desc{array,{}};
+    if(array)expect("[");
+    do {
+      if(desc.elements.size()>=64)fail("Pattern array exceeds 64");
+      desc.elements.push_back(read_matcher_descriptor(name));
+    }while(array&&take(","));
+    if(array)expect("]");
+    expect(";");
+    matcher_constants_.emplace(name,std::move(desc));
+  }
+  int matcher_membership(int subject,const std::vector<std::int64_t>& values,std::size_t lo,std::size_t hi) {
+    if(hi-lo==1) {
+      const int read=add(Kind::IntLocal,subject);
+      const int literal=add(Kind::Constant,values[lo]);
+      return add(Kind::Equal,0,{}, {read,literal});
+    }
+    const auto mid=lo+(hi-lo)/2;
+    const int left=matcher_membership(subject,values,lo,mid);
+    const int right=matcher_membership(subject,values,mid,hi);
+    return add(Kind::Or,0,{}, {left,right});
+  }
+  int finite_matcher(std::size_t d) {
+    depth(d);
+    expect("<");expect("int");expect(">");
+    const int subject=expr(d+1);require_integer(subject);
+    expect("over");
+    std::vector<std::pair<int,int>> arms;
+    std::vector<std::int64_t> seen;
+    int fallback=-1;
+    while(fallback<0) {
+      if(take("_")) {
+        expect("->");
+        fallback=expr(d+1);require_integer(fallback);
+        take(";");
+        expect("end");
+        break;
+      }
+      if(arms.size()>=64)fail("matcher arm limit");
+      std::vector<std::int64_t> values;
+      if(take("on"))values={matcher_literal()};
+      else {
+        const auto found=matcher_constants_.find(std::string(token_.text));
+        if(found==matcher_constants_.end())fail("unknown matcher descriptor or missing fallback");
+        next();
+        std::size_t index=0;
+        if(found->second.array) {
+          expect("[");
+          const auto n=matcher_literal();
+          expect("]");
+          if(n<0||static_cast<std::uint64_t>(n)>=found->second.elements.size())fail("matcher index out of range");
+          index=static_cast<std::size_t>(n);
+        }
+        values=found->second.elements.at(index);
+      }
+      for(auto v:values) {
+        if(std::find(seen.begin(),seen.end(),v)!=seen.end())fail("overlapping matcher arm");
+        seen.push_back(v);
+      }
+      expect("->");
+      const int value=expr(d+1);require_integer(value);
+      const int test=matcher_membership(subject,values,0,values.size());
+      arms.emplace_back(test,value);
+      if(!take(","))expect(";");
+    }
+    if(arms.empty())fail("matcher requires nonfallback arm");
+    for(auto it=arms.rbegin();it!=arms.rend();++it)
+      fallback=add(Kind::If,0,{}, {it->first,it->second,fallback});
+    return add(Kind::BindInt,0,{}, {subject,fallback});
+  }
   int scalar_match(std::size_t d) {
+    if(matcher_profile_)return finite_matcher(d+1);
     depth(d);
     if(!take("<"))return closed_bool_match(d+1);
     expect("int");expect(">");
@@ -1523,7 +1637,7 @@ void verify(const Module& m) {
       throw std::runtime_error("invalid callable formal type inventory");
     if(fi==static_cast<std::size_t>(m.entry)&&std::any_of(fn.boolean_parameters.begin(),fn.boolean_parameters.end(),[](bool b){return b;}))
       throw std::runtime_error("Boolean entry parameter requires explicit int adapter");
-    if(fn.nodes.empty() || fn.nodes.size()>kMaxNodesPerFunction)
+    if(fn.nodes.empty() || fn.nodes.size()>kMaxMatcherNodesPerFunction)
       throw std::runtime_error("invalid callable function body");
     total+=fn.nodes.size();
     if(total>kMaxNodes)throw std::runtime_error("callable AST node budget exceeded");
