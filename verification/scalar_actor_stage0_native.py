@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if original.count(charge)!=1:
             raise RuntimeError('unexpected emitted charge inventory')
         mutant = work / (name + '.cpp')
-        mutant.write_text(original.replace(charge, ''), encoding='ascii')
+        mutant.write_text(original.replace(charge, '  (void)frames;'), encoding='ascii')
         boundary(mutant, name, 37, 39, 'INT64_MAX', True, False, mutation=True)
     print('EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2')
     # The canonical aliases must emit byte-identical native code, not just
