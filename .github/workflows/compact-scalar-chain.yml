@@ -6,6 +6,7 @@ on:
       - 'tests/compact_scalar_chain.cpp'
       - 'verification/compact-scalar-chain.sh'
       - 'verification/formal/ordered-scalar-chain.smt2'
+      - 'verification/formal/ordered-and-neutral-prefix.smt2'
       - 'CMakeLists.txt'
       - '.github/workflows/compact-scalar-chain.yml'
 permissions:
@@ -40,4 +41,6 @@ jobs:
           grep -E '^(sat|unsat|unknown)$' "$RUNNER_TEMP/proof" > "$RUNNER_TEMP/actual"
           printf '%s\n' unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          z3 -T:60 verification/formal/ordered-and-neutral-prefix.smt2 | tee "$RUNNER_TEMP/prefix-proof"
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/prefix-proof"
           git diff --exit-code HEAD --

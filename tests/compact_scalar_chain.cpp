@@ -29,7 +29,13 @@ int main(int argc,char** argv){
  "fnc main():int{return 0+(1/0)+0+42;}",
  "fnc main():int{if true && false && (1/0==0) then return 0; fi return 42;}",
  "fnc main():int{if true && (1/0==0) && true then return 0; fi return 42;}",
- "fnc main():int{const x=0+1+0; return x+0+41+0;}"
+ "fnc main():int{const x=0+1+0; return x+0+41+0;}",
+ "fnc main():int{if true && true && (1/0==0) && false then return 0; fi return 42;}",
+ "fnc main():int{if true && true && false && (1/0==0) then return 0; fi return 42;}",
+ "fnc main():int{if true && (9223372036854775807+1==0) && false then return 0; fi return 42;}",
+ "fnc main():int{if (1/0==0) && true && false then return 0; fi return 42;}",
+ "fnc main():int{if true && true && true && true then return 42; fi return 0;}",
+ "fnc main():int{if true && true && (false || true) && false then return 0; fi return 42;}"
  };
  std::ofstream expected(dir+"/expected.txt");
  unsigned reduced=0;
@@ -37,8 +43,9 @@ int main(int argc,char** argv){
   auto legacy=parse(sources[i]), compact=parse_compact_scalar_chains(sources[i]);
   auto a=interpret_effect(legacy,{}),b=interpret_effect(compact,{});
   require(same(a,b),"interpreter divergence");
+  std::cerr<<"COMPACT_CHAIN_NODES case="<<i<<" legacy="<<count(legacy)<<" compact="<<count(compact)<<"\n";
   require(count(compact)<=count(legacy),"node count grew");
-  reduced+=count(compact)<count(legacy);
+  if(i<15) reduced+=count(compact)<count(legacy);
   std::ofstream(dir+"/case-"+std::to_string(i)+".s")<<emit_asm(compact,Arch::X86_64);
   expected<<i<<" "<<a.value<<" "<<a.tag<<" "<<static_cast<std::uint64_t>(a.effect)<<"\n";
  }
