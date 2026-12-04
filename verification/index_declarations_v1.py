@@ -102,3 +102,26 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "body-not-exported" in next(r for r in rows if r["kind"]=="function" and r["id"]=="g/1")["gaps"]
     assert all(r["kind"]=="binding" for r in rows if r.get("fn")=="g/1")
 print("FORGE_INDEX_SCALAR_BODY_V1_PASS")
+
+with tempfile.TemporaryDirectory() as tmp:
+    source=pathlib.Path(tmp)/"local.atto"
+    source.write_text("fnc main(): int { val int x = 10; val int y = x + x; return y; }\n",encoding="utf-8")
+    before=run("emit-call-asm","x86_64",source)
+    if before.returncode: raise RuntimeError(before.stderr)
+    out=run("--index-facts-v1",source,"logical")
+    if out.returncode: raise RuntimeError(out.stderr)
+    rows=[json.loads(line) for line in out.stdout.splitlines()]
+    body=rows[2:]
+    if len(body)!=9: raise RuntimeError(body)
+    if sum(r["kind"]=="ref" and r["binding"]=="main/0#x@0" and r["access"]=="read" for r in body)!=2: raise RuntimeError(body)
+    if [(r["dst"],r["src"],r["rel"]) for r in body if r["kind"]=="flow"] != [("main/0#y@0","main/0#x@0","DERIVED_FROM"),("main/0#return","main/0#y@0","COPIED_FROM")]: raise RuntimeError(body)
+    if before.stdout!=run("emit-call-asm","x86_64",source).stdout: raise RuntimeError("assembly changed")
+    if out.stdout!=run("--index-facts-v1",source,"logical").stdout: raise RuntimeError("nondeterministic facts")
+    # A late unsupported conditional must not leak earlier local facts.
+    source.write_text("fnc main(): int { val int x = 10; return if true then x else 2 fi; }",encoding="utf-8")
+    out=run("--index-facts-v1",source,"logical")
+    if out.returncode==0:
+        rows=[json.loads(line) for line in out.stdout.splitlines()]
+        if len(rows)!=2 or "body-not-exported" not in rows[1]["gaps"]: raise RuntimeError(rows)
+    elif out.stdout: raise RuntimeError("denied source leaked facts")
+print("FORGE_IMMUTABLE_LOCAL_LINEAGE_PASS")

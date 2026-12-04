@@ -95,6 +95,7 @@ class Parser {
  public:
   explicit Parser(std::string_view text,bool compact=false) : text_(text), compact_chains_(compact) { next(); }
   Module parse(bool index_root=false) {
+    retain_index_names_=index_root;
     bool has_namespace=false;
     if(take("use")) {
       if(index_root) fail("index profile does not retain namespace identity");
@@ -141,6 +142,7 @@ class Parser {
  private:
   std::string_view text_;
   bool compact_chains_=false;
+  bool retain_index_names_=false;
   std::size_t at_=0;
   Token token_;
   Module module_;
@@ -676,6 +678,7 @@ class Parser {
     int yes=-1, no=-1, after=-1;
     bool returning=false, falls=false;
     bool conditional_return=false, binding=false;
+    std::string binding_name{};
     std::vector<std::pair<bool,std::int64_t>> selectors{};
   };
   bool flow_boundary() const {
@@ -728,6 +731,7 @@ class Parser {
       require_integer(flow.expression);
       expect(";");
       flow.binding=true;
+      if(retain_index_names_)flow.binding_name=name;
       if(flow_boundary()) fail("immutable local requires terminal continuation");
       int_locals_.emplace(name,flow.expression);
       flow.after=parse_flow(flows,d+1,allow_bindings);
@@ -957,7 +961,9 @@ class Parser {
         return add(kind,0,{},std::move(children));
       }
       const int suffix=lower_flow(flows,source,flow.after,continuation,d+1,mapped);
-      return add(Kind::BindInt,0,{}, {expression,suffix});
+      const int bind=add(Kind::BindInt,0,{}, {expression,suffix});
+      if(retain_index_names_&&!flow.binding_name.empty())current_->index_local_names.emplace(bind,flow.binding_name);
+      return bind;
     }
     if(flow.after>=0) continuation.push_back(flow.after);
     if(flow.conditional_return) {
