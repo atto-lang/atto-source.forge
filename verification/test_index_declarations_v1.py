@@ -103,9 +103,15 @@ def compiler_test(compiler):
             if a != b or a[0]["unit"] != unit:
                 raise RuntimeError(("native/adapter mismatch", unit))
         assert subprocess.check_output(command, timeout=30) == before
-        for bad in (b"fnc main():int{return missing();}",
+        # A checked bool formal must not be reported as an int by either route.
+        for bad in (b"fnc flag(bool x):bool{return x;} fnc main():int{return 0;}",
+                    b"fnc main():int{return missing();}",
                     b"use namespace demo; fnc main():int{return 0;}"):
             src.write_bytes(bad)
+            for args in (("--index-facts-v1",str(src),"main.atto"),("index-declaration-rows-v1",str(src))):
+                rejected=subprocess.run([str(compiler.resolve()),*args],capture_output=True,timeout=30)
+                if rejected.returncode==0 or rejected.stdout:
+                    raise AssertionError(("unsupported declaration published",args,bad,rejected.stdout))
             try:
                 run(compiler, src, "main.atto")
             except (ValueError, subprocess.CalledProcessError):
