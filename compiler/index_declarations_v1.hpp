@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <vector>
+#include <utility>
 
 namespace oresforge::index_facts {
 inline bool letter(char c) {
@@ -19,6 +21,79 @@ inline bool identifier(std::string_view s) {
 }
 inline bool logical_unit(std::string_view s) {
     return index_unit_v1::logical_unit(s);
+}
+// Host-only position-free projection of the verified callable node tree.
+// Discard the entire provisional body on an unsupported node or call form.
+inline std::string tail(){return ",\"line\":0,\"col\":0,\"guard\":null}\n";}
+inline void flow(std::string& out,const std::string& fn,const std::string& dst,
+                 const std::string& src,const char* rel){
+    out+="{\"kind\":\"flow\",\"fn\":\""+fn+"\",\"dst\":\""+dst+
+         "\",\"src\":\""+src+"\",\"rel\":\""+rel+"\""+tail();
+}
+inline bool reads(const calls::Function& f,int index,const std::string& id,
+                  std::vector<std::string>& keys,std::string& out,
+                  unsigned& visited,unsigned depth=0){
+    using K=calls::Kind;
+    if(depth>32||++visited>4096||out.size()>4u*1024u*1024u||
+       index<0||static_cast<std::size_t>(index)>=f.nodes.size())return false;
+    const auto& n=f.nodes[static_cast<std::size_t>(index)];
+    if(n.kind==K::Constant)return n.children.empty();
+    if(n.kind==K::Parameter){
+        if(!n.children.empty()||n.value<0||static_cast<std::size_t>(n.value)>=f.parameters.size())return false;
+        const auto key=id+"#"+f.parameters[static_cast<std::size_t>(n.value)]+"@0";
+        out+="{\"kind\":\"ref\",\"fn\":\""+id+"\",\"binding\":\""+key+"\",\"access\":\"read\""+tail();
+        if(std::find(keys.begin(),keys.end(),key)==keys.end())keys.push_back(key);
+        return true;
+    }
+    if(n.kind==K::Add||n.kind==K::Sub||n.kind==K::Mul)
+        return n.children.size()==2&&reads(f,n.children[0],id,keys,out,visited,depth+1)&&
+            reads(f,n.children[1],id,keys,out,visited,depth+1);
+    return false;
+}
+inline bool body_facts(const calls::Module& m,const calls::Function& f,
+                       const std::string& id,std::string& result){
+    using K=calls::Kind;
+    if(f.returns_bool||f.returns_scalar_option||f.returns_scalar_result||f.result<0||static_cast<std::size_t>(f.result)>=f.nodes.size())return false;
+    const auto& root=f.nodes[static_cast<std::size_t>(f.result)];
+    std::string out;unsigned visited=0;
+    if(root.kind==K::Call){
+        if(root.callee<0||static_cast<std::size_t>(root.callee)>=m.functions.size()||
+           !root.actual_labels.empty()||!root.trailing_immediates.empty())return false;
+        // Parser retains the checked formal-to-source map even for positional calls.
+        if(!root.formal_sources.empty()){
+            if(root.formal_sources.size()!=root.children.size())return false;
+            for(std::size_t i=0;i<root.formal_sources.size();++i)
+                if(root.formal_sources[i]!=i)return false;
+        }
+        const auto& target=m.functions[static_cast<std::size_t>(root.callee)];
+        if(target.returns_bool||target.returns_scalar_option||target.returns_scalar_result||
+           root.children.size()!=target.parameters.size()||
+           std::find(f.parameters.begin(),f.parameters.end(),target.name)!=f.parameters.end())return false;
+        const auto callee=target.name+"/"+std::to_string(target.parameters.size());
+        std::string args="[";
+        for(std::size_t i=0;i<root.children.size();++i){
+            std::vector<std::string> keys;
+            if(!reads(f,root.children[i],id,keys,out,visited))return false;
+            bool direct=f.nodes[static_cast<std::size_t>(root.children[i])].kind==K::Parameter;
+            if(i)args+=",";
+            args+="{\"reads\":[";
+            for(std::size_t j=0;j<keys.size();++j){
+                if(j)args+=",";
+                args+="\""+keys[j]+"\"";
+                flow(out,id,callee+"#param"+std::to_string(i),keys[j],direct?"PASSED_AS":"PASSED_DERIVED");
+            }
+            args+=std::string("],\"direct\":")+(direct?"true}":"false}");
+        }
+        out+="{\"kind\":\"call\",\"fn\":\""+id+"\",\"callee\":\""+callee+
+            "\",\"call_kind\":\"call\",\"certainty\":\"EXACT\",\"args\":"+args+"]"+tail();
+        flow(out,id,id+"#return",callee+"#return","RETURNED_FROM");
+    }else{
+        std::vector<std::string> keys;
+        if(!reads(f,f.result,id,keys,out,visited))return false;
+        for(const auto& key:keys)flow(out,id,id+"#return",key,root.kind==K::Parameter?"COPIED_FROM":"DERIVED_FROM");
+    }
+    if(out.size()>4u*1024u*1024u)return false;
+    result=std::move(out);return true;
 }
 inline calls::Module checked_declarations(std::string_view source) {
     if(source.starts_with("\xef\xbb\xbf") || source.find('\0')!=std::string_view::npos)
@@ -47,7 +122,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
         (!source.empty()&&source.back()!='\n'?1:0);
     std::string out="{\"kind\":\"unit\",\"schema\":\"atto-index-facts-v1\",\"unit\":"+
         index_unit_v1::json_unit(unit)+",\"source_sha256\":\""+digest+
-        "\",\"compiler\":\"atto-source.forge\",\"compiler_version\":\"forge-native-declarations-v1\""
+        "\",\"compiler\":\"atto-source.forge\",\"compiler_version\":\"forge-native-scalar-body-v1\""
         ",\"compiler_git_sha\":null,\"outcome\":\"accepted\",\"diagnostic\":null,\"precision\":\"none\",\"lines\":"+
         std::to_string(lines)+"}\n";
     std::set<std::string> ids;
@@ -57,16 +132,21 @@ inline std::string emit(std::string_view source, std::string_view unit) {
         const auto id=f.name+"/"+arity;
         if(!ids.insert(id).second) throw std::runtime_error("duplicate function identity");
         const std::string ret=f.returns_bool?"bool":"int";
+        std::string body;
+        const bool projected=body_facts(m,f,id,body);
         out+="{\"kind\":\"function\",\"id\":\""+id+"\",\"qname\":\""+f.name+
             "\",\"arity\":"+arity+",\"owner\":\"top\",\"ret\":\""+ret+
             "\",\"suspends\":false,\"line\":0,\"col\":0,\"end_line\":0,\"coverage\":\"partial\""
-            ",\"gaps\":[\"body-not-exported\",\"spans-not-exported\"],\"rejected\":null}\n";
+            ",\"gaps\":[\""+std::string(projected?"control-and-sites-not-exported":"body-not-exported")+
+            "\",\"spans-not-exported\"],\"rejected\":null}\n";
         for(std::size_t i=0;i<f.parameters.size();++i){
             const auto& name=f.parameters[i];
             out+="{\"kind\":\"binding\",\"id\":\""+id+"#"+name+"@0\",\"fn\":\""+id+
                 "\",\"name\":\""+name+"\",\"type\":\"int\",\"mutable\":false,\"role\":\"param\",\"param_index\":"+
                 std::to_string(i)+",\"line\":0,\"col\":0}\n";
         }
+        if(projected)out+=body;
+        if(out.size()>16u*1024u*1024u)throw std::runtime_error("index fact stream exceeds budget");
     }
     return out;
 }

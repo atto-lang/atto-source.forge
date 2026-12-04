@@ -83,6 +83,23 @@ def model():
     print(f"adapter refinement: {checked} paths, {streams} row inventories, {admitted} admitted")
 
 
+def declarations_only(rows):
+    # The independent legacy row adapter deliberately exports declarations
+    # only. Do not disguise missing bodies as full semantic equivalence.
+    result=[]
+    for row in rows:
+        if row["kind"] not in ("unit","function","binding"):
+            continue
+        r=dict(row)
+        if r["kind"]=="unit":
+            r.pop("compiler_version")
+        if r["kind"]=="function":
+            assert r["coverage"]=="partial"
+            r.pop("gaps")
+        result.append(r)
+    return result
+
+
 def compiler_test(compiler):
     with tempfile.TemporaryDirectory() as d:
         src = Path(d) / "main.atto"
@@ -94,13 +111,13 @@ def compiler_test(compiler):
         assert projection(output) == projection(facts(CHAIN, "src/scalar_chain.atto", ROWS))
         assert run(compiler, src, "src/scalar_chain.atto") == output
         native=subprocess.check_output([str(compiler.resolve()),"--index-facts-v1",str(src),"src/scalar_chain.atto"],timeout=30).decode()
-        assert [json.loads(x) for x in native.splitlines()] == [json.loads(x) for x in output.splitlines()]
+        assert declarations_only([json.loads(x) for x in native.splitlines()]) == declarations_only([json.loads(x) for x in output.splitlines()])
         for unit in ["logical", "main.ores", "src/日本😀", 'src/a"b', "src/a b", "x"*4096]:
             via_adapter=run(compiler, src, unit)
             via_native=subprocess.check_output([str(compiler.resolve()),"--index-facts-v1",str(src),unit],timeout=30).decode()
             a=[json.loads(x) for x in via_adapter.splitlines()]
             b=[json.loads(x) for x in via_native.splitlines()]
-            if a != b or a[0]["unit"] != unit:
+            if declarations_only(a) != declarations_only(b) or a[0]["unit"] != unit:
                 raise RuntimeError(("native/adapter mismatch", unit))
         assert subprocess.check_output(command, timeout=30) == before
         # A checked bool formal must not be reported as an int by either route.

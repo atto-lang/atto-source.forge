@@ -2023,3 +2023,18 @@ add_test(NAME functional_pipeline_guests
     "-DFORGE=$<TARGET_FILE:forge_functional>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/functional-pipeline-guests"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/functional_pipelines.cmake")
+
+# Native host-only projection, constructed checked-domain ASTs; no guest proof.
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(forge_index_scalar_body_model verification/index_scalar_body_model.cpp)
+  target_include_directories(forge_index_scalar_body_model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(forge_index_scalar_body_model PRIVATE cxx_std_20)
+  if(ATTO_FORGE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_index_scalar_body_model PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(forge_index_scalar_body_model PRIVATE -fsanitize=address,undefined)
+  endif()
+  add_test(NAME forge_index_scalar_body_model_v1
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_scalar_body_oracle.py" "$<TARGET_FILE:forge_index_scalar_body_model>")
+  set_tests_properties(forge_index_scalar_body_model_v1 PROPERTIES TIMEOUT 45 LABELS "host-only;index")
+endif()
