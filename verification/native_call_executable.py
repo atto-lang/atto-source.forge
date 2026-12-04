@@ -319,6 +319,9 @@ POSITIVE = (
     ("result-match-wildcards", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(_):int -> 42, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
     ("result-match-lazy", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> n, on Err():int -> 1/0, end;}", ((42,42),(0,0))),
     ("result-match-nested", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> match<int> trap! (2/0) over on Ok(m):int -> m, on Err():int -> n+2, end, on Err():int -> 0, end;}", ((40,42),(0,2))),
+    ("closed-match-fixed-val-const", "fnc main(a:int):int{val int result = match a eq 0 over on true -> { val int local = 7; return local; } on false -> { const int local = 9; return local; } end; return result;}", ((0,7),(1,9),(-1,9))),
+    ("closed-match-implicit-fixed", "fnc main():int{return match true over on true -> { int local = 40; return local+2; } on false -> { return 0; } end;}", ((42,),)),
+    ("closed-match-fixed-const-lazy", "fnc main(a:int):int{return match a eq 0 over on true -> { const int local = 42; return local; } on false -> { const int local = 84/a; return local; } end;}", ((0,42),(2,42),(-2,-42))),
     ("no-args", "fnc main():int{return 42;}", ((42,),)),
 )
 # Exact shared Git blobs, including the final newline added by build().
@@ -421,6 +424,10 @@ INVALID = (
     ("integer-xor-infix-caret", "fnc main():int{return 11 ^ 4;}", "single caret is only a return statement"),
     ("closed-match-missing-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return 42; } end; return nested; } on false -> { return 7; } end; return result; }", "nonexhaustive Boolean match"),
     ("closed-match-wrong-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return false; } on false -> { return 7; } end; return nested; } on false -> { return 3; } end; return result; }", "Boolean is not an int"),
+    ("closed-match-mutable-prefix", "fnc main():int{return match true over on true -> { let int local = 7; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-nonint", "fnc main():int{return match true over on true -> { const bool local = true; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-wrong-init", "fnc main():int{return match true over on true -> { const int local = true; return local; } on false -> 0 end;}", "Boolean is not an int"),
+    ("closed-match-const-duplicate", "fnc main():int{return match true over on true -> { const int local = 7; val int local = 9; return local; } on false -> 0 end;}", "invalid or duplicate match arm int local"),
     ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),

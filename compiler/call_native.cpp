@@ -483,7 +483,7 @@ class Parser {
   // function-level locals, with a lexical map entry removed at arm exit.
   int closed_int_match_arm(std::size_t d) {
     depth(d);
-    if(take("val")) {
+    if(take("val") || take("const") || token_.text=="int") {
       expect("int");
       const auto name=identifier();
       if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
@@ -726,6 +726,7 @@ class Parser {
     bool returning=false, falls=false;
     bool conditional_return=false, binding=false;
     std::string binding_name{};
+    IndexLocalKind binding_kind=IndexLocalKind::Immutable;
     std::vector<std::pair<bool,std::int64_t>> selectors{};
   };
   bool flow_boundary() const {
@@ -763,7 +764,6 @@ class Parser {
       if(!allow_bindings || current_->returns_bool)
         fail("ordinary int local requires function-level int callable");
       const bool writable=token_.text=="let";
-      if(writable && retain_index_names_) fail("mutable int local index lineage not qualified");
       next();
       if(writable) expect("int"); else take("int");
       const auto name=identifier();
@@ -780,11 +780,30 @@ class Parser {
       require_integer(flow.expression);
       expect(";");
       flow.binding=true;
-      if(retain_index_names_)flow.binding_name=name;
+      if(retain_index_names_){flow.binding_name=name;flow.binding_kind=writable?IndexLocalKind::Mutable:IndexLocalKind::Immutable;}
       if(flow_boundary()) fail("immutable local requires terminal continuation");
       int_locals_.emplace(name,IntBinding{flow.expression,writable});
       flow.after=parse_flow(flows,d+1,allow_bindings);
       int_locals_.erase(name);
+      flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+    } else if(!prefixed && take("set")) {
+      if(!allow_bindings || current_->returns_bool)
+        fail("scalar update requires function-level int callable");
+      const auto name=identifier();
+      const auto binding=int_locals_.find(name);
+      if(binding==int_locals_.end() || !binding->second.writable)
+        fail("scalar update requires a mutable int local");
+      expect("=");
+      flow.expression=expr(d+1);
+      require_integer(flow.expression);
+      expect(";");
+      if(flow_boundary()) fail("scalar update requires terminal continuation");
+      flow.binding=true;
+      if(retain_index_names_){flow.binding_name=name;flow.binding_kind=IndexLocalKind::Set;}
+      const int previous=binding->second.source;
+      binding->second.source=flow.expression;
+      flow.after=parse_flow(flows,d+1,allow_bindings);
+      binding->second.source=previous;
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
     } else if(!prefixed && conditional_marker()) {
       const bool explicit_selector=token_.text.back()=='=';
@@ -1037,7 +1056,10 @@ class Parser {
       }
       const int suffix=lower_flow(flows,source,flow.after,continuation,d+1,mapped);
       const int bind=add(Kind::BindInt,0,{}, {expression,suffix});
-      if(retain_index_names_&&!flow.binding_name.empty())current_->index_local_names.emplace(bind,flow.binding_name);
+      if(retain_index_names_&&!flow.binding_name.empty()){
+        current_->index_local_names.emplace(bind,flow.binding_name);
+        current_->index_local_kinds.emplace(bind,flow.binding_kind);
+      }
       return bind;
     }
     if(flow.after>=0) continuation.push_back(flow.after);

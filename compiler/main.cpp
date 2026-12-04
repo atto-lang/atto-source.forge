@@ -1,4 +1,5 @@
 #include "compiler/frontend.hpp"
+#include "compiler/checked_i32_native.hpp"
 #include "compiler/readonly_native.hpp"
 #include "compiler/sequence_native.hpp"
 #include "compiler/growing_array_native.hpp"
@@ -66,6 +67,13 @@ int main(int argc,char** argv) {
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
+    if(argc==4 && (std::string_view(argv[1])=="emit-checked-i32-asm-v1" ||
+                   std::string_view(argv[1])=="emit-static-checked-i32-asm-v1")) {
+      if(oresforge::parse_arch(argv[2])!=oresforge::Arch::X86_64)
+        throw std::runtime_error("E_CHECKED_I32_SOURCE: x86_64 only");
+      const auto code=oresforge::checked_i32_native::compile(read_regular_source(argv[3],65536,"checked i32 source exceeds limit"),std::string_view(argv[1])=="emit-static-checked-i32-asm-v1");
+      std::cout<<code;std::cout.flush();return 0;
+    }
     if(argc==4 && std::string_view(argv[1])=="--index-cfg-v1") {
       if(!std::string_view(argv[2]).ends_with(".atto"))
         throw std::runtime_error("CFG requires .atto source");

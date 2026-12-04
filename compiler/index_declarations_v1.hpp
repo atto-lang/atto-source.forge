@@ -65,25 +65,38 @@ inline bool body_facts(const calls::Module& m,const calls::Function& f,
     if(f.returns_bool||f.returns_scalar_option||f.returns_scalar_result||f.result<0||static_cast<std::size_t>(f.result)>=f.nodes.size())return false;
     std::string out;unsigned visited=0;
     std::map<int,std::string> scope;
+    std::map<std::string,int> latest_mutable;
     std::set<std::string> names(f.parameters.begin(),f.parameters.end());
     int current=f.result;
     while(f.nodes.at(static_cast<std::size_t>(current)).kind==K::BindInt){
         if(++visited>4096||out.size()>4u*1024u*1024u)return false;
         const auto& bind=f.nodes.at(static_cast<std::size_t>(current));
         const auto meta=f.index_local_names.find(current);
-        if(meta==f.index_local_names.end()||!identifier(meta->second)||!names.insert(meta->second).second||
-           bind.children.size()!=2)return false;
+        const auto provenance=f.index_local_kinds.find(current);
+        if(meta==f.index_local_names.end()||provenance==f.index_local_kinds.end()||
+           !identifier(meta->second)||bind.children.size()!=2)return false;
         const int init=bind.children[0],suffix=bind.children[1];
         if(init<0||suffix<0||init>=current||suffix>=current||scope.contains(init))return false;
         const auto& name=meta->second;
         const auto key=id+"#"+name+"@0";
-        out+="{\"kind\":\"binding\",\"id\":\""+key+"\",\"fn\":\""+id+
-            "\",\"name\":\""+name+"\",\"type\":\"int\",\"mutable\":false,\"role\":\"local\",\"param_index\":null,\"line\":0,\"col\":0}\n";
+        const auto operation=provenance->second;
+        const auto prior=latest_mutable.find(name);
+        if(operation==calls::IndexLocalKind::Set){
+            if(prior==latest_mutable.end()||!scope.contains(prior->second)||scope.at(prior->second)!=key)return false;
+        }else if(operation==calls::IndexLocalKind::Immutable||operation==calls::IndexLocalKind::Mutable){
+            if(!names.insert(name).second)return false;
+            out+="{\"kind\":\"binding\",\"id\":\""+key+"\",\"fn\":\""+id+
+                "\",\"name\":\""+name+"\",\"type\":\"int\",\"mutable\":"+
+                (operation==calls::IndexLocalKind::Mutable?"true":"false")+
+                ",\"role\":\"local\",\"param_index\":null,\"line\":0,\"col\":0}\n";
+        }else return false;
         std::vector<std::string> keys;
         if(!reads(f,init,id,keys,out,visited,0,scope))return false;
         const auto kind=f.nodes.at(static_cast<std::size_t>(init)).kind;
         for(const auto& src:keys)flow(out,id,key,src,(kind==K::Parameter||kind==K::IntLocal)?"COPIED_FROM":"DERIVED_FROM");
         out+="{\"kind\":\"ref\",\"fn\":\""+id+"\",\"binding\":\""+key+"\",\"access\":\"write\""+tail();
+        if(operation==calls::IndexLocalKind::Set)scope.erase(prior->second);
+        if(operation!=calls::IndexLocalKind::Immutable)latest_mutable[name]=init;
         scope.emplace(init,key);
         current=suffix;
     }

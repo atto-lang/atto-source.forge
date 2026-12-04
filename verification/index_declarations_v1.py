@@ -125,3 +125,40 @@ with tempfile.TemporaryDirectory() as tmp:
         if len(rows)!=2 or "body-not-exported" not in rows[1]["gaps"]: raise RuntimeError(rows)
     elif out.stdout: raise RuntimeError("denied source leaked facts")
 print("FORGE_IMMUTABLE_LOCAL_LINEAGE_PASS")
+
+# Mutable local binding lineage: checked parser, exact ordered facts and native
+# assembly stability. A lexical version is not a distinct source binding.
+with tempfile.TemporaryDirectory() as tmp:
+    source=pathlib.Path(tmp)/"mutable.atto"
+    cases=[
+        ("fnc main(): int { let int x = 10; set x = x + x; return x; }", [("x",True)], [("x","write"),("x","read"),("x","read"),("x","write"),("x","read")], [("x","x","DERIVED_FROM"),("return","x","COPIED_FROM")]),
+        ("fnc main(): int { let int x = 10; val int y = x; set x = y; return x; }", [("x",True),("y",False)], [("x","write"),("x","read"),("y","write"),("y","read"),("x","write"),("x","read")], [("y","x","COPIED_FROM"),("x","y","COPIED_FROM"),("return","x","COPIED_FROM")]),
+    ]
+    def require(ok,detail):
+        if not ok: raise RuntimeError(detail)
+    def key(n): return "main/0#return" if n=="return" else "main/0#"+n+"@0"
+    for code,bindings,refs,flows in cases:
+        source.write_bytes(code.encode())
+        before=run("emit-call-asm","x86_64",source)
+        require(before.returncode==0,before.stderr)
+        result=run("--index-facts-v1",source,"logical")
+        require(result.returncode==0,result.stderr)
+        rows=[json.loads(line) for line in result.stdout.splitlines()]
+        require(rows[0]["source_sha256"]==hashlib.sha256(code.encode()).hexdigest(),"source digest")
+        body=rows[2:]
+        require([(r["id"],r["name"],r["mutable"]) for r in body if r["kind"]=="binding"]==[(key(n),n,m) for n,m in bindings],body)
+        require([(r["binding"],r["access"]) for r in body if r["kind"]=="ref"]==[(key(n),a) for n,a in refs],body)
+        require([(r["dst"],r["src"],r["rel"]) for r in body if r["kind"]=="flow"]==[(key(d),key(s),rel) for d,s,rel in flows],body)
+        require(len(body)==len(bindings)+len(refs)+len(flows),body)
+        require(before.stdout==run("emit-call-asm","x86_64",source).stdout,"assembly changed")
+        require(result.stdout==run("--index-facts-v1",source,"logical").stdout,"fact nondeterminism")
+    for code in [
+        "fnc main(): int { val int x = 1; set x = 2; return x; }",
+        "fnc main(): int { set x = 1; return x; }",
+        "fnc main(): int { let int x = x; return x; }",
+        "fnc main(): int { let int x = 1; let int x = 2; return x; }",
+    ]:
+        source.write_text(code,encoding="utf-8")
+        result=run("--index-facts-v1",source,"logical")
+        require(result.returncode!=0 and not result.stdout,code)
+print("FORGE_MUTABLE_LOCAL_LINEAGE_PASS")

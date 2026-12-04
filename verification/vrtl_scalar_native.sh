@@ -19,6 +19,12 @@ for name in compute dsp dsp_const_set; do
   if [[ "$name" = dsp_const_set ]]; then entry=dsp; fi
   printf '\npub fnc main(): int { return vrtl_%s_fixture(); }\n' "$entry" >> "$work/$name.atto"
 done
+test "$(git hash-object fixtures/vrtl-scalars/clock.atto)" = 283459214b3d0dfcf4ebfed7972693de96736bd5
+test "$(git hash-object fixtures/vrtl-scalars/restart.atto)" = 78c5a8202cbd360bbd18959bf86bcc47a47097f3
+cat fixtures/vrtl-scalars/clock.atto > "$work/clock.atto"
+printf '\n%s\n' 'pub fnc main(): int { return virtual_clock_fixture(); }' >> "$work/clock.atto"
+cat fixtures/vrtl-scalars/restart.atto > "$work/restart.atto"
+printf '\n%s\n' 'pub fnc main(): int { return restart_budget_fixture(); }' >> "$work/restart.atto"
 cat > "$work/guarded_update.atto" <<'ATTO'
 fnc choose(bool enabled): int {
   let int value = 10;
@@ -40,14 +46,14 @@ ATTO
 # Execute all lanes independently; preserve failure rather than skip DSP
 # after a compute admission error.
 failures=0
-for name in compute dsp dsp_const_set guarded_update; do
+for name in compute dsp dsp_const_set guarded_update clock restart; do
   # Explicit checks are essential because bash disables errexit in if tests.
   if (set -euo pipefail
       "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.s" || exit 1
       test -s "$work/$name.s" || exit 1
       "$compiler" emit-call-asm x86_64 "$work/$name.atto" > "$work/$name.repeat.s" || exit 1
       cmp "$work/$name.s" "$work/$name.repeat.s" || exit 1
-      "$cxx" -x assembler "$work/$name.s" -x c++ "$work/driver.cpp" -o "$work/$name" || exit 1
+      "$cxx" -Wall -Wextra -Werror -x assembler "$work/$name.s" -x c++ "$work/driver.cpp" -o "$work/$name" || exit 1
       (ulimit -s 256; timeout 10 "$work/$name") > "$work/stdout" 2> "$work/stderr" || exit 1
       printf '42\n' > "$work/expected" || exit 1
       cmp "$work/stdout" "$work/expected" || exit 1
