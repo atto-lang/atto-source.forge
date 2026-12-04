@@ -984,6 +984,8 @@ add_executable(callable_identity_lowering_test tests/callable_identity_lowering.
 target_link_libraries(callable_identity_lowering_test PRIVATE oresforge_core)
 target_compile_features(callable_identity_lowering_test PRIVATE cxx_std_20)
 add_test(NAME callable_identity_lowering_test COMMAND callable_identity_lowering_test)
+add_test(NAME callable_identity_native_guest COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/tests/callable_identity_native_guest.mjs" "$<TARGET_FILE:oresforge>")
+set_tests_properties(callable_identity_native_guest PROPERTIES TIMEOUT 120 LABELS "compiler-native;scalar-identity")
 
 add_executable(native_stack_envelope_model_test tests/native_stack_envelope_model.cpp)
 target_include_directories(native_stack_envelope_model_test PRIVATE compiler)
