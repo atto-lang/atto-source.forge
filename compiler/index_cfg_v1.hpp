@@ -15,7 +15,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
     require(index_unit_v1::logical_unit(unit), "invalid CFG logical unit");
     require(source.size() <= 1024u*1024u && !source.starts_with("\xef\xbb\xbf") &&
         source.find('\0') == std::string_view::npos, "invalid CFG source");
-    const auto module = calls::parse_index_root(source); // parser invokes verify
+    const auto module = index_facts::checked_declarations(source); // shared identity and checked parser admission
     require(!module.functions.empty() && module.functions.size() <= 65 &&
         module.entry >= 0 && static_cast<std::size_t>(module.entry) < module.functions.size(),
         "invalid CFG function inventory");

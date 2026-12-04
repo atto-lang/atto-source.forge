@@ -137,3 +137,26 @@ with tempfile.TemporaryDirectory() as directory:
         r=run(src,unit)
         need(r.returncode==0 and json.loads(r.stdout)['unit']==unit,r.stderr)
     print('FORGE_CFG_LOGICAL_UNIT cases=5')
+
+    # Interpose index requests between two native assembly builds from the
+    # identical physical source. Compare full bytes, not just result text.
+    src = "fnc calculate(int a,int b): int { return a-b; }\nfnc main(): int { return calculate(50,8); }\n"
+    path.write_bytes(src.encode("utf-8"))
+    def asm():
+        p = subprocess.run([sys.argv[1], "emit-call-asm", "x86_64", str(path)],capture_output=True,timeout=30)
+        need(p.returncode == 0 and p.stdout and not p.stderr, p.stderr)
+        return p.stdout
+    baseline=asm()
+    for unit in ("logical", "src/日本😀", "src/e\u0301"):
+        cfg=run(src,unit)
+        facts=subprocess.run([sys.argv[1],"--index-facts-v1",str(path),unit],capture_output=True,timeout=30)
+        need(cfg.returncode==facts.returncode==0,(cfg.stderr,facts.stderr))
+        a,b=json.loads(cfg.stdout),json.loads(facts.stdout.splitlines()[0])
+        need(a["unit"]==b["unit"]==unit,"identity mismatch")
+        need(a["source_sha256"]==b["source_sha256"]==hashlib.sha256(src.encode()).hexdigest(),"source mismatch")
+        need(baseline==asm(),"ordinary assembly changed")
+    for bad in ("fnc main(): bool { return true; }",
+                "fnc flag(bool x):bool{return x;} fnc main():int{return 0;}"):
+        rejected=run(bad,"logical")
+        need(rejected.returncode!=0 and not rejected.stdout,"unsupported signature published")
+    print("FORGE_CFG_INVARIANCE assembly_pairs=3 signature_denials=2")
