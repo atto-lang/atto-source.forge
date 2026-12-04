@@ -1944,3 +1944,8 @@ if(BUILD_TESTING)
   add_test(NAME forge_selectable_channel_batch_host COMMAND oresforge_selectable_channel_batch)
   set_tests_properties(forge_selectable_channel_batch_host PROPERTIES TIMEOUT 60)
 endif()
+
+# Experimental host-only compact scalar chain profile; explicit native regression.
+add_executable(compact_scalar_chain_test tests/compact_scalar_chain.cpp)
+target_link_libraries(compact_scalar_chain_test PRIVATE oresforge_core)
+target_compile_features(compact_scalar_chain_test PRIVATE cxx_std_20)
