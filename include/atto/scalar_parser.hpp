@@ -117,6 +117,7 @@ struct Parsed {
   std::optional<ReusableSlot> reusable_slot;
   std::optional<PointPlacement> point_placement;
   std::optional<FlatPlacement> flat_placement;
+  bool leading_scalar_closure = false; // provenance only; emission revalidates the DAG
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
   }
@@ -3247,6 +3248,7 @@ public:
     if(!strict_&&!angle_return&&public_entry&&fnc&&pos_==8&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&leading_lambda_ahead()){
       auto result=leading_lambda_body();
       if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
+      out_.leading_scalar_closure=true;
       out_.root=*result;return std::move(out_);
     }
     if(std::any_of(tokens_.begin(),tokens_.end(),[](const auto& t){return t.kind==Kind::bullet;})){
