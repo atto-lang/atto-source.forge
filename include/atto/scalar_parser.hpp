@@ -1693,7 +1693,109 @@ class Parser {
   }
   // Ordinary terminal conditional returns reuse the checked Boolean guard
   // grammar and lazy choose node; no integer truthiness or new mutable lane.
+  // Closed ordinary i64 value-loop profile. Reuse the checked loop-group
+  // emitter: effects evaluate all recur operands before updating any state.
+  using RecurNames=std::vector<std::string_view>;
+  std::optional<std::size_t> recur_literal(bool negative){
+    if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+    const auto digits=(negative?std::string("-"):std::string{})+std::string(text());
+    auto value=parse_source_decimal(digits);
+    if(!value){fail(ParseError::literal_out_of_range);return std::nullopt;}
+    ++pos_;return append(Node{Op::literal,0,0,*value});
+  }
+  std::optional<std::size_t> recur_expr(const RecurNames& names,const std::vector<std::size_t>& slots,
+      std::optional<std::size_t> group,int precedence,int depth){
+    if(depth>max_parse_depth){fail(ParseError::depth_limit);return std::nullopt;}
+    std::optional<std::size_t> lhs;
+    if(take(Kind::lparen)){
+      lhs=recur_expr(names,slots,group,0,depth+1);
+      if(!lhs||!take(Kind::rparen)){fail(ParseError::syntax);return std::nullopt;}
+    }else if(take(Kind::minus)){
+      if(current().kind==Kind::integer)lhs=recur_literal(true);
+      else{
+        auto v=recur_expr(names,slots,group,3,depth+1);if(!v)return std::nullopt;
+        lhs=append(Node{Op::neg,*v,0,0});
+      }
+    }else if(current().kind==Kind::integer)lhs=recur_literal(false);
+    else if(current().kind==Kind::name){
+      auto it=std::find(names.begin(),names.end(),text());
+      if(it==names.end()){fail(ParseError::unbound_local);return std::nullopt;}
+      const auto i=static_cast<std::size_t>(it-names.begin());++pos_;
+      lhs=group?append(Node{Op::loop_read,*group,0,static_cast<i64>(i)}):std::optional<std::size_t>(slots[i]);
+    }else{fail(ParseError::syntax);return std::nullopt;}
+    if(!lhs)return std::nullopt;
+    for(;;){
+      const auto kind=current().kind;
+      const int p=kind==Kind::plus||kind==Kind::minus?1:kind==Kind::star?2:-1;
+      if(p<precedence)break;
+      ++pos_;
+      auto rhs=recur_expr(names,slots,group,p+1,depth+1);if(!rhs)return std::nullopt;
+      lhs=append(Node{kind==Kind::plus?Op::add:kind==Kind::minus?Op::sub:Op::mul,*lhs,*rhs,0});
+      if(!lhs)return std::nullopt;
+    }
+    return lhs;
+  }
+  std::optional<std::size_t> value_recur(){
+    auto bad=[&](){fail(ParseError::syntax);return std::optional<std::size_t>{};};
+    if(!take(Kind::lparen))return bad();
+    RecurNames names;std::vector<std::size_t> inits;
+    for(;;){
+      if(names.size()==8||!name("val")||current().kind!=Kind::name)return bad();
+      auto key=text();++pos_;
+      if(!binding_name(key)||key=="recur"||key=="break"||std::find(names.begin(),names.end(),key)!=names.end())return bad();
+      if(!take(Kind::colon)||!name("int")||!take(Kind::equals))return bad();
+      const bool negative=take(Kind::minus);auto init=recur_literal(negative);if(!init)return std::nullopt;
+      names.push_back(key);inits.push_back(*init);
+      if(take(Kind::rparen))break;
+      if(!take(Kind::comma))return bad();
+    }
+    Node group{Op::loop_group};
+    for(auto init:inits){
+      auto state=append(Node{Op::loop_state,init,0,0});if(!state)return std::nullopt;
+      ranges_[*state]=Range{};group.states.push_back(*state);
+    }
+    group.left=group.states.front();
+    if(!take(Kind::lbrace)||!name("if"))return bad();
+    auto a=recur_expr(names,group.states,std::nullopt,0,0);if(!a)return std::nullopt;
+    Op inverse;
+    if(take(Kind::equal_equal))inverse=Op::ne;
+    else if(take(Kind::not_equal))inverse=Op::eq;
+    else if(take(Kind::lt))inverse=take(Kind::equals)?Op::gt:Op::ge;
+    else if(take(Kind::gt))inverse=take(Kind::equals)?Op::lt:Op::le;
+    else return bad();
+    auto b=recur_expr(names,group.states,std::nullopt,0,0);if(!b)return std::nullopt;
+    auto condition=append(Node{inverse,*a,*b,0});if(!condition)return std::nullopt;
+    group.right=*condition;
+    if(!take(Kind::lbrace)||!name("break"))return bad();
+    // Parse the result after creating the group so references become loop_read
+    // projections, not escaping references into the loop's private cache.
+    const auto result_start=pos_;
+    while(current().kind!=Kind::semicolon){
+      if(current().kind==Kind::end||current().kind==Kind::lbrace||current().kind==Kind::rbrace)return bad();
+      ++pos_;
+    }
+    const auto result_end=pos_;
+    if(!take(Kind::semicolon)||!take(Kind::rbrace)||!name("recur")||!take(Kind::lparen))return bad();
+    for(std::size_t i=0;i<names.size();++i){
+      if(i&&!take(Kind::comma))return bad();
+      auto value=recur_expr(names,group.states,std::nullopt,0,0);if(!value)return std::nullopt;
+      auto copy=append(Node{Op::copy,*value,0,0});if(!copy)return std::nullopt;
+      group.effects.push_back(*copy);group.updates.push_back(*copy);
+    }
+    if(!take(Kind::rparen)||!take(Kind::semicolon)||!take(Kind::rbrace))return bad();
+    const auto resume=pos_;
+    auto loop=append(std::move(group));if(!loop)return std::nullopt;
+    pos_=result_start;
+    auto result=recur_expr(names,{},loop,0,0);
+    if(!result||pos_!=result_end)return bad();
+    pos_=resume;
+    return append(Node{Op::sequence,*loop,*result,0});
+  }
   std::optional<std::size_t> scalar_return_expression(){
+    // Only this exact closed entry header selects the new ordinary profile.
+    if(!strict_&&pos_==9&&out_.nodes.empty()&&bindings_.empty()&&out_.trace_steps.empty()&&
+       tokens_[0].kind==Kind::name&&source_.substr(tokens_[0].offset,tokens_[0].length)=="pub"&&name("loop"))
+      return value_recur();
     // Bare sequences are admitted at explicit return boundaries only.
     // Parenthesized seq(...) remains an ordinary call regardless of space.
     if(current().kind==Kind::name&&text()=="seq"&&pos_+1<tokens_.size()){
