@@ -2,6 +2,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string_view>
+#include "../../contracts/unicode/generated/xid17.hpp"
 
 namespace atto::forge::scalar {
 struct UnicodeScalar { std::uint32_t value; std::size_t width; };
@@ -59,5 +60,12 @@ inline bool portable_name_start(std::uint32_t cp) {
 }
 inline bool portable_name_part(std::uint32_t cp) {
   return portable_name_start(cp) || (cp >= '0' && cp <= '9');
+}
+// Explicit candidate classifier only: do not change legacy lexer or identity.
+inline constexpr bool xid17_candidate_name_start(std::uint32_t cp) noexcept {
+  return cp == '_' || atto::unicode17::xid_start(cp);
+}
+inline constexpr bool xid17_candidate_name_part(std::uint32_t cp) noexcept {
+  return atto::unicode17::xid_continue(cp);
 }
 }  // namespace atto::forge::scalar
