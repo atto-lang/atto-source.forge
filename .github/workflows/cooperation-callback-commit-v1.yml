@@ -30,11 +30,15 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          printf 'FORGE_CALLBACK_HEAD=%s\nFORGE_CALLBACK_TREE=%s\n' "$EXPECTED_HEAD" "$(git rev-parse 'HEAD^{tree}')"
           test "$(git hash-object formal/cooperation-callback-commit-v1/model.smt2)" = 4c069d6ab677c17187144d1d6f771b8a5c34f5fe
+          test "$(git hash-object verification/cooperation_callback_commit_test.cpp)" = af0357d6308d555225d86870bd38edf462d09048
+          test "$(git hash-object runtime/BatchedCooperation.hpp)" = 7cc154b140c82645aa468e5fdb856af6d3f2d4b9
           z3 -version
           timeout 60s z3 -smt2 formal/cooperation-callback-commit-v1/model.smt2 > "$RUNNER_TEMP/callback.log" 2> "$RUNNER_TEMP/callback.err"
           test ! -s "$RUNNER_TEMP/callback.err"
           cat "$RUNNER_TEMP/callback.log"
           { for i in {1..7}; do echo unsat; done; for i in {1..6}; do echo sat; done; } | diff - "$RUNNER_TEMP/callback.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
