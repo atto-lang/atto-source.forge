@@ -1,0 +1,30 @@
+name: Forge verified eager scalar frame
+on:
+  pull_request:
+    paths:
+      - 'include/atto/**'
+      - 'tools/forge_scalar.cpp'
+      - 'tests/verified_scalar_frame.sh'
+      - '.github/workflows/verified-scalar-frame.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Compile actual emitter and compare native guests
+        env:
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -euo pipefail
+          "$CXX" -std=c++20 -O2 -I include tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          bash tests/verified_scalar_frame.sh "$RUNNER_TEMP/forge_scalar" include
+          bash tests/native_nested_leading_scalar.sh "$RUNNER_TEMP/forge_scalar"
+          git diff --exit-code HEAD --
