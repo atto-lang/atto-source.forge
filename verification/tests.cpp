@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -29,16 +30,19 @@ void reject(const std::function<void()>& fn) {
   try { fn(); } catch (const std::exception&) { caught=true; }
   ensure(caught,"expected rejection");
 }
-void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic) {
+void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic,
+                       std::source_location where=std::source_location::current()) {
   try {
     fn();
   } catch (const std::exception& error) {
     if (std::string_view(error.what()).find(diagnostic)==std::string_view::npos)
       throw std::runtime_error("source rejected for wrong reason: "+
-                               std::string(error.what())+" (expected: "+std::string(diagnostic)+")");
+                               std::string(error.what())+" (expected: "+std::string(diagnostic)+") at line "+
+                               std::to_string(where.line()));
     return;
   }
-  throw std::runtime_error("malformed source admitted unexpectedly");
+  throw std::runtime_error("malformed source admitted unexpectedly at line "+
+                           std::to_string(where.line())+" (expected: "+std::string(diagnostic)+")");
 }
 oresforge::Program source(const std::string& expr) {
   return oresforge::parse_source("define pub fnc main() : int { return "+expr+"; }");
