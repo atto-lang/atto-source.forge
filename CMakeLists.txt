@@ -1868,6 +1868,24 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   add_test(NAME forge_c_heap_authority_exhaustion COMMAND forge_c_heap_authority_exhaustion)
   set_tests_properties(forge_c_heap_authority_exhaustion PROPERTIES TIMEOUT 20 LABELS "host-only;actor-isolation")
+
+  # Native scalar heap retirement parity; independent of compiled guest coverage.
+  find_package(Threads REQUIRED)
+  add_executable(forge_c_heap_concurrent_retirement
+    verification/actor_heap_concurrent_retirement.c
+    runtime/arena/ActorOwnedI64Heap.c)
+  target_include_directories(forge_c_heap_concurrent_retirement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(forge_c_heap_concurrent_retirement PRIVATE c_std_11)
+  target_link_libraries(forge_c_heap_concurrent_retirement PRIVATE Threads::Threads)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_c_heap_concurrent_retirement COMMAND forge_c_heap_concurrent_retirement)
+  set_tests_properties(forge_c_heap_concurrent_retirement PROPERTIES TIMEOUT 60 LABELS "host-only;actor-isolation")
 endif()
 
 if(BUILD_TESTING)
