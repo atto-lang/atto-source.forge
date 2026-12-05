@@ -1,0 +1,6 @@
+# Draft: Qualify independent native engine resource cost
+
+Extend existing direct-call microbenchmark #193 into the common compiler corpus without treating synthetic indirect control as a real guest. Measure parser/checker, native emission, link/start and runtime independently; pin C++ toolchain, target and optimization mode. Compare 1/2 worker execution only where dependency graph permits, stable diagnostics and actual artifact execution. Retain independent Forge implementation rather than copying LLVM internals; verify checked arithmetic, calls and actor semantics only where supported. First implementation: common manifest adapter, actual guest positive and negative cases and bounded memory measurement; unqualified features explicitly unsupported.
+
+## Dependencies and gates
+Use [benchmark protocol](https://github.com/atto-lang/atto-benchmarks/pull/16), [migration replay](https://github.com/atto-lang/atto-compilers-parity-testing/pull/89) and [evidence admission](https://github.com/atto-lang/atto-platform-conformance/pull/1264). Compare like-for-like target profiles; record exact SHA and real execution. Coordinate with existing Atto and legacy PRs before implementation. This design is not implementation or tested support.
