@@ -1,10 +1,10 @@
 name: Cooperation callback commit proof (abstract)
 on:
   pull_request:
-    paths: ['formal/cooperation-callback-commit-v1/model.smt2', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation_callback_commit_test.cpp', 'runtime/BatchedCooperation.hpp']
+    paths: ['formal/cooperation-callback-commit-v1/model.smt2', 'formal/cooperation-callback-commit-v1/mutations.mjs', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation_callback_commit_test.cpp', 'runtime/BatchedCooperation.hpp']
   push:
     branches: [main]
-    paths: ['formal/cooperation-callback-commit-v1/model.smt2', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation_callback_commit_test.cpp', 'runtime/BatchedCooperation.hpp']
+    paths: ['formal/cooperation-callback-commit-v1/model.smt2', 'formal/cooperation-callback-commit-v1/mutations.mjs', '.github/workflows/cooperation-callback-commit-v1.yml', 'verification/cooperation_callback_commit_test.cpp', 'runtime/BatchedCooperation.hpp']
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,5 +40,7 @@ jobs:
           cat "$RUNNER_TEMP/callback.log"
           { for i in {1..7}; do echo unsat; done; for i in {1..6}; do echo sat; done; } | diff - "$RUNNER_TEMP/callback.log"
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object formal/cooperation-callback-commit-v1/mutations.mjs)" = 476ae81d2bfd16679104b292d3d14e68387deaaa
+          node formal/cooperation-callback-commit-v1/mutations.mjs
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
