@@ -27,6 +27,11 @@ CASES = (
 # Entire source programs exercising the PR #95 pure-function inliner.
 # The returned value is still *constant-folded* before emission.
 FUNCTION_CASES = (
+    ("unicode-closed-local", "fnc main():int{val α=40; val 𠮷=2; return α+𠮷;}", "42"),
+    ("unicode-case-local", "fnc main():int{val Φ=40; val φ=2; return Φ+φ;}", "42"),
+    ("unicode-bool-local", "fnc main():int{val bool β=false; val bool α=¬β; if α then return 42; else return 0; fi}", "42"),
+    ("unicode-not-precedence", "fnc main():int{return (false || true && ¬false) ? 42 : 0;}", "42"),
+    ("unicode-helper", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(40,2);}", "42"),
     ("forward-two-calls",
      "define pub fnc main():int{return square(3)+plus(4,5);}"
      " fnc square(x:int):int{return x*x;}"
@@ -43,6 +48,13 @@ FUNCTION_CASES = (
      " fnc main():int{return twice(10)+twice(3);}", "26"),
 )
 FUNCTION_REJECTIONS = (
+    ("unicode-bool-int", "fnc main():int{val bool β=true; return β+1;}", "typed bool"),
+    ("unicode-dead-rhs", "fnc main():int{if false && ¬1 then return 42; else return 0; fi}", "typed bool"),
+    ("unicode-bool-postfix", "fnc main():int{val bool β=true; if β¬ then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-bool-composite", "fnc main():int{val bool β=true; if β ¬eq true then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-duplicate", "fnc main():int{val α=1; val α=2; return α;}", "duplicate"),
+    ("unicode-unsupported-init", "fnc main():int{val α=1+2; return α;}", "unexpected token"),
+    ("unicode-unknown", "fnc main():int{return 未定義;}", "unbound identifier"),
     ("direct-recursion",
      "fnc main():int{return recur(1);}"
      " fnc recur(x:int):int{return recur(x);}", "recursive calls not supported"),
