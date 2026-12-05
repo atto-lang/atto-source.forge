@@ -24,7 +24,9 @@ try{
    const emitted=readFileSync(cpp,'utf8');
    ok(compiler,['--verified-frame-v1',src,'-o',cpp]);
    assert.equal(readFileSync(cpp,'utf8'),emitted,'deterministic emission');
-   ok(compiler,[src,'-o',old]);
+   ok(compiler,[src,'-o',cpp]);
+   assert.equal(readFileSync(cpp,'utf8'),emitted,'default matches verified profile');
+   ok(compiler,['--no-verified-frame-v1',src,'-o',old]);
    const oldCount=[...readFileSync(old,'utf8').matchAll(/ (v[0-9]+)(?:\{| =)/g)].length;
    const match=emitted.match(/alignas\(8\) atto::forge::i64 frame\[([0-9]+)\]\{\}/);
    assert.ok(match&&oldCount>0);
