@@ -2203,7 +2203,6 @@ class Parser {
     if(block&&(!take(Kind::rbrace)||!take(Kind::semicolon)))return std::nullopt;
     if(!name("return"))return std::nullopt;
     std::size_t budget=0;
-    const std::vector<Slot> empty;
     auto scalar=[&](const auto& self,const std::vector<Slot>& scope,unsigned depth,int min)->std::optional<std::size_t>{
       if(++budget>128||depth>16)return std::nullopt;
       std::optional<std::size_t> left;
@@ -2240,19 +2239,26 @@ class Parser {
     // expression in place of a slot or hoist a later call before an earlier
     // checked operation. All instances share the same admission budget.
     std::size_t calls=0;
-    auto terminal_expr=[&](const auto& self,unsigned depth,int min)->std::optional<std::size_t>{
+    auto terminal_expr=[&](const auto& self,unsigned depth,int min,bool argument)->std::optional<std::size_t>{
       if(++budget>128||depth>16)return std::nullopt;
       std::optional<std::size_t> left;
       if(take(Kind::lparen)){
-        left=self(self,depth+1,0);
+        left=self(self,depth+1,0,argument);
         if(!left||!take(Kind::rparen))return std::nullopt;
-      }else{
+      }else if(argument&&current().kind==Kind::minus&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::integer&&
+         parse_source_decimal("-"+std::string(source_.substr(tokens_[pos_+1].offset,tokens_[pos_+1].length)))==std::optional<i64>(std::numeric_limits<i64>::min())){
+        left=literal();
+      }else if(argument&&take(Kind::minus)){
+        auto rhs=self(self,depth+1,30,true);if(!rhs)return std::nullopt;
+        left=append(Node{Op::neg,*rhs,0,0});
+      }else if(argument&&current().kind==Kind::integer)left=literal();
+      else{
         if(!name(callable)||!take(Kind::lparen)||++calls>16)return std::nullopt;
         std::vector<Slot> scope;
         std::vector<std::size_t> arguments;
         for(std::size_t i=0;i<formals.size();++i){
           if(i&&!take(Kind::comma))return std::nullopt;
-          auto actual=scalar(scalar,empty,0,0);
+          auto actual=self(self,depth+1,0,true);
           if(!actual)return std::nullopt;
           scope.emplace_back(formals[i],*actual);arguments.push_back(*actual);
         }
@@ -2270,19 +2276,20 @@ class Parser {
           if(!left)return std::nullopt;
         }
       }
+      if(!left)return std::nullopt;
       for(;;){
         auto k=current().kind;
         int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
         if(precedence<min)return left;
         if(++budget>128)return std::nullopt;
         ++pos_;
-        auto rhs=self(self,depth+1,precedence+1);
+        auto rhs=self(self,depth+1,precedence+1,argument);
         if(!rhs)return std::nullopt;
         left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
         if(!left)return std::nullopt;
       }
     };
-    auto root=terminal_expr(terminal_expr,0,0);
+    auto root=terminal_expr(terminal_expr,0,0,false);
     if(!root||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
     for(auto i=effects.rbegin();i!=effects.rend();++i){
       root=append(Node{Op::sequence,*i,*root,0});
