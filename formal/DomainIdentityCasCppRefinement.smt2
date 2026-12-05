@@ -93,12 +93,15 @@
 (assert (= (bvadd last ONE) ZERO))
 (check-sat)
 (pop)
-; 12. Mutant witness: two stale read/store issuers duplicate the same identity.
+; 12. Mutant witness: broken stale read/store allocator returns the same
+; valid candidate twice because it omits the second compare-exchange revalidation.
+(define-fun stale-store-id1 () (_ BitVec 64) (bvadd last ONE))
+(define-fun stale-store-id2 () (_ BitVec 64) (bvadd last ONE))
 (push)
 (assert (bvult last LIMIT))
 (assert (= expected1 last))
 (assert (= expected2 last))
-(assert (= id1 id2))
-(assert (valid-id id1))
+(assert (= stale-store-id1 stale-store-id2))
+(assert (valid-id stale-store-id1))
 (check-sat)
 (pop)
