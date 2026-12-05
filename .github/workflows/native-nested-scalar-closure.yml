@@ -6,26 +6,26 @@ on:
       - 'tools/forge_scalar.cpp'
       - 'tests/native_nested_leading_scalar.sh'
       - '.github/workflows/native-nested-scalar-closure.yml'
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ github.event.pull_request.head.sha }}
           persist-credentials: false
-      - name: Build actual scalar emitter and run compiled guests
+      - name: Build exact-head Forge emitter and execute expanded nested guest corpus
         env:
-          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain --untracked-files=all)"
           mkdir -p "$RUNNER_TEMP/build"
-          g++ -std=c++20 -O2 -I include tools/forge_scalar.cpp -o "$RUNNER_TEMP/build/forge_scalar"
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -I include tools/forge_scalar.cpp -o "$RUNNER_TEMP/build/forge_scalar"
           bash tests/native_nested_leading_scalar.sh "$RUNNER_TEMP/build/forge_scalar" | tee "$RUNNER_TEMP/receipt"
-          grep -Fx 'FORGE_NESTED_SCALAR_PASS values=20 traps=16 rejects=4' "$RUNNER_TEMP/receipt"
+          grep -Fx 'FORGE_NESTED_SCALAR_PASS values=40 traps=20 rejects=4' "$RUNNER_TEMP/receipt"
           git diff --exit-code HEAD --
