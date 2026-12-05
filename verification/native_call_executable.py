@@ -135,6 +135,14 @@ OPTION_CASES = (
      ((-1,0,0),(0,0,1),(42,42,1))),
 )
 OPTION_INVALID = (
+    ("bool-local-int-init", "fnc main():int{val bool b=1; return 42;}", "condition_not_bool"),
+    ("bool-local-int-return", "fnc main():int{val bool b=true; return b;}", "Boolean is not an int"),
+    ("bool-local-int-arithmetic", "fnc main():int{val bool b=true; return b+1;}", "Boolean is not an int"),
+    ("bool-local-mutable", "fnc main():int{let bool b=true; return 42;}", "typed Boolean local requires immutable"),
+    ("bool-local-set", "fnc main():int{val bool b=true; set b=false; return 42;}", "scalar update requires a mutable int local"),
+    ("bool-local-postfix", "fnc main():int{val bool b=true; if b¬ then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite", "fnc main():int{val bool b=true; if b ¬eq true then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite-equal", "fnc main():int{val bool b=true; if b ¬= true then return 42; fi return 0;}", "unexpected token"),
     ("option-int", "fnc main():Option<int>{return 42;}", "Option return requires"),
     ("option-bool", "fnc main():Option<int>{return Some(true);}", "Boolean is not an int"),
     ("option-int-condition", "fnc main():Option<int>{return if 1 then None else Some(0) fi;}", "condition_not_bool"),
@@ -199,6 +207,15 @@ RESULT_INVALID = (
     ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
 )
 POSITIVE = (
+    ("bool-local-unicode", "fnc main(int x):int{val bool β=x eq 0; if ¬β then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("bool-local-chain", "fnc main(int x):int{val bool a=x eq 0; const bool b=¬a; if b && ¬a then return 42; fi return 0;}", ((0,0),(1,42))),
+    ("bool-local-eager", "fnc main():int{val bool b=false; if b && ¬b then return 7; fi return 42;}", ((42,),)),
+    ("unicode-named-call", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(𠮷:2,α:40);}", ((42,),)),
+    ("unicode-local-case", "fnc main():int{val int α=40; val int Α=2; return α+Α;}", ((42,),)),
+    ("unicode-not-dynamic", "fnc main(int x):int{if ¬(x eq 0) then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("unicode-not-precedence", "fnc main():int{if ¬false && true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-nested", "fnc main():int{if ¬¬true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-lazy", "fnc main():int{if false && ¬(1/0 eq 0) then return 7; fi return 42;}", ((42,),)),
     ("named-reversed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}", ((42,),)),
     ("named-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(2,b=4);}", ((24,),)),
     ("named-eight", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main():int{return f(h:8,g=7,f:6,e=5,d:4,c=3,b:2,a=1);}", ((204,),)),
@@ -369,6 +386,12 @@ TRAPS = (
      (1,), "call depth exceeded"),
 )
 INVALID = (
+    ("unicode-not-int", "fnc main():int{if ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-dead-rhs-type", "fnc main():int{if false && ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-postfix", "fnc main():int{if true¬ then return 42; fi return 0;}", "invalid character"),
+    ("unicode-not-composite", "fnc main():int{if true ¬eq false then return 42; fi return 0;}", "invalid character"),
+    ("unicode-unbound", "fnc main():int{return 未定義;}", "unknown parameter"),
+    ("unicode-duplicate", "fnc main(int α,int α):int{return α;}", "invalid or duplicate parameter"),
     ("early-return-int-condition", "fnc main():int{if 1 then return 42; fi return 0;}", "condition_not_bool"),
     ("early-return-missing-continuation", "fnc main():int{if true then return 42; fi}", "unexpected token"),
     ("early-return-bool-arm", "fnc main():int{if true then return false; fi return 0;}", "Boolean is not an int"),

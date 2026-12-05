@@ -89,7 +89,7 @@ class Parser {
     }
     parse();
   }
-  std::string emit()const{
+  std::string emit(bool host)const{
     std::ostringstream out;
     // Stack-local 31 cells at -304..-64, metadata at -8..-48.
     // All calls use aligned SysV stack. No host allocator or host Array oracle.
@@ -97,21 +97,32 @@ class Parser {
 .Lgrow_fmt:
   .asciz "%lld\n"
 .text
-.globl atto_growing_array_run
-.hidden atto_growing_array_run
-.type atto_growing_array_run,@function
-atto_growing_array_run:
-  pushq %rbp
+)ASM";
+    const auto symbol=host?"atto_growing_array_host_run":"atto_growing_array_run";
+    out<<".globl "<<symbol<<"\n";
+    if(!host)out<<".hidden "<<symbol<<"\n";
+    out<<".type "<<symbol<<",@function\n"<<symbol<<":\n";
+    out<<R"ASM(  pushq %rbp
   movq %rsp,%rbp
-  subq $304,%rsp
-  movq %rdi,-8(%rbp)
+)ASM";
+    if(host)out<<R"ASM(  subq $64,%rsp
+  testq %rdx,%rdx
+  jz .Lgrow_bad_budget
+  testq $7,%rdx
+  jnz .Lgrow_bad_budget
+  cmpq $248,%rcx
+  jne .Lgrow_bad_budget
+  movq %rdx,-56(%rbp)
+)ASM";
+    else out<<"  subq $304,%rsp\n  leaq -304(%rbp),%rdx\n  movq %rdx,-56(%rbp)\n";
+    out<<R"ASM(  movq %rdi,-8(%rbp)
   movslq %esi,%rax
   movq %rax,-16(%rbp)
   cmpq $8,%rax
   jl .Lgrow_bad_budget
   cmpq $248,%rax
   jg .Lgrow_bad_budget
-  leaq -304(%rbp),%rdi
+  movq -56(%rbp),%rdi
   xorl %eax,%eax
   movl $31,%ecx
   rep stosq
@@ -135,19 +146,19 @@ atto_growing_array_run:
   cmpq -16(%rbp),%rdx
   ja .Lgrow_denied
   movq -40(%rbp),%r8
-  leaq -304(%rbp),%r11
+  movq -56(%rbp),%r11
   xorq %rcx,%rcx
 )ASM"
            <<".Lcopy_"<<tag<<":\n  leaq (%r8,%rcx),%rax\n  movq (%r11,%rax,8),%rdx\n  movq $0,(%r11,%rax,8)\n  leaq (%r9,%rcx),%rax\n  movq %rdx,(%r11,%rax,8)\n  incq %rcx\n  cmpq %r10,%rcx\n  jb .Lcopy_"<<tag<<"\n"
            <<"  movq %r9,-40(%rbp)\n  addq %r10,%r10\n  movq %r10,-32(%rbp)\n  addq %r10,%r9\n  movq %r9,-48(%rbp)\n.Lappend_"<<tag<<":\n"
-           <<"  movq -40(%rbp),%rax\n  addq -24(%rbp),%rax\n  movabsq $"<<op.value<<",%rdx\n  movq %rdx,-304(%rbp,%rax,8)\n  incq -24(%rbp)\n";
+           <<"  movq -40(%rbp),%rax\n  addq -24(%rbp),%rax\n  movabsq $"<<op.value<<",%rdx\n  movq -56(%rbp),%r11\n  movq %rdx,(%r11,%rax,8)\n  incq -24(%rbp)\n";
       }else if(op.kind==Kind::Size){
         out<<"  movq -24(%rbp),%rsi\n  leaq .Lgrow_fmt(%rip),%rdi\n  xorl %eax,%eax\n  call printf@PLT\n";
       }else{
         if(op.index.dynamic)out<<"  movq -8(%rbp),%rax\n";else out<<"  movabsq $"<<op.index.value<<",%rax\n";
         out<<"  testq %rax,%rax\n  js .Lgrow_index\n  cmpq -24(%rbp),%rax\n  jge .Lgrow_index\n  addq -40(%rbp),%rax\n";
-        if(op.kind==Kind::Set)out<<"  movabsq $"<<op.value<<",%rdx\n  movq %rdx,-304(%rbp,%rax,8)\n";
-        else out<<"  movq -304(%rbp,%rax,8),%rsi\n  leaq .Lgrow_fmt(%rip),%rdi\n  xorl %eax,%eax\n  call printf@PLT\n";
+        if(op.kind==Kind::Set)out<<"  movabsq $"<<op.value<<",%rdx\n  movq -56(%rbp),%r11\n  movq %rdx,(%r11,%rax,8)\n";
+        else out<<"  movq -56(%rbp),%r11\n  movq (%r11,%rax,8),%rsi\n  leaq .Lgrow_fmt(%rip),%rdi\n  xorl %eax,%eax\n  call printf@PLT\n";
       }
     }
     out<<R"ASM(  xorl %edx,%edx
@@ -158,7 +169,7 @@ atto_growing_array_run:
 .Lgrow_denied:
   movl $12,%edx
 .Lgrow_clear:
-  leaq -304(%rbp),%rdi
+  movq -56(%rbp),%rdi
   xorl %eax,%eax
   movl $31,%ecx
   rep stosq
@@ -169,8 +180,10 @@ atto_growing_array_run:
   movl $12,%eax
   leave
   ret
-.size atto_growing_array_run, .-atto_growing_array_run
-.globl main
+)ASM";
+    out<<".size "<<symbol<<", .-"<<symbol<<"\n";
+    if(host){out<<".section .note.GNU-stack,\"\",@progbits\n";return out.str();}
+    out<<R"ASM(.globl main
 .type main,@function
 main:
   subq $8,%rsp
@@ -179,9 +192,9 @@ main:
     return out.str();
   }
 public:
-  static std::string compile(std::string_view s,Arch arch){
+  static std::string compile(std::string_view s,Arch arch,bool host=false){
     if(arch!=Arch::X86_64)bad();
-    return Parser(s).emit();
+    return Parser(s).emit(host);
   }
 };
 }

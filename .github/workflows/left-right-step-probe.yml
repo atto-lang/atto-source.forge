@@ -1,0 +1,26 @@
+name: Left-Right resumable writer host probe
+on:
+  pull_request:
+    paths:
+      - 'experiments/left_right_step_probe.cpp'
+      - '.github/workflows/left-right-step-probe.yml'
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [0, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and execute host-only probe
+        env:
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          "$CXX" -std=c++17 -O"$OPT" -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie experiments/left_right_step_probe.cpp -o /tmp/left-right-step
+          timeout 60s /tmp/left-right-step

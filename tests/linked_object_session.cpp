@@ -159,5 +159,59 @@ int main(){
  large=false;auto again=bounded.build(f+g+m);
  require(again.compiled==4&&again.reused==0,"successful non-retained generation must evict");
  std::cout<<"FORGE_CHECKED_BUDGET|reject_preserves=pass|accept_evicts=pass\n";
+ // A fully warm candidate still requires validation, and rejecting it must
+ // not evict or change the currently published generation.
+ std::size_t checked_calls=0, validations=0;
+ LinkedObjectSession warm_checked([&](std::string_view part){
+   ++checked_calls;return assemble(part);
+ });
+ auto committed=warm_checked.build(f+g+m);
+ bool warm_rejected=false;
+ try {
+   (void)warm_checked.build_checked(f+g+m,[&](const ObjectGeneration& candidate){
+     require(candidate.retained&&candidate.compiled==0&&candidate.reused==4
+       &&candidate.objects==committed.objects,"warm candidate identity");
+     ++validations;guest(candidate,42);
+     throw std::runtime_error("deliberate warm validation refusal");
+   });
+ }catch(const std::runtime_error& ex){
+   warm_rejected=std::string_view(ex.what())=="deliberate warm validation refusal";
+ }
+ require(warm_rejected&&validations==1&&checked_calls==4,"warm validator must run");
+ bool absent_validator=false;
+ try{(void)warm_checked.build_checked(edit,{});}
+ catch(const std::invalid_argument& ex){
+   absent_validator=std::string_view(ex.what())=="generation validator required";
+ }
+ require(absent_validator&&checked_calls==4,"empty validator must not assemble");
+ auto preserved=warm_checked.build_checked(f+g+m,[&](const ObjectGeneration& candidate){
+   ++validations;guest(candidate,42);
+ });
+ require(validations==2&&preserved.reused==4&&preserved.compiled==0
+   &&preserved.objects==committed.objects&&checked_calls==4,"warm rejection rollback");
+ // Invalid assembler output must fail before validation or publication.
+ // These fake bytes are used only for cache-budget controls, never linked.
+ std::size_t budget_calls=0, budget_validations=0;
+ int bad_output=0;
+ LinkedObjectSession object_budget([&](std::string_view){
+   ++budget_calls;
+   return std::vector<std::uint8_t>(bad_output==1?0u:bad_output==2?1024u*1024u+1u:1u,42);
+ });
+ auto budget_stable=object_budget.build(f+g+m);
+ for(int mode:{1,2}){
+   bad_output=mode;const auto before_bad=budget_calls;
+   bool object_denied=false;
+   try{(void)object_budget.build_checked(edit,[&](const ObjectGeneration&){++budget_validations;},true);}
+   catch(const std::runtime_error& ex){
+     object_denied=std::string_view(ex.what())=="E_FORGE_OBJECT: object budget";
+   }
+   require(object_denied&&budget_calls==before_bad+1&&budget_validations==0,"invalid object denial");
+   bad_output=0;
+   const auto before_hit=budget_calls;
+   auto recovered_budget=object_budget.build(f+g+m);
+   require(recovered_budget.compiled==0&&recovered_budget.reused==4
+     &&recovered_budget.objects==budget_stable.objects&&budget_calls==before_hit,"object budget rollback");
+ }
+ std::cout<<"FORGE_LINKED_VALIDATION_FENCE|warm_reject=pass|empty_validator=pass|empty_object=pass|oversize_object=pass|rollback=pass\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }
