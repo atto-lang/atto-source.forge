@@ -1,0 +1,26 @@
+name: Checked i64 Forge native host
+on:
+  pull_request:
+    paths:
+      - 'include/atto/checked_i64.hpp'
+      - 'include/atto/checked_atomic_i64_v1.hpp'
+      - 'tests/checked_atomic_i64_v1_test.cpp'
+      - '.github/workflows/checked-atomic-i64-forge-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for c in g++ clang++; do
+            for opt in 0 2; do
+              "$c" -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie -Iinclude tests/checked_atomic_i64_v1_test.cpp -o /tmp/atomic-forge
+              timeout 30s /tmp/atomic-forge
+            done
+          done
