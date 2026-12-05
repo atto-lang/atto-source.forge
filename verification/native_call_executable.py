@@ -135,6 +135,14 @@ OPTION_CASES = (
      ((-1,0,0),(0,0,1),(42,42,1))),
 )
 OPTION_INVALID = (
+    ("bool-local-int-init", "fnc main():int{val bool b=1; return 42;}", "condition_not_bool"),
+    ("bool-local-int-return", "fnc main():int{val bool b=true; return b;}", "Boolean is not an int"),
+    ("bool-local-int-arithmetic", "fnc main():int{val bool b=true; return b+1;}", "Boolean is not an int"),
+    ("bool-local-mutable", "fnc main():int{let bool b=true; return 42;}", "typed Boolean local requires immutable"),
+    ("bool-local-set", "fnc main():int{val bool b=true; set b=false; return 42;}", "scalar update requires a mutable int local"),
+    ("bool-local-postfix", "fnc main():int{val bool b=true; if b¬ then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite", "fnc main():int{val bool b=true; if b ¬eq true then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite-equal", "fnc main():int{val bool b=true; if b ¬= true then return 42; fi return 0;}", "unexpected token"),
     ("option-int", "fnc main():Option<int>{return 42;}", "Option return requires"),
     ("option-bool", "fnc main():Option<int>{return Some(true);}", "Boolean is not an int"),
     ("option-int-condition", "fnc main():Option<int>{return if 1 then None else Some(0) fi;}", "condition_not_bool"),
@@ -199,6 +207,9 @@ RESULT_INVALID = (
     ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
 )
 POSITIVE = (
+    ("bool-local-unicode", "fnc main(int x):int{val bool β=x eq 0; if ¬β then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("bool-local-chain", "fnc main(int x):int{val bool a=x eq 0; const bool b=¬a; if b && ¬a then return 42; fi return 0;}", ((0,0),(1,42))),
+    ("bool-local-eager", "fnc main():int{val bool b=false; if b && ¬b then return 7; fi return 42;}", ((42,),)),
     ("unicode-named-call", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(𠮷:2,α:40);}", ((42,),)),
     ("unicode-local-case", "fnc main():int{val int α=40; val int Α=2; return α+Α;}", ((42,),)),
     ("unicode-not-dynamic", "fnc main(int x):int{if ¬(x eq 0) then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
