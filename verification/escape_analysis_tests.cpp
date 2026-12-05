@@ -127,6 +127,36 @@ int main() {
     need(d[0].storage == Storage::StackCandidate &&
          d[1].storage == Storage::PreserveAllocation &&
          d[2].storage == Storage::PreserveAllocation, "maximum budget no wrap");
+    // Real candidate classifier: every relationship, including cycles,
+    // preserves both endpoints regardless of scalar-only use records.
+    for (unsigned graph=0; graph<512; ++graph) {
+      Program q;
+      q.complete_effect_graph=true;
+      q.allocations={record("a"),record("b"),record("c")};
+      bool connected[3]={false,false,false};
+      for (std::size_t i=0;i<3;++i) {
+        q.uses.push_back({i,UseKind::FieldWrite,0});
+        q.uses.push_back({i,UseKind::FieldWrite,1});
+        for(std::size_t j=0;j<3;++j) if(graph & (1u<<(i*3+j))) {
+          q.retains.push_back({i,j,0}); connected[i]=connected[j]=true;
+        }
+      }
+      auto result=analyze(q);
+      for(std::size_t i=0;i<3;++i)
+        need(result[i].storage==(connected[i]?Storage::PreserveAllocation:Storage::ScalarCandidate),
+             "retention endpoint preservation");
+      q.complete_effect_graph=false;
+      for(const auto& decision:analyze(q))
+        need(decision.storage==Storage::PreserveAllocation,"partial graph preservation");
+    }
+    p=base();p.retains={{0,1,0}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains={{1,0,0}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains={{0,0,2}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains.resize(4097,{0,0,0});
+    invalid([&] { (void)analyze(p); });
     p = base(); p.allocations.push_back(record("p"));
     invalid([&] { (void)analyze(p); });
     p = base(); p.allocations[0].alignment = 3;

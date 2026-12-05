@@ -39,12 +39,17 @@ struct Use {
   bool lifetime_proven = false;
 };
 
+// A witnessed holder-to-referent relationship. This stage does not prove
+// its lifetime or representation and therefore preserves both endpoints.
+struct Retain { std::size_t holder; std::size_t referent; std::size_t field; };
+
 struct Program {
   std::vector<Allocation> allocations;
   std::vector<Use> uses;
   // Must be set only by a verified MIR builder that accounted for every use,
   // exceptional edge and opaque effect. False always preserves allocations.
   bool complete_effect_graph = false;
+  std::vector<Retain> retains{};
 };
 
 struct Decision {
@@ -65,9 +70,8 @@ inline bool is_power_of_two(std::size_t value) {
   return value != 0 && (value & (value - 1)) == 0;
 }
 
-// Conservative: a modeled allocation has no reference relationships between
-// allocations. Unknown aliasing, inter-object stores and call effects MUST be
-// encoded as an UnknownCall or escape use, never silently dropped.
+// Explicit retention is a conservative barrier, not an optimizer proof.
+// Unknown aliasing and call effects MUST still be represented, never dropped.
 inline std::vector<Decision> analyze(const Program& program,
                                      std::size_t stack_budget_bytes = 4096) {
   if (stack_budget_bytes == 0)
@@ -96,6 +100,16 @@ inline std::vector<Decision> analyze(const Program& program,
       reason[i] = why;
     }
   };
+  if (program.retains.size() > 4096)
+    throw std::invalid_argument("retention inventory exceeds budget");
+  for (const auto& edge : program.retains) {
+    if (edge.holder >= program.allocations.size() ||
+        edge.referent >= program.allocations.size() ||
+        edge.field >= program.allocations[edge.holder].fields)
+      throw std::invalid_argument("invalid retention endpoint or field");
+    preserve(edge.holder, "unverified-retention");
+    preserve(edge.referent, "unverified-retention");
+  }
   for (const auto& use : program.uses) {
     if (use.allocation >= program.allocations.size())
       throw std::invalid_argument("allocation use index out of range");
