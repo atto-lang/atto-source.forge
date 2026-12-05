@@ -1,8 +1,8 @@
 #pragma once
-// Opt-in scalar postorder frame emitter. Shared checker pinned to common-source
-// 130caae26ffe30ec7897e2360e0524b47aa6c441. No pointer/owned/async admission.
+// Scalar postorder frame emitter. Shared planner pinned to common-source
+// 435246ef2ace5895502b29a60fb42d1701a3a22b. No pointer/owned/async admission.
 #include "atto/scalar_emit.hpp"
-#include "atto/closure_frame_pair_certificate.hpp"
+#include "atto/closure_frame_planner.hpp"
 namespace atto::forge::scalar {
 namespace frame = atto::closure_frame;
 struct EagerFramePlan { std::vector<std::size_t> slots; std::size_t count=0; };
@@ -24,23 +24,16 @@ inline std::optional<EagerFramePlan> verified_eager_frame(const Parsed& p) {
     for(auto j:reads[i]){if(j>=i)return std::nullopt;last[j]=i;}
   }
   last[p.root]=n;
-  EagerFramePlan plan;plan.slots.resize(n);
-  std::vector<bool> used(n,false);
-  std::vector<frame::Cell> cells(n);
+  const std::vector<frame::Geometry> geometry(n,{8,8});
   struct Event { frame::Op op; std::uint32_t cell; };
   std::vector<Event> events;
   const auto event=[&](frame::Op op,std::size_t i){events.push_back({op,static_cast<std::uint32_t>(i)});};
   for(std::size_t i=0;i<n;++i){
     for(auto j:reads[i])event(frame::Op::use,j);
     // Compute the result into a temporary before reusing any operand slot.
-    for(std::size_t j=0;j<i;++j)if(last[j]==i){event(frame::Op::drop,j);used[plan.slots[j]]=false;}
-    const auto found=std::find(used.begin(),used.end(),false);
-    if(found==used.end())return std::nullopt;
-    const auto slot=static_cast<std::size_t>(found-used.begin());used[slot]=true;
-    plan.slots[i]=slot;plan.count=std::max(plan.count,slot+1);
-    cells[i]={static_cast<std::uint64_t>(slot)*8,8,8};
+    for(std::size_t j=0;j<i;++j)if(last[j]==i)event(frame::Op::drop,j);
     event(frame::Op::begin,i);
-    if(last[i]==i){event(frame::Op::drop,i);used[slot]=false;}
+    if(last[i]==i)event(frame::Op::drop,i);
   }
   event(frame::Op::use,p.root);event(frame::Op::drop,p.root);event(frame::Op::exit,0);
   if(events.size()>128)return std::nullopt;
@@ -64,7 +57,13 @@ inline std::optional<EagerFramePlan> verified_eager_frame(const Parsed& p) {
   }
   std::vector<std::span<const std::uint8_t>> spans;
   for(const auto& mask:cert)spans.emplace_back(mask);
-  if(!frame::verify({static_cast<std::uint64_t>(plan.count)*8,8,cells,nodes},spans))return std::nullopt;
+  auto placed=frame::plan(static_cast<std::uint64_t>(n)*8,8,geometry,nodes,spans);
+  if(!placed||placed->used==0||placed->used%8||placed->cells.size()!=n)return std::nullopt;
+  EagerFramePlan plan;plan.count=static_cast<std::size_t>(placed->used/8);
+  for(const auto& c:placed->cells){
+    if(c.size!=8||c.align!=8||c.offset%8||c.offset/8>=plan.count)return std::nullopt;
+    plan.slots.push_back(static_cast<std::size_t>(c.offset/8));
+  }
   return plan;
 }
 inline std::optional<std::string> emit_verified_frame(const Parsed& p){
