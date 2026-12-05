@@ -178,20 +178,23 @@ inline std::vector<Decision> analyze(const Program& program,
     } else if (!borrowed[i]) {
       decisions.push_back({Storage::ScalarCandidate, "all-uses-scalar"});
     } else {
-      // Count actual rounded slot size, not just payload, to bound stack usage.
+      // Candidate layout assumes a 64-byte-aligned frame base and the
+      // allocation order used here. A later frame builder must independently
+      // establish these conditions, or preserve the allocations.
       const std::size_t mask = alloc.alignment - 1;
-      // Reserve only the padding actually required by this allocation. The
-      // old worst-case guard rejected an already-aligned 32-byte record in
-      // an exactly 32-byte remaining frame, despite a 32-byte rounded slot.
-      // Check the addition for overflow before rounding up.
       if (alloc.alignment > 64 || alloc.size_bytes > stack_remaining ||
           alloc.size_bytes > std::numeric_limits<std::size_t>::max() - mask) {
         decisions.push_back({Storage::PreserveAllocation, "stack-budget-or-alignment"});
       } else {
+        const std::size_t used = stack_budget_bytes - stack_remaining;
+        // Align the start as well as rounding the slot length. Subtraction
+        // checks avoid overflow even for a maximum-size budget.
+        const std::size_t padding = (alloc.alignment - (used & mask)) & mask;
         const std::size_t slot = (alloc.size_bytes + mask) & ~mask;
-        if (slot > stack_remaining) {
+        if (padding > stack_remaining || slot > stack_remaining - padding) {
           decisions.push_back({Storage::PreserveAllocation, "stack-budget-or-alignment"});
         } else {
+          stack_remaining -= padding;
           stack_remaining -= slot;
           decisions.push_back({Storage::StackCandidate, "proven-local-borrow"});
         }
