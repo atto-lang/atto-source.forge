@@ -8,8 +8,10 @@ cases=0
 run() {
  local id=$1 expected=$2 body=$3
  printf 'pub fnc main(): int { %s }\n' "$body" > "$work/$id.atto"
- "$compiler" "$work/$id.atto" -o "$work/$id-old.cpp"
+ "$compiler" --no-verified-frame-v1 "$work/$id.atto" -o "$work/$id-old.cpp"
  "$compiler" --verified-frame-v1 "$work/$id.atto" -o "$work/$id-new.cpp"
+ "$compiler" "$work/$id.atto" -o "$work/$id-default.cpp"
+ cmp "$work/$id-new.cpp" "$work/$id-default.cpp"
  grep -Eq 'alignas\(8\) atto::forge::i64 frame\[[1-9][0-9]*\]' "$work/$id-new.cpp"
  for opt in 0 2; do
   for mode in old new; do
@@ -45,5 +47,12 @@ test "$new_count" -lt "$old_count"
 printf 'pub fnc main(): int { return 42 / 2; }\n' > "$work/unsupported.atto"
 if "$compiler" --verified-frame-v1 "$work/unsupported.atto" -o "$work/unsupported.cpp"; then exit 1; fi
 test ! -e "$work/unsupported.cpp"
+"$compiler" "$work/unsupported.atto" -o "$work/default-fallback.cpp"
+"$compiler" --no-verified-frame-v1 "$work/unsupported.atto" -o "$work/disabled-fallback.cpp"
+cmp "$work/default-fallback.cpp" "$work/disabled-fallback.cpp"
+printf 'pub fnc main(): int { return 40+2; }\n' > "$work/ordinary.atto"
+"$compiler" "$work/ordinary.atto" -o "$work/default-ordinary.cpp"
+"$compiler" --no-verified-frame-v1 "$work/ordinary.atto" -o "$work/disabled-ordinary.cpp"
+cmp "$work/default-ordinary.cpp" "$work/disabled-ordinary.cpp"
 test "$cases" = 20
 echo "FORGE_VERIFIED_FRAME_PASS comparisons=$cases executions=40 old_slots=$old_count new_slots=$new_count rejected=1"
