@@ -3,6 +3,7 @@
 // 435246ef2ace5895502b29a60fb42d1701a3a22b. No pointer/owned/async admission.
 #include "atto/scalar_emit.hpp"
 #include "atto/closure_frame_planner.hpp"
+#include "atto/closure_frame_certificate_producer.hpp"
 namespace atto::forge::scalar {
 namespace frame = atto::closure_frame;
 struct EagerFramePlan { std::vector<std::size_t> slots; std::size_t count=0; };
@@ -43,21 +44,9 @@ inline std::optional<EagerFramePlan> verified_eager_frame(const Parsed& p) {
     successors[i]=static_cast<std::uint32_t>(i+1);
     nodes.push_back({events[i].op,events[i].cell,i+1<events.size()?std::span<const std::uint32_t>(&successors[i],1):std::span<const std::uint32_t>()});
   }
-  std::vector<std::vector<std::uint8_t>> cert(n*(n+1)/2,std::vector<std::uint8_t>(nodes.size()));
-  std::vector<bool> live(n,false);
-  for(std::size_t u=0;u<nodes.size();++u){
-    std::size_t k=0;
-    for(std::size_t i=0;i<n;++i)for(std::size_t j=i;j<n;++j){
-      const unsigned m=(live[i]?1u:0u)|(j!=i&&live[j]?2u:0u);
-      cert[k++][u]=static_cast<std::uint8_t>(1u<<m);
-    }
-    const auto e=events[u];
-    if(e.op==frame::Op::begin)live[e.cell]=true;
-    if(e.op==frame::Op::drop)live[e.cell]=false;
-  }
-  std::vector<std::span<const std::uint8_t>> spans;
-  for(const auto& mask:cert)spans.emplace_back(mask);
-  auto placed=frame::plan(static_cast<std::uint64_t>(n)*8,8,geometry,nodes,spans);
+  auto cert=frame::derive_certificate(n,nodes);
+  if(!cert)return std::nullopt;
+  auto placed=frame::plan(static_cast<std::uint64_t>(n)*8,8,geometry,nodes,cert->views());
   if(!placed||placed->used==0||placed->used%8||placed->cells.size()!=n)return std::nullopt;
   EagerFramePlan plan;plan.count=static_cast<std::size_t>(placed->used/8);
   for(const auto& c:placed->cells){
