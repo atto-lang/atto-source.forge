@@ -199,6 +199,12 @@ RESULT_INVALID = (
     ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
 )
 POSITIVE = (
+    ("unicode-named-call", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(𠮷:2,α:40);}", ((42,),)),
+    ("unicode-local-case", "fnc main():int{val int α=40; val int Α=2; return α+Α;}", ((42,),)),
+    ("unicode-not-dynamic", "fnc main(int x):int{if ¬(x eq 0) then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("unicode-not-precedence", "fnc main():int{if ¬false && true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-nested", "fnc main():int{if ¬¬true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-lazy", "fnc main():int{if false && ¬(1/0 eq 0) then return 7; fi return 42;}", ((42,),)),
     ("named-reversed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}", ((42,),)),
     ("named-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(2,b=4);}", ((24,),)),
     ("named-eight", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main():int{return f(h:8,g=7,f:6,e=5,d:4,c=3,b:2,a=1);}", ((204,),)),
@@ -369,6 +375,12 @@ TRAPS = (
      (1,), "call depth exceeded"),
 )
 INVALID = (
+    ("unicode-not-int", "fnc main():int{if ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-dead-rhs-type", "fnc main():int{if false && ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-postfix", "fnc main():int{if true¬ then return 42; fi return 0;}", "invalid character"),
+    ("unicode-not-composite", "fnc main():int{if true ¬eq false then return 42; fi return 0;}", "invalid character"),
+    ("unicode-unbound", "fnc main():int{return 未定義;}", "unknown parameter"),
+    ("unicode-duplicate", "fnc main(int α,int α):int{return α;}", "invalid or duplicate parameter"),
     ("early-return-int-condition", "fnc main():int{if 1 then return 42; fi return 0;}", "condition_not_bool"),
     ("early-return-missing-continuation", "fnc main():int{if true then return 42; fi}", "unexpected token"),
     ("early-return-bool-arm", "fnc main():int{if true then return false; fi return 0;}", "Boolean is not an int"),
