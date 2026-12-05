@@ -781,6 +781,11 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
+    add_test(NAME forge_native_checked_reassociation
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_reassociation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_reassociation PROPERTIES TIMEOUT 180 LABELS "native;checked-arithmetic")
     add_test(NAME forge_index_linked_native_invariance
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_linked_native_invariance.py"
         "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
