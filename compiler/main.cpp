@@ -176,9 +176,9 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    if (argc==4 && std::string(argv[1])=="emit-growing-array-asm-v1") {
+    if (argc==4 && (std::string(argv[1])=="emit-growing-array-asm-v1" || std::string(argv[1])=="emit-growing-array-host-backed-v1")) {
       if(!std::string_view(argv[3]).ends_with(".atto"))throw std::runtime_error("E_SEQUENCE_PROFILE: expected .atto");
-      std::cout<<oresforge::growing_array_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]));
+      std::cout<<oresforge::growing_array_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]),std::string(argv[1])=="emit-growing-array-host-backed-v1");
       std::cout.flush();return 0;
     }
     // Explicit bounded sequence guest lane; leave existing callable profile unchanged.
