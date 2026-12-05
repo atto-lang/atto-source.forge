@@ -1,4 +1,5 @@
 #include "compiler/source_utf8.hpp"
+#include "include/atto/portable_unicode_identifier.hpp"
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
@@ -30,7 +31,17 @@ constexpr std::size_t kMaxStackDepth = 128;
 constexpr std::size_t kEntryArgs = 4;
 constexpr std::size_t kInternalArgs = 8;
 constexpr std::size_t kMaxEvalSteps = 200000;
-bool letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; }
+using atto::forge::scalar::unicode_at;
+using atto::forge::scalar::portable_name_start;
+using atto::forge::scalar::portable_name_part;
+bool name_start(std::string_view s) {
+  const auto u=unicode_at(s,0);
+  return u.width!=0 && portable_name_start(u.value);
+}
+bool name_part_at(std::string_view s,std::size_t offset) {
+  const auto u=unicode_at(s,offset);
+  return u.width!=0 && portable_name_part(u.value);
+}
 bool digit(char c) { return c >= '0' && c <= '9'; }
 bool space(char c) { return c == ' ' || c == '\r' || c == '\n' || c == '\t' || c == '\v' || c == '\f'; }
 struct Token { std::string_view text; std::size_t offset=0; };
@@ -198,8 +209,10 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
-    if (letter(c)) {
-      while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
+    const auto scalar=unicode_at(text_,begin);
+    if (scalar.width && portable_name_start(scalar.value)) {
+      at_=begin+scalar.width;
+      while (name_part_at(text_,at_)) at_+=unicode_at(text_,at_).width;
       const auto word=text_.substr(begin,at_-begin);
       if(word=="return" && at_<text_.size() && text_[at_]=='?') {
         ++at_;
@@ -222,7 +235,7 @@ class Parser {
           word=="share" || word=="pin" || word=="drop" || word=="pipe" ||
           word=="rpipe" || word=="stop" || word=="expand";
       const bool word_neq=text_.substr(at_,3)=="!eq" &&
-          (at_+3==text_.size() || (!letter(text_[at_+3]) && !digit(text_[at_+3])));
+          (at_+3==text_.size() || !name_part_at(text_,at_+3));
       if (bang_keyword && at_<text_.size() && text_[at_]=='!' &&
           text_.substr(at_,2)!="!=" && !word_neq) {
         const auto suffix=word=="copy" && text_.substr(at_,2)=="!!" ? 2u : 1u;
@@ -236,10 +249,12 @@ class Parser {
         else if (word=="take" || word=="move" || word=="copy" || word=="share" || word=="borrow")
           throw std::runtime_error("BANG_KEYWORD_NATIVE_CALL_UNSUPPORTED: typed lowering required at byte "+std::to_string(begin));
       }
+    } else if (scalar.value==0xacu && scalar.width==2) {
+      at_=begin+scalar.width;
     } else if (digit(c)) {
       while (at_<text_.size() && digit(text_[at_])) ++at_;
     } else if (c=='!' && text_.substr(begin,3)=="!eq" &&
-               (begin+3==text_.size() || (!letter(text_[begin+3]) && !digit(text_[begin+3])))) {
+               (begin+3==text_.size() || !name_part_at(text_,begin+3))) {
       at_=begin+3;
     } else if ((c=='<'||c=='>'||c=='='||c=='!') &&
                at_<text_.size() && text_[at_]=='=') {
@@ -255,6 +270,7 @@ class Parser {
       ++at_;
     } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos && !(matcher_profile_ && c=='|')) {
       at_=begin;
+      token_={{},begin};
       fail("invalid character");
     }
     token_={text_.substr(begin,at_-begin),begin};
@@ -284,7 +300,7 @@ class Parser {
   }
   void expect(std::string_view s) {if(!take(s))fail("unexpected token");}
   std::string identifier() {
-    if (token_.text.empty() || !letter(token_.text[0])) fail("expected identifier");
+    if (!name_start(token_.text)) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
     if(matcher_constants_.contains(std::string(token_.text))) fail("compile-time Pattern cannot escape or be shadowed");
     if (token_.text=="return?" || token_.text=="return?=")
@@ -1218,7 +1234,7 @@ class Parser {
     // Bare bang is a prefix operator, never an infix comparison. Keep the
     // established malformed-!eq diagnostic without rejecting !identifier
     // at the start of a valid operand.
-    if (token_.text=="!") fail("invalid character");
+    if (token_.text=="!" || token_.text=="¬") fail("invalid character");
     if (token_.text=="<"||token_.text=="<="||token_.text==">"||
         token_.text==">="||token_.text=="=="||token_.text=="!="||
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {
@@ -1283,7 +1299,7 @@ class Parser {
     depth(d);
     if(token_.text=="spawn")
       fail("E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering");
-    if(take("!")) { const int value=factor(d+1); require_boolean(value); return add(Kind::Not,0,{}, {value}); }
+    if(take("!") || take("¬")) { const int value=factor(d+1); require_boolean(value); return add(Kind::Not,0,{}, {value}); }
     if(take("+")) { const int value=factor(d+1); require_integer(value); return value; }
     if(take("-")) {
       if(token_.text=="9223372036854775808"){
@@ -1311,7 +1327,7 @@ class Parser {
         fail("invalid i64 literal");
       next();return add(Kind::Constant,value);
     }
-    if (!token_.text.empty() && letter(token_.text.front())) {
+    if (name_start(token_.text)) {
       const std::string name=identifier();
       const auto binding=std::find_if(payload_bindings_.rbegin(),payload_bindings_.rend(),
           [&](const auto& entry){return entry.first==name;});
@@ -1355,7 +1371,7 @@ class Parser {
       if (token_.text!=")") {
         do {
           std::string label;
-          if(!token_.text.empty() && letter(token_.text.front())) {
+          if(name_start(token_.text)) {
             const auto separator=peek_next();
             if(separator==":" || separator=="=") {
               label=identifier();
