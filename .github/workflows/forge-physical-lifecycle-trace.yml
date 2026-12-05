@@ -36,6 +36,8 @@ jobs:
           test "$(git hash-object 'verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp')" = '18e6ea03c401bd714409f162f3260d1babc41843'
           test "$(git hash-object 'formal/actor-physical-lifecycle-trace-v1.mjs')" = '4ba3fb76490a706b7cf0064b21a6ee47380a442b'
           checker=formal/actor-physical-lifecycle-trace-v1.mjs
+          node "$checker" --self-test > "$RUNNER_TEMP/checker-self-test.json"
+          node -e 'const v=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")); if(v.positive!==9 || v.interleavings!==3432 || v.mutations!==20 || v.detected.array_operation!=="invalid event") process.exit(1); console.log("PHYSICAL_CHECKER_SELF_TEST_PASS positives=9 interleavings=3432 mutations=20")' "$RUNNER_TEMP/checker-self-test.json"
           test "$(git hash-object "$checker")" = "$(git rev-parse "HEAD:$checker")"
           test "$(git hash-object "verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp")" = "$(git rev-parse "HEAD:verification/multi-pool-actual-refinement-v1/continuation_physical_trace.cpp")"
           for profile in gcc sanitize; do
