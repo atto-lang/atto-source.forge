@@ -13,7 +13,8 @@ run(){
   test -s "$work/$id.cpp"
   for cxx in g++ clang++; do
     for opt in 0 2; do
-      "$cxx" -std=c++20 "-O$opt" -I "$root/include" "$work/$id.cpp" -o "$work/guest"
+      "$cxx" -std=c++20 "-O$opt" -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -fno-pie -no-pie -I "$root/include" "$work/$id.cpp" -o "$work/guest"
+      
       status=0; "$work/guest" > "$work/out" 2> "$work/err" || status=$?
       if [[ "$expected" == trap ]]; then
         test "$status" = 70; test ! -s "$work/out"; grep -Fxq E_OVERFLOW "$work/err"
@@ -47,5 +48,11 @@ deny arity 'const f=<int> |int x| -> x; return f(f());'
 deny capture 'const offset=2; const f=<int> |int x| -> x; return f(f(offset));'
 deep=$(printf 'f(%.0s' {1..18})42$(printf ')%.0s' {1..18})
 deny depth "const f=<int> |int x| -> x; return $deep;"
-test "$values" = 20; test "$traps" = 16; test "$rejects" = 4
+run right-nested 42 'const f = <int> |int x,int y| -> x-y; return f(50,f(11,3));'
+run weighted-right 42 'const f = int • |int x,int y| -> x*2-y; return f(25,f(6,4));'
+run both-nested 42 'const f = <int> |int x,int y| -> x-y; return f(f(70,20),f(15,7));'
+run shadow-right 42 'const x = 99; const f = <int> |int x,int y| -> x-y; return f(53,f(17,6));'
+run right-capture 42 'const bias = 3; const f = int • |int x,int y| -> x-y+bias; return f(f(50,4),10);'
+run right-overflow trap 'const f = <int> |int x,int y| -> x-y; return f(42,f(9223372036854775807,-1));'
+test "$values" = 40; test "$traps" = 20; test "$rejects" = 4
 echo "FORGE_NESTED_SCALAR_PASS values=$values traps=$traps rejects=$rejects"
