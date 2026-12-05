@@ -168,7 +168,9 @@ class Parser {
   Function* current_=nullptr;
   std::string local_name_;
   int local_source_=-1;
-  struct IntBinding { int source; bool writable; };
+  // Boolean bindings use canonical 0/1 storage; source reads reconstruct a
+  // typed predicate, never an implicit Boolean-to-integer conversion.
+  struct IntBinding { int source; bool writable; bool boolean=false; };
   std::map<std::string,IntBinding,std::less<>> int_locals_;
   std::vector<std::pair<std::string,int>> payload_bindings_;
 
@@ -783,7 +785,10 @@ class Parser {
         fail("ordinary int local requires function-level int callable");
       const bool writable=token_.text=="let";
       next();
-      if(writable) expect("int"); else take("int");
+      const bool boolean=take("bool");
+      if(boolean && (writable || retain_index_names_))
+        fail("typed Boolean local requires immutable executable callable; index and mutable Boolean locals not lowered");
+      if(!boolean) { if(writable) expect("int"); else take("int"); }
       const auto name=identifier();
       if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
          name=="const" || name=="let" || name=="set" || name=="fnc" ||
@@ -795,12 +800,16 @@ class Parser {
         fail("invalid or duplicate immutable int local");
       expect("=");
       flow.expression=expr(d+1);
-      require_integer(flow.expression);
+      if(boolean) {
+        require_boolean(flow.expression);
+        const int one=add(Kind::Constant,1), zero=add(Kind::Constant,0);
+        flow.expression=add(Kind::Ternary,0,{}, {flow.expression,one,zero});
+      } else require_integer(flow.expression);
       expect(";");
       flow.binding=true;
       if(retain_index_names_){flow.binding_name=name;flow.binding_kind=writable?IndexLocalKind::Mutable:IndexLocalKind::Immutable;}
       if(flow_boundary()) fail("immutable local requires terminal continuation");
-      int_locals_.emplace(name,IntBinding{flow.expression,writable});
+      int_locals_.emplace(name,IntBinding{flow.expression,writable,boolean});
       flow.after=parse_flow(flows,d+1,allow_bindings);
       int_locals_.erase(name);
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
@@ -1234,7 +1243,8 @@ class Parser {
     // Bare bang is a prefix operator, never an infix comparison. Keep the
     // established malformed-!eq diagnostic without rejecting !identifier
     // at the start of a valid operand.
-    if (token_.text=="!" || token_.text=="¬") fail("invalid character");
+    if (token_.text=="¬") fail("unexpected token: invalid character in infix position");
+    if (token_.text=="!") fail("invalid character");
     if (token_.text=="<"||token_.text=="<="||token_.text==">"||
         token_.text==">="||token_.text=="=="||token_.text=="!="||
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {
@@ -1351,8 +1361,14 @@ class Parser {
           const bool result=kind==Kind::Trap||kind==Kind::ResultCall||kind==Kind::Ok;
           return add(result?Kind::ResultPayload:Kind::OptionPayload,binding->second);
         }
-        if(const auto local=int_locals_.find(name);local!=int_locals_.end())
-          return add(Kind::IntLocal,local->second.source);
+        if(const auto local=int_locals_.find(name);local!=int_locals_.end()) {
+          const int stored=add(Kind::IntLocal,local->second.source);
+          if(local->second.boolean) {
+            const int one=add(Kind::Constant,1);
+            return add(Kind::Equal,0,{}, {stored,one});
+          }
+          return stored;
+        }
         if(local_source_>=0 && name==local_name_)
           return add(Kind::Local,local_source_);
         auto& params=current_->parameters;
