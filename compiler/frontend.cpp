@@ -103,6 +103,9 @@ class Parser {
  private:
   std::string_view source_;
   bool runtime_entry_ = false;
+  bool static_bool_ = false;
+  std::unordered_map<std::string,std::int64_t> literal_int_locals_;
+  std::unordered_map<std::string,bool> literal_bool_locals_;
   std::size_t at_=0;
   Token tok_{Kind::End,{},0};
   Program program_;
@@ -190,8 +193,9 @@ class Parser {
         at_ += atto::forge::scalar::unicode_at(source_,at_).width;
       // Unsupported non-ASCII suffixes cannot be hidden by an earlier unknown-name diagnostic.
       if (at_<source_.size() && static_cast<unsigned char>(source_[at_])>=0x80 &&
-          source_.substr(at_,3)!="\xE2\x80\xA2")
-        error("invalid character");
+          source_.substr(at_,3)!="\xE2\x80\xA2" &&
+          !(static_bool_ && source_.substr(at_,2)=="¬"))
+        error(source_.substr(at_,2)=="¬" ? "unexpected token: invalid character" : "invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
       if (tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
         error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering");
@@ -311,6 +315,12 @@ class Parser {
     if (source_[at_]=='|' && at_+1<source_.size() && source_[at_+1]=='>') {
       at_+=2;
       tok_={Kind::Punct,source_.substr(start,2),start}; return;
+    }
+    if (static_bool_ && (source_.substr(at_,2)=="¬" || source_.substr(at_,2)=="&&" || source_.substr(at_,2)=="||")) {
+      at_+=2; tok_={Kind::Punct,source_.substr(start,2),start}; return;
+    }
+    if (static_bool_ && c=='!') {
+      ++at_; tok_={Kind::Punct,source_.substr(start,1),start}; return;
     }
     // Plain |args| closures are unsupported just like lex/nlex closures.
     if (c=='|')
@@ -542,6 +552,75 @@ class Parser {
     if (tok_.text!="main") error("EXPORT_TARGET_UNSUPPORTED: scalar main only");
     expect("main"); expect(";");
   }
+  bool bool_lead() const {
+    return tok_.text=="true" || tok_.text=="false" || tok_.text=="¬" ||
+           tok_.text=="!" || literal_bool_locals_.contains(std::string(tok_.text));
+  }
+  bool static_predicate_ahead() {
+    const auto saved=tok_; const auto saved_at=at_; const bool saved_mode=static_bool_;
+    static_bool_=true;
+    bool found=false;
+    try {
+      for(std::size_t i=0;i<kMaxExpressionDepth && tok_.text=="(";++i) next();
+      found=bool_lead();
+    } catch(...) { tok_=saved; at_=saved_at; static_bool_=saved_mode; throw; }
+    tok_=saved; at_=saved_at; static_bool_=saved_mode;
+    return found;
+  }
+  bool predicate_atom(std::size_t depth) {
+    check_depth(depth);
+    if (++node_count_>kMaxNodes) error("expression AST budget exceeded");
+    if(take("¬") || take("!")) return !predicate_atom(depth+1);
+    if(take("(")) { const bool v=predicate_or(depth+1); expect(")"); return v; }
+    if(take("true")) return true;
+    if(take("false")) return false;
+    if(const auto it=literal_bool_locals_.find(std::string(tok_.text));it!=literal_bool_locals_.end()) {
+      const bool v=it->second; next(); return v;
+    }
+    error("expected typed bool expression");
+  }
+  bool predicate_and(std::size_t depth) {
+    bool v=predicate_atom(depth+1);
+    while(take("&&")) {const bool rhs=predicate_atom(depth+1); v=v&&rhs;}
+    return v;
+  }
+  bool predicate_or(std::size_t depth) {
+    bool v=predicate_and(depth+1);
+    while(take("||")) {const bool rhs=predicate_and(depth+1); v=v||rhs;}
+    if(tok_.text=="¬" || tok_.text=="!") error("unexpected token: invalid character in infix position");
+    return v;
+  }
+  void literal_binding(const Function& fn) {
+    expect("val");
+    static_bool_=true;
+    const bool is_bool=take("bool");
+    if(!is_bool) (void)take("int");
+    const auto name=identifier();
+    if(reserved_aggregate_name(name) || literal_int_locals_.contains(name) ||
+       literal_bool_locals_.contains(name) || aggregate_locals_.contains(name) ||
+       std::find(fn.parameters.begin(),fn.parameters.end(),name)!=fn.parameters.end())
+      error("invalid or duplicate literal local");
+    if(literal_int_locals_.size()+literal_bool_locals_.size()>=64) error("literal local budget exceeded");
+    expect("=");
+    if(is_bool) {
+      const bool v=predicate_or(0);
+      static_bool_=false;
+      expect(";");
+      literal_bool_locals_.emplace(name,v);
+    } else {
+      static_bool_=false;
+      // Only signed integer literals in this closed bootstrap slice.
+      const bool negative=take("-");
+      if(!negative) (void)take("+");
+      if(tok_.kind!=Kind::Number) error("expected integer literal for closed val");
+      const auto digits=(negative?std::string("-"):std::string())+number_digits();
+      std::int64_t v=0;
+      const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),v);
+      if(parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size()) error("invalid i64");
+      next(); expect(";");
+      literal_int_locals_.emplace(name,v);
+    }
+  }
   void definition() {
     bool defined=false, public_=false;
     while (tok_.text=="define" || tok_.text=="pub") {
@@ -668,19 +747,22 @@ class Parser {
     expect("{");
     aggregate_types_.clear();
     aggregate_locals_.clear();
+    literal_int_locals_.clear(); literal_bool_locals_.clear();
     while (tok_.text=="const") aggregate_binding(fn);
+    while (tok_.text=="val" && !runtime_entry_ && fn.parameters.empty() && name=="main") literal_binding(fn);
     if(tok_.text=="int" || tok_.text=="let" || tok_.text=="mut")
       error("E_LOCALS_UNSUPPORTED: local binding ownership lowering is not implemented in scalar IR");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required");
-    if (take("if")) {
+    if (tok_.text=="if") {
+      static_bool_=!runtime_entry_ && name=="main" && fn.parameters.empty();
+      expect("if");
       // Only the closed stage-0 entry has static predicate admission.
       // Runtime parameter-dependent conditions belong to the typed CFG lane.
       if(runtime_entry_ || name!="main" || !fn.parameters.empty())
         error("FORGE_STATIC_CONDITION_ONLY: closed stage-0 main required");
       bool condition=false;
-      if(take("true")) condition=true;
-      else if(take("false")) condition=false;
+      if(static_predicate_ahead()) condition=predicate_or(0);
       else {
         auto lhs=factor(1);
         if(lhs->tag!=Expr::Tag::Constant)
@@ -692,7 +774,8 @@ class Parser {
           error("FORGE_STATIC_CONDITION_ONLY: integer literal required");
         condition=less?lhs->value<rhs->value:lhs->value>rhs->value;
       }
-      expect("do");
+      static_bool_=false;
+      if(!take("then")) expect("do");
       expect("return");
       auto yes=expression(0);
       expect(";");
@@ -715,13 +798,22 @@ class Parser {
       fn.body=node(Expr::Tag::StaticBranch,std::move(arms),condition?1:0);
     }else{
       if (!take("^")) expect("return");
-      fn.body=expression(0);
+      if(!runtime_entry_ && name=="main" && fn.parameters.empty() && tok_.text=="(" && static_predicate_ahead()) {
+        static_bool_=true;
+        const bool condition=predicate_or(0);
+        static_bool_=false;
+        expect("?");
+        std::vector<ExprPtr> arms;
+        arms.push_back(expression(0)); expect(":"); arms.push_back(expression(0));
+        fn.body=node(Expr::Tag::StaticBranch,std::move(arms),condition?1:0);
+      } else fn.body=expression(0);
       if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
       expect(";");
     }
     expect("}");
     aggregate_types_.clear();
     aggregate_locals_.clear();
+    literal_int_locals_.clear(); literal_bool_locals_.clear();
     if (functions_.contains(name)) error("duplicate function");
     functions_.emplace(name,std::move(fn));
   }
@@ -850,6 +942,11 @@ class Parser {
       if (tok_.text=="match" || tok_.text=="switch")
         error("expected integer");
       const std::string name=identifier();
+      if(literal_bool_locals_.contains(name)) error("typed bool cannot be used as int");
+      if(const auto local=literal_int_locals_.find(name);local!=literal_int_locals_.end()) {
+        if(tok_.text=="(") error("literal local is not callable");
+        return node(Expr::Tag::Constant,{},local->second);
+      }
       if (const auto it=aggregate_locals_.find(name); it!=aggregate_locals_.end())
         return aggregate_projection(it->second);
       if (name=="Tuple" && take(".")) {
@@ -913,7 +1010,7 @@ class Parser {
     if (e.tag==Expr::Tag::Parameter &&
         std::find(owner.parameters.begin(),owner.parameters.end(),e.name)==
         owner.parameters.end())
-      throw std::runtime_error("expected integer at byte "+std::to_string(e.offset));
+      throw std::runtime_error("expected integer at byte "+std::to_string(e.offset)+": unbound identifier");
     if (e.tag==Expr::Tag::Call) {
       auto found=functions_.find(e.name);
       if (found==functions_.end())
