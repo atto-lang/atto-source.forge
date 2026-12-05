@@ -672,9 +672,31 @@ int main() {
     auto forged_negation=calls::parse("fnc main():int{return unless true then 42 else 7 fi;}");
     forged_negation.functions[0].nodes[0].kind=calls::Kind::Constant;
     reject_diagnostic([&] { calls::verify(forged_negation); },"condition_not_bool");
-    auto forged_logical=calls::parse("fnc main():int{return true && false ? 42 : 7;}");
-    forged_logical.functions[0].nodes[1].kind=calls::Kind::Constant;
-    reject_diagnostic([&] { calls::verify(forged_logical); },"condition_not_bool");
+    // Neutral left literals may be eliminated during lowering. Use
+    // non-neutral literals so the logical opcode remains, and locate its
+    // actual operands rather than relying on unstable node numbering.
+    for (const auto& logical : {
+        std::pair{std::string("false && true"),calls::Kind::And},
+        std::pair{std::string("true || false"),calls::Kind::Or}}) {
+      const auto original=calls::parse("fnc main():int{return "+logical.first+" ? 42 : 7;}");
+      const auto& nodes=original.functions[0].nodes;
+      std::vector<int> operands;
+      for (const auto& node:nodes)
+        if (node.kind==logical.second) {
+          ensure(operands.empty(),"duplicate logical test opcode");
+          operands=node.children;
+        }
+      ensure(operands.size()==2,"logical mutation must target retained binary opcode");
+      ensure(calls::interpret(original,{})==(logical.second==calls::Kind::And?7:42),
+             "logical positive control");
+      for (const auto operand:operands) {
+        auto forged_logical=original;
+        auto& target=forged_logical.functions[0].nodes.at(static_cast<std::size_t>(operand));
+        ensure(target.kind==calls::Kind::Boolean,"logical mutation must change Boolean operand");
+        target.kind=calls::Kind::Constant;
+        reject_diagnostic([&] { calls::verify(forged_logical); },"condition_not_bool");
+      }
+    }
     auto guard=calls::parse("fnc main(int x):int{guard x>0 {^ 1;} guard x neq 5 else return 2; end return 42;}");
     ensure(calls::interpret(guard,std::array<std::int64_t,1>{0})==1,"guard first failure exits callable");
     ensure(calls::interpret(guard,std::array<std::int64_t,1>{5})==2,"guard second failure exits callable");
