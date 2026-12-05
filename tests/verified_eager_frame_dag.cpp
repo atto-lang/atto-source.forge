@@ -4,6 +4,7 @@
 #include <iostream>
 #include <functional>
 using namespace atto::forge::scalar;
+using atto::forge::i64;
 static void require(bool b){if(!b)std::abort();}
 int main(){
  unsigned accepted=0,rejected=0,reused=0,checks=0;
