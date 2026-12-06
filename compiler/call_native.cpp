@@ -1958,6 +1958,20 @@ struct Native {
     emit_tail();
     return out.str();
   }
+  // Qualified providers expose only this explicit scalar outcome ABI;
+  // no legacy globally visible wrapper can interpose across package objects.
+  std::string build_qualified(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %rdi\n"
+       <<"  movq %rsi, %rdi\n  movq %rdx, %rsi\n"
+       <<"  movq %rcx, %rdx\n  movq %r8, %rcx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  movq %rax, 0(%r10)\n  movq %rdx, 8(%r10)\n  movq %r9, 16(%r10)\n  ret\n"
+       <<".size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build() {
     emit_entry();
     for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
@@ -2387,6 +2401,47 @@ std::string emit_asm(const Module& m,Arch arch) {
   verify(m);
   return Native{m}.build();
 }
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
+  auto ident=[&](std::string_view s){
+    if(s.empty()||s.size()>128||!(alpha(s.front())||s.front()=='_'))return false;
+    return std::all_of(s.begin(),s.end(),[&](char c){return alpha(c)||digit(c)||c=='_';});
+  };
+  if(arch!=Arch::X86_64||!ident(package)||!ident(ns)||!ident(decl)||decl=="main"||
+      version.empty()||version.size()>64||!std::all_of(version.begin(),version.end(),[&](char c){
+        return alpha(c)||digit(c)||c=='.'||c=='-'||c=='+';
+      }))throw std::runtime_error("E_QUALIFIED_PROVIDER: identity or target");
+  if(source.size()>4096||source.find('\0')!=std::string_view::npos)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
+  const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
+  constexpr std::string_view tail="; }\n";
+  if(!source.starts_with(header)||!source.ends_with(tail)||source.size()<header.size()+tail.size())
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: exact public zero-argument provider required");
+  const auto expr=source.substr(header.size(),source.size()-header.size()-tail.size());
+  if(expr.empty()||expr.size()>1024||!std::all_of(expr.begin(),expr.end(),[](char c){
+        return digit(c)||std::string_view(" +-*/()").find(c)!=std::string_view::npos;
+      })||expr.find("//")!=std::string_view::npos||expr.find("/*")!=std::string_view::npos||
+      expr.find("*/")!=std::string_view::npos)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: closed integer expression required");
+  std::string name="atto_pkg_v1";
+  constexpr std::string_view hex="0123456789abcdef";
+  for(auto field:{package,version,ns,decl}){
+    name.push_back('_');
+    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+  }
+  // Forge ScalarOutcome has a different calling convention from the
+  // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
+  name+="_forge_outcome0";
+  const auto m=parse("pub fnc main(): int { return "+std::string(expr)+"; }");
+  verify(m);
+  const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
+     entry.returns_scalar_option||entry.returns_scalar_result)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
+  return Native{m}.build_qualified(name);
+}
+
 std::string emit_stack_guarded_asm(const Module& m,Arch arch) {
   if(arch!=Arch::X86_64)
     throw std::runtime_error("E_FORGE_STACK_PROFILE: x86_64 only");
