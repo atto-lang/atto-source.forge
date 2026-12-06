@@ -1,5 +1,6 @@
 #include "compiler/persistent_assembly.hpp"
-#include "compiler/scalar_assembly_admission.hpp"\n#include "compiler/cache_scalar_assembly_admission.hpp"
+#include "compiler/scalar_assembly_admission.hpp"
+#include "compiler/cache_scalar_assembly_admission.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/namespace_provider.hpp"
