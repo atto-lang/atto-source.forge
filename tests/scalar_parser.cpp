@@ -397,6 +397,11 @@ int main() {
     "fnc main(): int {return 1;}\nfnc evil():int{return 2;}",
     "fnc main(): int {return @;}"
   }) assert(!parse_source(bad).ok());
+  // Forward references are closed over main's reachable call graph.
+  assert(parse_source("fnc main():int{return a();} fnc a():int{return 42;}").ok());
+  assert(parse_source("fnc main():int{return a();} fnc a():int{return b();} fnc b():int{return 42;}").ok());
+  assert(!parse_source("fnc main():int{return a();} fnc a():int{return 42;} fnc unrelated():int{return 3;}").ok());
+  assert(!parse_source("fnc main():int{return a();} fnc a():int{return b();} fnc b():int{return a();}").ok());
   assert(parse_source("fnc main(): int {return 4_2;}").ok());
   assert(parse_source("fnc main(): int {return -9_223_372_036_854_775_808;}").ok());
   for(auto bad : {"1_","1__2","9_223_372_036_854_775_808"}) {
