@@ -4,6 +4,24 @@
 
 Independent AttoLang execution engine with JIT, AOT, and native runtime infrastructure.
 
+## Native backend design role
+
+**Forge — adaptive, opinionated native execution.** Forge is the automation-first production backend: prioritize developer productivity and let the compiler and runtime choose efficient resource policies within declared limits.
+
+Adaptive actor-local arena selection, bounded mailbox tuning, scheduling and placement heuristics, collection representation, semantics-preserving batching, and optional profile-guided specialization are design priorities. Prefer automatic defaults in core/alloc/std-lib with explicit overrides, observable decisions and bounded resource use.
+
+Cranelift is the rapid-compilation/lightweight execution backend; LLVM is the precision and predictable-resource backend. See [Forge](https://github.com/atto-lang/atto-source.forge), [Cranelift](https://github.com/atto-lang/atto-source.cranelift), and [LLVM](https://github.com/atto-lang/atto-source.llvm).
+
+### Shared contracts and profile boundaries
+
+- One language: [atto-spec](https://github.com/atto-lang/atto-spec) defines observable semantics; portable core, alloc and std-lib APIs remain shared through [atto-common-source](https://github.com/atto-lang/atto-common-source). Backend selection must not silently change ownership, actor isolation, message ordering, error behavior or permission enforcement.
+- Runtime policy and backend are separate axes. Defaults may vary, but explicit constraints must be honored or rejected with a diagnostic; unsupported capabilities must be reported, not emulated silently. Profile names and capabilities belong in [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles).
+- Automatic resource decisions must remain within explicit budgets and preserve cancellation, backpressure, lifecycle and exactly-once cleanup. Zero guest tracing-GC and process zero-GC are different claims. Sealed full guest AOT forbids runtime source compilation and silent interpreter/JIT fallback; see the [controlled dynamism policy](https://github.com/atto-lang/.github/blob/main/docs/AOT_ZERO_GC_DYNAMISM_POLICY.md).
+- **Verification priorities:** Prove that adaptive policies refine the shared abstract actor/mailbox/ownership contracts, preserve ordering and backpressure, respect quotas and do not introduce hidden fallback. Compare JIT and AOT guest results wherever both are supported.
+- Require exact-head positive and negative guest receipts, named toolchains and targets, nonzero executed steps, and separately identified host/model tests. A bounded model check is not an unbounded implementation proof.
+
+**Roadmap, not current feature support:** these priorities describe the intended architecture, not implemented APIs, measured performance rankings, or certified parity. The existing implementation and evidence sections below remain authoritative about present scope.
+
 ## Naming and specification migration
 
 This is the canonical [AttoLang backend repository](https://github.com/atto-lang/atto-source.forge). Use `.atto` for portable AttoLang source and update local remotes to `https://github.com/atto-lang/atto-source.forge.git`; do not use historical repository links or naming in new examples.
