@@ -3375,6 +3375,13 @@ struct ScalarCallableSchedule {
       }
     }
   }
+  // Preserve the established parser path when no dependency or entry
+  // reordering is required. Do not perturb valid legacy declaration order.
+  bool already_ordered=main+1==decls.size();
+  for(std::size_t i=0;i<decls.size()&&already_ordered;++i)
+    already_ordered=std::all_of(deps[i].begin(),deps[i].end(),
+        [&](std::size_t d){return d<i;});
+  if(already_ordered)return {};
   std::vector<bool> done(decls.size(),false);
   result.ordered.reserve(ts.size());
   for(std::size_t count=0;count+1<decls.size();++count){
