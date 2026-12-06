@@ -1,0 +1,36 @@
+name: Forge checked atomic observed history
+on:
+  pull_request:
+    paths: ['include/atto/checked_i64.hpp','include/atto/checked_atomic_i64_v1.hpp','tests/checked_atomic_linearizability.cpp','.github/workflows/checked-atomic-linearizability.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: ['0','2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded histories with independent oracle
+        env:
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object include/atto/checked_i64.hpp)" = 856e554994591f73ee4d74d10385c1e39d9d42f8
+          test "$(git hash-object include/atto/checked_atomic_i64_v1.hpp)" = 43347bf36f7a9e8577dc880a21698da7797387ab
+          "$CXX" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Iinclude tests/checked_atomic_linearizability.cpp -o "$RUNNER_TEMP/history"
+          timeout 60s "$RUNNER_TEMP/history" | tee "$RUNNER_TEMP/history.log"
+          grep -Fx 'ORACLE_CONTROLS_PASS valid=3 mutations=4' "$RUNNER_TEMP/history.log"
+          grep -E '^LINEARIZABILITY_PASS histories=420 operations=2520 search_nodes=[0-9]+ overlapping_pairs=[0-9]+ statuses=' "$RUNNER_TEMP/history.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
