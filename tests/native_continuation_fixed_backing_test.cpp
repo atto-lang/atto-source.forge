@@ -38,7 +38,31 @@ void denied(std::optional<Fence>& fence,SingleBlock& block,std::uint64_t generat
     catch(const std::bad_alloc&){check(!fence.has_value());return;}
     std::abort();
 }
+void mixed_live_lease(){
+    SingleBlock block;
+    Fence fence(std::allocator_arg,std::pmr::polymorphic_allocator<std::byte>(&block),1);
+    auto stalled=fence.register_continuation(1);
+    auto live=fence.try_claim(stalled);
+    check(live.valid() && fence.executing()==1);
+    const auto attempts=block.attempts;
+    for(unsigned i=0;i<64;++i){
+        auto a=fence.register_continuation(1);
+        auto b=fence.register_continuation(1);
+        auto c=fence.register_continuation(1);
+        check(fence.try_register_continuation(1).status!=Fence::AdmissionStatus::accepted);
+        auto peer=fence.try_claim(a);
+        check(peer.valid() && fence.executing()==2 && fence.pending_tickets()==2);
+        check(peer.close() && b.close() && c.close());
+        check(fence.executing()==1 && fence.pending_tickets()==0);
+        check(!fence.try_claim(stalled).valid());
+        check(fence.try_advance(1)==Fence::AdvanceStatus::execution_retained);
+        check(block.attempts==attempts);
+    }
+    check(fence.close() && !fence.retirement_ready());
+    check(live.close() && fence.retirement_ready());
+}
 void run(){
+    mixed_live_lease();
     SingleBlock block,peer_block;
     for(unsigned cycle=0;cycle<1024;++cycle){
         const auto generation=std::uint64_t(cycle)+1;
