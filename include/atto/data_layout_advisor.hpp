@@ -47,6 +47,7 @@ struct Decision {
 [[nodiscard]] inline bool valid_shape(const Shape& shape) noexcept {
   return shape.rows > 0 && shape.record_bytes > 0 &&
          shape.minimum_field_bytes > 0 &&
+         shape.minimum_field_bytes <= std::numeric_limits<std::uint32_t>::max() &&
          shape.minimum_field_bytes <= shape.record_bytes &&
          shape.fields > 0 && shape.fields <= 1024 &&
          shape.hot_fields > 0 && shape.hot_fields <= shape.fields;
