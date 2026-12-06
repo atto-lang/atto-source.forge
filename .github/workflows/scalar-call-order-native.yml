@@ -1,0 +1,26 @@
+name: Forge shared scalar call order native guests
+on:
+  pull_request:
+    paths: ['fixtures/incremental-scalar-call-order-v1.json','tests/scalar_call_order_native.cmake','.github/workflows/scalar-call-order-native.yml','include/**','tools/forge_scalar.cpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build actual Forge compiler and execute native guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object fixtures/incremental-scalar-call-order-v1.json)" = "db5f2bdce2878ea7b1376b62cbb2b6ef930da61b"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -Iinclude tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          cmake -DROOT="$PWD" -DFORGE="$RUNNER_TEMP/forge_scalar" -DCXX="$(command -v c++)" -DOUT_DIR="$RUNNER_TEMP/scalar-call-order" -P tests/scalar_call_order_native.cmake
