@@ -48,7 +48,7 @@ inline void audit_cache_scalar_assembly(std::string_view input) {
         ++slots;
     };
     auto load=[&](std::string_view line){
-        auto n=offset(middle(line,"  movq "," , %rax"));
+        auto n=offset(middle(line,"  movq ",", %rax"));
         if(n>=slots*8)deny();
         return n;
     };
@@ -78,7 +78,7 @@ inline void audit_cache_scalar_assembly(std::string_view input) {
         // A non-constant instruction begins with a read of an initialized
         // slot into RAX. Its next instruction is either a checked arithmetic
         // operation or the unique return epilogue.
-        auto source=offset(middle(line,"  movq "," , %rax"));
+        auto source=offset(middle(line,"  movq ",", %rax"));
         if(source>=slots*8)deny();
         auto op=next();
         if(op.starts_with("  addq $")&&op.ends_with(", %rsp")){
