@@ -7,6 +7,7 @@
 #include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -979,6 +980,7 @@ class Parser {
         case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
         case Kind::Add: case Kind::AddChain: case Kind::Sub: case Kind::Mul: case Kind::Div:
         case Kind::IntegerXor: case Kind::IntegerAnd:
+        case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight:
         case Kind::Remainder: case Kind::Modulus: return true;
         case Kind::Call: {
           const auto target=names_.find(operand.name);
@@ -1240,7 +1242,7 @@ class Parser {
   }
   int comparison(std::size_t d) {
     depth(d);
-    int left=sum(d+1);
+    int left=shift(d+1);
     // Bare bang is a prefix operator, never an infix comparison. Keep the
     // established malformed-!eq diagnostic without rejecting !identifier
     // at the start of a valid operand.
@@ -1251,7 +1253,7 @@ class Parser {
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {
       const std::string op(token_.text);
       next();
-      const int right=sum(d+1);
+      const int right=shift(d+1);
       const bool equality=op=="eq"||op=="neq"||op=="!eq"||op=="=="||op=="!=";
       if (equality) {
         if (is_boolean(left)!=is_boolean(right)) fail("comparison operand type mismatch");
@@ -1266,6 +1268,31 @@ class Parser {
       else if(op==">=") k=Kind::GreaterEqual;
       else if(op=="!="||op=="neq"||op=="!eq") k=Kind::NotEqual;
       left=add(k,0,{}, {left,right});
+    }
+    return left;
+  }
+  // Only contiguous triple angle tokens or contextual ashr are shifts.
+  int shift(std::size_t d) {
+    depth(d);
+    int left=sum(d+1);
+    for (;;) {
+      Kind kind;
+      if (take("ashr")) kind=Kind::ShiftArithmeticRight;
+      else if (token_.text=="<" || token_.text==">") {
+        const auto op=token_.text;
+        const auto raw=text_.substr(token_.offset,3);
+        if (raw!="<<<" && raw!=">>>") {
+          const auto pair=text_.substr(token_.offset,2);
+          if (pair=="<<" || pair==">>")
+            fail("channel/stream I/O is not a bit shift in the native-call profile");
+          break;
+        }
+        kind=op=="<"?Kind::ShiftLeft:Kind::ShiftLogicalRight;
+        expect(op); expect(op); expect(op);
+      } else break;
+      const int right=sum(d+1);
+      require_integer(left); require_integer(right);
+      left=add(kind,0,{}, {left,right});
     }
     return left;
   }
@@ -1465,6 +1492,17 @@ std::int64_t checked(Kind k,std::int64_t a,std::int64_t b) {
       return out;
     case Kind::IntegerXor: return a^b;
     case Kind::IntegerAnd: return a&b;
+    case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: {
+      if(b<0 || b>=64) throw ArithmeticFailure(ArithmeticStatus::InvalidShiftDistance,"invalid i64 shift distance");
+      const auto distance=static_cast<unsigned>(b);
+      const auto bits=static_cast<std::uint64_t>(a);
+      if(distance==0) return a;
+      if(k==Kind::ShiftLeft) return std::bit_cast<std::int64_t>(bits<<distance);
+      auto result=bits>>distance;
+      if(k==Kind::ShiftArithmeticRight && a<0)
+        result|=(~std::uint64_t{0})<<(64-distance);
+      return std::bit_cast<std::int64_t>(result);
+    }
     case Kind::Div:
       if(b==0) throw ArithmeticFailure(ArithmeticStatus::DivisionByZero,"i64 division by zero");
       if(a==std::numeric_limits<std::int64_t>::min() && b==-1)
@@ -1813,6 +1851,16 @@ struct Native {
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
         out<<"  testq %rdx, %rdx\n  jne "<<variant_target<<"\n";
+    } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+      // Evaluate operands once in source order; reject invalid distances
+      // before the hardware's count masking can silently change semantics.
+      emit_node(fn,n.children[0]);
+      emit_node(fn,n.children[1]);
+      out<<"  movq "<<value_slot(n.children[1])<<", %rcx\n"
+         <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::InvalidShiftDistance)<<", %r9d\n"
+         <<"  cmpq $64, %rcx\n  jae "<<effect_target<<"\n"
+         <<"  movq "<<value_slot(n.children[0])<<", %rax\n"
+         <<"  "<<(n.kind==Kind::ShiftLeft?"shlq":n.kind==Kind::ShiftLogicalRight?"shrq":"sarq")<<" %cl, %rax\n";
     } else if(n.kind==Kind::Remainder||n.kind==Kind::Modulus) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -2099,7 +2147,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -2255,6 +2303,14 @@ void verify(const Module& m) {
                        [](const Function& f){return f.name=="Integer";}) ||
            std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
           throw std::runtime_error("Integer remainder intrinsic is shadowed");
+      } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+        if(n.value!=0 || child_bool(0)||child_bool(1))
+          throw std::runtime_error("shift requires two int operands");
+        for(auto child:n.children) {
+          const auto kind=fn.nodes.at(static_cast<std::size_t>(child)).kind;
+          if(option_kind(kind)||result_kind(kind)||kind==Kind::BindResult)
+            throw std::runtime_error("shift requires scalar integer operands");
+        }
       } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
