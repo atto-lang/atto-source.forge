@@ -39,8 +39,6 @@ struct Plan {
     std::optional<std::uint64_t> displacement;
     if (kind == Kind::aosoa) {
       if (!tile_stride || *tile_stride == 0) return std::nullopt;
-      const auto lanes = *tile_stride == 0 ? 0 : (*tile_stride / 1);
-      (void)lanes;
       // The lane count is captured as the number of scalar elements in one
       // tile; it is stored separately below and validated by make_plan().
       if (tile_lanes == 0) return std::nullopt;
@@ -115,7 +113,7 @@ struct Plan {
     std::uint64_t max_bytes = static_cast<std::uint64_t>(
         std::numeric_limits<std::int64_t>::max()),
     std::uint64_t max_offset = static_cast<std::uint64_t>(
-        std::numeric_limits<std::int64_t>::max())) noexcept {
+        std::numeric_limits<std::int64_t>::max())) {
   if (fields.empty() || fields.size() > 64 || max_bytes > max_offset)
     return std::nullopt;
   if (kind == Kind::aosoa && (lanes < 2 || lanes > 256))

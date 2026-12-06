@@ -8,9 +8,8 @@ struct Payload {std::int64_t count;std::int8_t flag;};
 struct Packet {std::int8_t tag;Payload items[2];std::int16_t tail;};
 int main(){
   // Identical mixed-width five-row reference vectors used by Cranelift.
-  using namespace atto::forge::array_layout;
-  const std::vector<FieldSpec> shape{{1, 1}, {8, 8}, {2, 2}};
-  const auto aos = make_plan(shape, 5, Kind::aos);
+  const std::vector<atto::forge::array_layout::FieldSpec> shape{{1, 1}, {8, 8}, {2, 2}};
+  const auto aos = atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aos);
   assert(aos && aos->record_stride == 24 && aos->allocation_bytes == 120);
   assert(aos->field_offset(0, 0) == 0);
   assert(aos->field_offset(1, 0) == 8);
@@ -19,7 +18,7 @@ int main(){
   assert(aos->field_offset(1, 4) == 104);
   assert(aos->field_offset(2, 4) == 112);
 
-  const auto soa = make_plan(shape, 5, Kind::soa);
+  const auto soa = atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::soa);
   assert(soa && !soa->record_stride && soa->allocation_bytes == 64);
   assert(soa->field_offset(0, 4) == 4);
   assert(soa->field_offset(1, 0) == 8);
@@ -27,7 +26,7 @@ int main(){
   assert(soa->field_offset(2, 0) == 48);
   assert(soa->field_offset(2, 4) == 56);
 
-  const auto aosoa = make_plan(shape, 5, Kind::aosoa, 4);
+  const auto aosoa = atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 4);
   assert(aosoa && !aosoa->record_stride && aosoa->tile_stride == 48);
   assert(aosoa->allocation_bytes == 96);
   assert(aosoa->field_offset(0, 0) == 0);
@@ -40,11 +39,11 @@ int main(){
   assert(aosoa->field_offset(2, 3) == 46);
   assert(aosoa->field_offset(2, 4) == 88);
   assert(!aosoa->field_offset(0, 5));
-  assert(!make_plan(shape, 5, Kind::aosoa, 0));
-  assert(!make_plan(shape, 5, Kind::aosoa, 257));
-  assert(!make_plan(shape, 5, Kind::aos, 4));
-  assert(!make_plan({FieldSpec{3, 2}}, 1, Kind::soa));
-  assert(!make_plan(shape, UINT64_MAX, Kind::aosoa, 4));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 0));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 257));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aos, 4));
+  assert(!atto::forge::array_layout::make_plan({atto::forge::array_layout::FieldSpec{3, 2}}, 1, atto::forge::array_layout::Kind::soa));
+  assert(!atto::forge::array_layout::make_plan(shape, UINT64_MAX, atto::forge::array_layout::Kind::aosoa, 4));
 
   const auto s=[](std::uint64_t n){return Type{Kind::scalar,{n,n},0,1};};
   const std::vector<Decl> declarations={
