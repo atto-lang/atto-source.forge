@@ -1,4 +1,5 @@
 #include "include/atto/runtime_parking_effects.hpp"
+#include "runtime_parking_effects_four_node.hpp"
 #include <algorithm>
 #include <iostream>
 using namespace atto;
@@ -131,5 +132,6 @@ int main() {
   }
   check(checked==798720 && one_hop_counterexamples>0);
   std::cout<<"PASS: exhaustive parking rows="<<checked<<", one-hop counterexamples="<<one_hop_counterexamples<<'\n';
+  verify_four_node_parking();
   std::cout<<"PASS: Forge parking effect graph, 256 oracle trials, 64 effect pairs, exact budgets and locality\n";
 }
