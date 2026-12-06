@@ -1,35 +1,39 @@
-name: Forge native i64 shift and DTO byte guests
+name: Forge exact DTO shift candidate
 on:
   pull_request:
     paths:
       - 'compiler/call_native.*'
-      - 'tests/dto_native_shift_driver.c'
-      - 'verification/verify-dto-native-shift.sh'
-      - 'verification/dto_shift_contract.smt2'
-      - '.github/workflows/dto-native-shift.yml'
+      - 'ci/verify-dto-shifts.sh'
+      - 'formal/dto_shift_count.smt2'
+      - '.github/workflows/dto-shift-candidate.yml'
 permissions:
   contents: read
 jobs:
   native:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Build exact candidate
+      - name: Build exact compiler and execute pinned DTO corpus
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
         run: |
-          set -eu
+          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git rev-parse HEAD HEAD^{tree}
+          d="$RUNNER_TEMP/dto"
+          pin=64d44bf8696553e5a1d6976b13af69f9e0aaed17
+          git init "$d"
+          git -C "$d" fetch --no-tags --depth=1 https://github.com/atto-lang/atto-db.git "$pin"
+          git -C "$d" checkout --detach FETCH_HEAD
+          test "$(git -C "$d" rev-parse HEAD)" = "$pin"
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --target oresforge --parallel 2
-      - name: Execute native shift and byte guests
-        run: bash verification/verify-dto-native-shift.sh build/oresforge
-  proof:
+          bash ci/verify-dto-shifts.sh "$PWD/build/oresforge" "$d"
+  formal:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -37,12 +41,11 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ github.event.pull_request.head.sha }}
-      - name: Verify exact solver outcomes
-        run: |
+      - run: |
           set -eu
           sudo apt-get update
           sudo apt-get install -y z3
-          timeout 30 z3 -smt2 verification/dto_shift_contract.smt2 > /tmp/actual
-          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
+          timeout 30 z3 -smt2 formal/dto_shift_count.smt2 > /tmp/actual
+          printf 'unsat\nunsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
           cat /tmp/actual
-          cmp /tmp/expected /tmp/actual
+          cmp /tmp/actual /tmp/expected
