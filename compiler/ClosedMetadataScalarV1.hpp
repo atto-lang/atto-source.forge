@@ -172,15 +172,20 @@ class Lowerer {
         if(n==std::numeric_limits<std::int64_t>::min())return "(-9223372036854775807 - 1)";
         return std::to_string(n);
     }
-    std::string emit(std::size_t id,const Site& site)const{
+    // Preserve exact left-associative checked evaluation without introducing
+    // redundant grouping depth in the downstream native-call parser.
+    std::string emit(std::size_t id,const Site& site,int minimum=0)const{
         const auto& n=nodes.at(id);
         switch(n.op){
         case Op::literal:return num(n.value);
         case Op::param:return "p"+std::to_string(n.value);
         case Op::meta:return num(site.values.at(static_cast<std::size_t>(n.value)));
         case Op::neg:return "(-("+emit(n.children.at(0),site)+"))";
-        case Op::add:case Op::sub:case Op::mul:
-            return "("+emit(n.children.at(0),site)+(n.op==Op::add?" + ":n.op==Op::sub?" - ":" * ")+emit(n.children.at(1),site)+")";
+        case Op::add:case Op::sub:case Op::mul:{
+            const int p=n.op==Op::mul?2:1;
+            auto result=emit(n.children.at(0),site,p)+(n.op==Op::add?" + ":n.op==Op::sub?" - ":" * ")+emit(n.children.at(1),site,p+1);
+            return p<minimum?"("+result+")":result;
+        }
         case Op::call:{
             std::string s=std::string(prefix)+std::to_string(n.value)+"(";
             for(std::size_t i=0;i<n.children.size();++i){if(i)s+=",";s+=emit(n.children[i],site);}
