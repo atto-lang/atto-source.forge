@@ -1,3 +1,4 @@
+#include <set>
 #include "compiler/source_utf8.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "compiler/with_source_gate.hpp"
@@ -1960,6 +1961,30 @@ struct Native {
   }
   // Qualified providers expose only this explicit scalar outcome ABI;
   // no legacy globally visible wrapper can interpose across package objects.
+  std::string build_qualified_consumer(const std::map<std::string,std::string>& imports) {
+    out<<".text\n.globl main\n.type main, @function\nmain:\n"
+       <<"  subq $8, %rsp\n  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  addq $8, %rsp\n"
+       <<"  testq %r9, %r9\n  jne .Lconsumer_failed\n  testq %rdx, %rdx\n  jne .Lconsumer_failed\n  ret\n"
+       <<".Lconsumer_failed:\n  movl $125, %eax\n  ret\n.size main, .-main\n";
+    for(std::size_t i=0;i<program.functions.size();++i) {
+      if(i==static_cast<std::size_t>(program.entry)){emit_function(i);continue;}
+      const auto& name=imports.at(program.functions[i].name);
+      const auto local=symbol(i);
+      // SysV caller stack is 16-byte aligned at call. Initialize all
+      // three outcome words; consume value only when both tag/effect are zero.
+      out<<local<<":\n  subq $40, %rsp\n"
+         <<"  movq $0, 0(%rsp)\n  movq $1, 8(%rsp)\n  movq $1, 16(%rsp)\n"
+         <<"  movq %rsp, %rdi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+         <<"  call "<<name<<"@PLT\n  movq 16(%rsp), %r9\n  testq %r9, %r9\n  jne "<<local<<"_failed\n"
+         <<"  cmpq $0, 8(%rsp)\n  jne "<<local<<"_bad_tag\n"
+         <<"  movq 0(%rsp), %rax\n  xorl %edx, %edx\n  addq $40, %rsp\n  ret\n"
+         <<local<<"_bad_tag:\n  movl $65539, %r9d\n"
+         <<local<<"_failed:\n  xorl %eax, %eax\n  xorl %edx, %edx\n  addq $40, %rsp\n  ret\n";
+    }
+    emit_tail();
+    return out.str();
+  }
   std::string build_qualified(std::string_view name) {
     out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
        <<name<<":\n  pushq %rdi\n"
@@ -2401,7 +2426,7 @@ std::string emit_asm(const Module& m,Arch arch) {
   verify(m);
   return Native{m}.build();
 }
-std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+static std::string qualified_provider_name(std::string_view package,
     std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
   auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
   auto ident=[&](std::string_view s){
@@ -2412,6 +2437,20 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
       version.empty()||version.size()>64||!std::all_of(version.begin(),version.end(),[&](char c){
         return alpha(c)||digit(c)||c=='.'||c=='-'||c=='+';
       }))throw std::runtime_error("E_QUALIFIED_PROVIDER: identity or target");
+  std::string name="atto_pkg_v1";
+  constexpr std::string_view hex="0123456789abcdef";
+  for(auto field:{package,version,ns,decl}){
+    name.push_back('_');
+    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+  }
+  // Forge ScalarOutcome has a different calling convention from the
+  // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
+  name+="_forge_outcome0";
+  return name;
+}
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  const auto name=qualified_provider_name(package,version,ns,decl,arch);
   if(source.size()>4096||source.find('\0')!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
   const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
@@ -2424,15 +2463,6 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
       })||expr.find("//")!=std::string_view::npos||expr.find("/*")!=std::string_view::npos||
       expr.find("*/")!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: closed integer expression required");
-  std::string name="atto_pkg_v1";
-  constexpr std::string_view hex="0123456789abcdef";
-  for(auto field:{package,version,ns,decl}){
-    name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
-  }
-  // Forge ScalarOutcome has a different calling convention from the
-  // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
-  name+="_forge_outcome0";
   const auto m=parse("pub fnc main(): int { return "+std::string(expr)+"; }");
   verify(m);
   const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
@@ -2440,6 +2470,60 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
      entry.returns_scalar_option||entry.returns_scalar_result)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
   return Native{m}.build_qualified(name);
+}
+
+std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
+  auto deny=[](const char* s){throw std::runtime_error(std::string("E_QUALIFIED_CONSUMER: ")+s);};
+  if(arch!=Arch::X86_64||source.size()>4096||bindings.empty()||bindings.size()>8)deny("budget or target");
+  constexpr std::string_view prefix="pub fnc main(): int { return ",suffix="; }\n";
+  if(!source.starts_with(prefix)||!source.ends_with(suffix)||source.size()<prefix.size()+suffix.size())deny("closed main");
+  const auto expr=source.substr(prefix.size(),source.size()-prefix.size()-suffix.size());
+  auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
+  if(expr.empty()||expr.size()>1024||!std::all_of(expr.begin(),expr.end(),[&](char c){
+      return alpha(c)||digit(c)||std::string_view("_ +-*/()").find(c)!=std::string_view::npos;
+    })||expr.find("//")!=std::string_view::npos||expr.find("/*")!=std::string_view::npos||
+    expr.find("*/")!=std::string_view::npos)deny("closed expression");
+  std::map<std::string,std::string> imports;
+  std::set<std::string> identities;
+  for(const auto& binding:bindings){
+    if(binding.size()>600)deny("binding budget");
+    std::vector<std::string_view> parts;
+    std::string_view rest=binding;
+    for(;;){auto pos=rest.find(':');parts.push_back(rest.substr(0,pos));if(pos==std::string_view::npos)break;rest.remove_prefix(pos+1);}
+    if(parts.size()!=5)deny("binding fields");
+    const auto alias=parts[0];
+    if(!alias.starts_with("pkg_")||alias.size()<=4||alias.size()>128||!std::all_of(alias.begin(),alias.end(),[&](char c){
+        return alpha(c)||digit(c)||c=='_';
+      }))deny("alias");
+    const auto name=qualified_provider_name(parts[1],parts[2],parts[3],parts[4],arch);
+    if(!identities.insert(name).second||!imports.emplace(std::string(alias),name).second)deny("duplicate binding");
+  }
+  // Synthetic checker declarations only. The emitter replaces every such
+  // definition with a local adapter calling the actual undefined export.
+  std::string unit(source);
+  for(const auto& [alias,name]:imports)unit+="pub fnc "+alias+"(): int { return 0; }\n";
+  const auto m=parse(unit);verify(m);
+  if(m.functions.size()!=imports.size()+1)deny("declaration inventory");
+  const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(entry.name!="main"||!entry.parameters.empty()||entry.returns_bool||entry.returns_scalar_option||entry.returns_scalar_result)deny("entry ABI");
+  std::set<std::string> used;
+  for(const auto& n:entry.nodes){
+    switch(n.kind){
+      case Kind::Constant:case Kind::Add:case Kind::Sub:case Kind::Mul:case Kind::Div:break;
+      case Kind::Call:{
+        if(!n.children.empty()||!n.trailing_immediates.empty()||!n.actual_labels.empty()||n.callee<0)deny("call shape");
+        const auto& name=m.functions.at(static_cast<std::size_t>(n.callee)).name;
+        if(!imports.contains(name))deny("unbound call");
+        used.insert(name);break;
+      }
+      default:deny("unsupported typed expression");
+    }
+  }
+  if(used.size()!=imports.size())deny("unused binding");
+  for(const auto& f:m.functions)if(f.name!="main"){
+    if(!imports.contains(f.name)||!f.parameters.empty()||f.returns_bool||f.returns_scalar_option||f.returns_scalar_result)deny("signature");
+  }
+  return Native{m}.build_qualified_consumer(imports);
 }
 
 std::string emit_stack_guarded_asm(const Module& m,Arch arch) {
