@@ -1,3 +1,4 @@
+#include "compiler/ClosedMetadataScalarV1.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/checked_i32_native.hpp"
 #include "compiler/readonly_native.hpp"
@@ -29,6 +30,18 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if(argc>1 && std::string_view(argv[1])=="emit-metadata-scalar-asm-v1"){
+    if(argc!=4 || std::string_view(argv[2])!="x86_64"){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
+    try{
+      const auto source=read_regular_source(argv[3],4096,"metadata source exceeds limit");
+      const auto ordinary=atto::metadata_scalar_v1::lower(source,true);
+      const auto program=oresforge::calls::parse(ordinary);
+      const auto assembly=oresforge::calls::emit_asm(program,oresforge::Arch::X86_64);
+      std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+      std::cout<<assembly;std::cout.flush();return 0;
+    }catch(const std::exception&){std::cerr<<"E_METADATA_CLOSED\n";return 1;}
+  }
+
   try {
     // Report failed publication (e.g. read-only stdout) as compilation failure.
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
