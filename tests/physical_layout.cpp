@@ -1,4 +1,5 @@
 #include "atto/physical_layout.hpp"
+#include "atto/array_physical_layout.hpp"
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
@@ -6,6 +7,45 @@ using namespace atto::forge::layout;
 struct Payload {std::int64_t count;std::int8_t flag;};
 struct Packet {std::int8_t tag;Payload items[2];std::int16_t tail;};
 int main(){
+  // Identical mixed-width five-row reference vectors used by Cranelift.
+  using namespace atto::forge::array_layout;
+  const std::vector<FieldSpec> shape{{1, 1}, {8, 8}, {2, 2}};
+  const auto aos = make_plan(shape, 5, Kind::aos);
+  assert(aos && aos->record_stride == 24 && aos->allocation_bytes == 120);
+  assert(aos->field_offset(0, 0) == 0);
+  assert(aos->field_offset(1, 0) == 8);
+  assert(aos->field_offset(2, 0) == 16);
+  assert(aos->field_offset(0, 4) == 96);
+  assert(aos->field_offset(1, 4) == 104);
+  assert(aos->field_offset(2, 4) == 112);
+
+  const auto soa = make_plan(shape, 5, Kind::soa);
+  assert(soa && !soa->record_stride && soa->allocation_bytes == 64);
+  assert(soa->field_offset(0, 4) == 4);
+  assert(soa->field_offset(1, 0) == 8);
+  assert(soa->field_offset(1, 4) == 40);
+  assert(soa->field_offset(2, 0) == 48);
+  assert(soa->field_offset(2, 4) == 56);
+
+  const auto aosoa = make_plan(shape, 5, Kind::aosoa, 4);
+  assert(aosoa && !aosoa->record_stride && aosoa->tile_stride == 48);
+  assert(aosoa->allocation_bytes == 96);
+  assert(aosoa->field_offset(0, 0) == 0);
+  assert(aosoa->field_offset(0, 3) == 3);
+  assert(aosoa->field_offset(0, 4) == 48);
+  assert(aosoa->field_offset(1, 0) == 8);
+  assert(aosoa->field_offset(1, 3) == 32);
+  assert(aosoa->field_offset(1, 4) == 56);
+  assert(aosoa->field_offset(2, 0) == 40);
+  assert(aosoa->field_offset(2, 3) == 46);
+  assert(aosoa->field_offset(2, 4) == 88);
+  assert(!aosoa->field_offset(0, 5));
+  assert(!make_plan(shape, 5, Kind::aosoa, 0));
+  assert(!make_plan(shape, 5, Kind::aosoa, 257));
+  assert(!make_plan(shape, 5, Kind::aos, 4));
+  assert(!make_plan({FieldSpec{3, 2}}, 1, Kind::soa));
+  assert(!make_plan(shape, UINT64_MAX, Kind::aosoa, 4));
+
   const auto s=[](std::uint64_t n){return Type{Kind::scalar,{n,n},0,1};};
   const std::vector<Decl> declarations={
     {"Packet",{{"tag",s(1)},{"items",{Kind::nominal_array,{0,0},1,2}},{"tail",s(2)}}},
