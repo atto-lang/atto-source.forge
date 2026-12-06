@@ -3294,6 +3294,110 @@ public:
   }
   return false;
 }
+// Collect and schedule only the closed, brace-bodied, ordinary int scalar
+// callable lane. Preserve every token's original source offset. Other profiles
+// (refinements, quantities, local statements, exported helpers, etc.) retain
+// their existing parser path. This does not implement recursive call lowering.
+struct ScalarCallableSchedule {
+  bool recognized=false;
+  bool valid=false;
+  std::size_t error_offset=0;
+  std::vector<Token> ordered{};
+};
+[[nodiscard]] inline ScalarCallableSchedule schedule_closed_scalar_callables(
+    std::string_view src,const std::vector<Token>& ts) {
+  struct Decl { std::string_view name; std::size_t start, body, end, name_pos; bool entry; };
+  std::vector<Decl> decls;
+  std::size_t p=0;
+  auto is=[&](std::size_t i,Kind k,std::string_view word={}) {
+    return i<ts.size()&&ts[i].kind==k&&(word.empty()||src.substr(ts[i].offset,ts[i].length)==word);
+  };
+  auto take=[&](Kind k,std::string_view word={}) {
+    if(!is(p,k,word))return false;
+    ++p;return true;
+  };
+  while(!is(p,Kind::end)){
+    if(decls.size()>=17)return {};
+    const auto start=p;
+    const bool pub=take(Kind::name,"pub");
+    if(!take(Kind::name,"fnc")||!is(p,Kind::name))return {};
+    const auto name_pos=p;
+    const auto name=src.substr(ts[p].offset,ts[p].length);
+    ++p;
+    const bool entry=name=="main";
+    if(pub&&!entry)return {};
+    if(!take(Kind::lparen))return {};
+    std::size_t arity=0;
+    if(!take(Kind::rparen)){
+      for(;;){
+        if(++arity>8||!take(Kind::name,"int")||!take(Kind::name))return {};
+        if(take(Kind::rparen))break;
+        if(!take(Kind::comma))return {};
+      }
+    }
+    if(entry&&arity!=0)return {};
+    if(!take(Kind::colon)||!take(Kind::name,"int")||
+       !take(Kind::lbrace)||!take(Kind::name,"return"))return {};
+    const auto body=p;
+    // Single return expression only. The actual scalar parser still validates
+    // the expression, identifiers, arity, types and all resource bounds.
+    while(!is(p,Kind::semicolon)){
+      if(p>=ts.size()||is(p,Kind::end)||is(p,Kind::lbrace)||is(p,Kind::rbrace)||
+         is(p,Kind::quoted)||is(p,Kind::dot)||is(p,Kind::colon)||
+         is(p,Kind::double_colon)||is(p,Kind::colon_assign)||is(p,Kind::equals)||
+         is(p,Kind::lbracket)||is(p,Kind::rbracket)||is(p,Kind::arrow)||
+         is(p,Kind::left_arrow)||is(p,Kind::bullet))return {};
+      ++p;
+    }
+    if(p==body||!take(Kind::semicolon)||!take(Kind::rbrace))return {};
+    decls.push_back({name,start,body,p,name_pos,entry});
+  }
+  if(decls.size()<2)return {};
+  ScalarCallableSchedule result;
+  result.recognized=true;
+  std::size_t main=decls.size();
+  for(std::size_t i=0;i<decls.size();++i){
+    for(std::size_t j=0;j<i;++j)if(decls[i].name==decls[j].name){
+      result.error_offset=ts[decls[i].name_pos].offset;return result;
+    }
+    if(decls[i].entry)main=i;
+  }
+  if(main==decls.size()){result.error_offset=ts.back().offset;return result;}
+  std::vector<std::vector<std::size_t>> deps(decls.size());
+  for(std::size_t i=0;i<decls.size();++i){
+    for(std::size_t j=decls[i].body;j+1<decls[i].end;++j){
+      if(!is(j,Kind::name)||!is(j+1,Kind::lparen))continue;
+      auto word=src.substr(ts[j].offset,ts[j].length);
+      for(std::size_t k=0;k<decls.size();++k)if(decls[k].name==word){
+        // main is an entry ABI, never a helper.
+        if(k==main){result.error_offset=ts[j].offset;return result;}
+        deps[i].push_back(k);
+      }
+    }
+  }
+  std::vector<bool> done(decls.size(),false);
+  result.ordered.reserve(ts.size());
+  for(std::size_t count=0;count+1<decls.size();++count){
+    std::size_t next=decls.size();
+    for(std::size_t i=0;i<decls.size();++i){
+      if(i==main||done[i]||!std::all_of(deps[i].begin(),deps[i].end(),
+          [&](std::size_t d){return done[d];}))continue;
+      if(next==decls.size()||decls[i].name<decls[next].name)next=i;
+    }
+    if(next==decls.size()){
+      for(std::size_t i=0;i<decls.size();++i)if(i!=main&&!done[i]){
+        result.error_offset=ts[decls[i].name_pos].offset;break;
+      }
+      return result;
+    }
+    done[next]=true;
+    for(std::size_t j=decls[next].start;j<decls[next].end;++j)result.ordered.push_back(ts[j]);
+  }
+  for(std::size_t j=decls[main].start;j<decls[main].end;++j)result.ordered.push_back(ts[j]);
+  result.ordered.push_back(ts.back());
+  result.valid=result.ordered.size()==ts.size();
+  return result;
+}
 [[nodiscard]] inline Parsed parse_source(std::string_view src) {
   auto lexed = tokenize(src);
   if (lexed.error == LexError::token_limit && lexed.tokens.size() >= 2) {
@@ -3354,6 +3458,16 @@ public:
       ? ParseError::lock_unsupported : ParseError::new_required;
     denied.error_offset = lexed.tokens[i].offset;
     return denied;
+  }
+  auto schedule=schedule_closed_scalar_callables(src,lexed.tokens);
+  if(schedule.recognized){
+    if(!schedule.valid){
+      Parsed denied;
+      denied.error=ParseError::syntax;
+      denied.error_offset=schedule.error_offset;
+      return denied;
+    }
+    lexed.tokens=std::move(schedule.ordered);
   }
   return Parser(src, std::move(lexed)).parse();
 }
