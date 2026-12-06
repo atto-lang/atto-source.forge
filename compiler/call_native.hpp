@@ -17,7 +17,7 @@ namespace oresforge::calls {
 // legacy scalar IR; no misleading claims about the general Oreslang ABI.
 enum class Kind {
   Constant, Parameter, Add, Sub, Mul, Less, LessEqual, Greater,
-  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq
+  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq, LogicalRightShift, ArithmeticRightShift, LeftShift
 };
 // Provisional scalar native status ABI. Two INTEGER-class eightbytes on
 // SysV x86-64: value in RAX, error code in RDX. No heap allocation.

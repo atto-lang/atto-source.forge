@@ -1,0 +1,48 @@
+name: Forge native i64 shift and DTO byte guests
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.*'
+      - 'tests/dto_native_shift_driver.c'
+      - 'verification/verify-dto-native-shift.sh'
+      - 'verification/dto_shift_contract.smt2'
+      - '.github/workflows/dto-native-shift.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Build exact candidate
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse HEAD HEAD^{tree}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target oresforge --parallel 2
+      - name: Execute native shift and byte guests
+        run: bash verification/verify-dto-native-shift.sh build/oresforge
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+      - name: Verify exact solver outcomes
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y z3
+          timeout 30 z3 -smt2 verification/dto_shift_contract.smt2 > /tmp/actual
+          printf 'unsat\nunsat\nunsat\nsat\nsat\n' > /tmp/expected
+          cat /tmp/actual
+          cmp /tmp/expected /tmp/actual
