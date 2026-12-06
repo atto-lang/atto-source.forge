@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -77,7 +78,7 @@ struct Plan {
 
   friend std::optional<Plan> make_plan(
       const std::vector<FieldSpec>&, std::uint64_t, Kind, std::uint32_t,
-      std::uint64_t, std::uint64_t) noexcept;
+      std::uint64_t, std::uint64_t);
 };
 
 [[nodiscard]] inline bool power_of_two(std::uint64_t value) noexcept {
