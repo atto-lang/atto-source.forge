@@ -3375,6 +3375,19 @@ struct ScalarCallableSchedule {
       }
     }
   }
+  // Preserve the legacy closed-entry boundary: declarations after main
+  // are permitted only when reached by a call from the entry. Never admit
+  // unrelated trailing declarations merely by moving their tokens.
+  std::vector<bool> reachable(decls.size(),false);
+  std::vector<std::size_t> work{main};
+  reachable[main]=true;
+  for(std::size_t i=0;i<work.size();++i)
+    for(auto d:deps[work[i]])if(!reachable[d]){
+      reachable[d]=true;work.push_back(d);
+    }
+  for(std::size_t i=main+1;i<decls.size();++i)if(!reachable[i]){
+    result.error_offset=ts[decls[i].start].offset;return result;
+  }
   // Preserve the established parser path when no dependency or entry
   // reordering is required. Do not perturb valid legacy declaration order.
   bool already_ordered=main+1==decls.size();
