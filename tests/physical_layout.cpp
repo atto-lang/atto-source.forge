@@ -39,8 +39,16 @@ int main(){
   assert(aosoa->field_offset(2, 3) == 46);
   assert(aosoa->field_offset(2, 4) == 88);
   assert(!aosoa->field_offset(0, 5));
+  for (const std::uint32_t lanes : {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u, 512u, 1024u}) {
+    const auto canonical = atto::forge::array_layout::make_plan(
+        shape, 5, atto::forge::array_layout::Kind::aosoa, lanes);
+    assert(canonical && canonical->tile_lanes == lanes);
+  }
   assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 0));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 3));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 7));
   assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 257));
+  assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aosoa, 1025));
   assert(!atto::forge::array_layout::make_plan(shape, 5, atto::forge::array_layout::Kind::aos, 4));
   assert(!atto::forge::array_layout::make_plan({atto::forge::array_layout::FieldSpec{3, 2}}, 1, atto::forge::array_layout::Kind::soa));
   assert(!atto::forge::array_layout::make_plan(shape, UINT64_MAX, atto::forge::array_layout::Kind::aosoa, 4));
