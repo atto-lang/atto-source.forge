@@ -85,6 +85,11 @@ struct Plan {
   return value != 0 && (value & (value - 1)) == 0;
 }
 
+// Shared physical-layout ABI: AoSoA lane counts are powers of two in 1..=1024.
+[[nodiscard]] inline bool valid_aosoa_lanes(std::uint32_t lanes) noexcept {
+  return lanes <= 1024 && power_of_two(lanes);
+}
+
 [[nodiscard]] inline std::optional<std::uint64_t> checked_add(
     std::uint64_t a, std::uint64_t b) noexcept {
   if (b > std::numeric_limits<std::uint64_t>::max() - a) return std::nullopt;
@@ -117,7 +122,7 @@ struct Plan {
         std::numeric_limits<std::int64_t>::max())) {
   if (fields.empty() || fields.size() > 64 || max_bytes > max_offset)
     return std::nullopt;
-  if (kind == Kind::aosoa && (lanes < 2 || lanes > 256))
+  if (kind == Kind::aosoa && !valid_aosoa_lanes(lanes))
     return std::nullopt;
   if (kind != Kind::aosoa && lanes != 1) return std::nullopt;
 
