@@ -174,7 +174,45 @@ static void cooperative_turn_cancellation() {
   std::cout<<"FORGE_COOPERATIVE_TURN_CANCELLATION_PASS cycles=64\n";
 }
 
+static void explicit_lexical_child_cancellation() {
+  ActorMemoryAggregateBudgetV1 budget(640);
+  ActorIncarnationOwnerV1 parent(9401,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 child(9402,budget,256,64,4,2);
+  const auto p=parent.ref(), c=child.ref();
+  for(unsigned i=0;i<64;++i) {
+    parent.send(p,std::array<std::uint8_t,1>{17});
+    child.send(c,std::array<std::uint8_t,1>{29});
+    child.send(c,std::array<std::uint8_t,1>{43});
+    require(parent.dispatch_one(p,[&](auto& outer,auto){
+      auto signal=outer.cancellation_handle();
+      require(child.dispatch_one(c,[&](auto& inner,auto msg){
+        require(msg[0]==29,"child DATA changed");
+        auto h=inner.heap_alloc(8);
+        inner.heap_write(h,0,std::array<std::uint8_t,1>{29});
+        std::thread cancel([&]{require(signal.cancel(),"parent signal denied");});
+        cancel.join();
+        require(inner.is_cancelled(),"ancestor cancellation not inherited");
+        denied([&]{(void)inner.heap_alloc(8);},"cancelled child admitted heap");
+        denied([&]{(void)inner.begin_frames();},"cancelled child admitted frames");
+        std::array<std::uint8_t,1> out{};
+        inner.heap_read(h,0,out);require(out[0]==29,"existing child bytes changed");
+        inner.heap_drop(h);
+      },&outer),"child did not dispatch");
+      denied([&]{child.dispatch_one(c,[](auto&,auto){},&outer);},
+             "cancelled parent dispatched child");
+      require(child.queued()==1,"denied child consumed DATA");
+    }),"parent did not dispatch");
+    require(child.dispatch_one(c,[](auto& inner,auto msg){
+      require(!inner.is_cancelled() && msg[0]==43,"independent dispatch inherited old signal");
+      auto h=inner.heap_alloc(8);inner.heap_drop(h);
+    }),"independent dispatch denied");
+  }
+  parent.stop();child.stop();
+  require(budget.reserved()==0,"nested cancellation leaked backing");
+  std::cout<<"FORGE_LEXICAL_CANCELLATION_PASS cycles=64\n";
+}
 int main() {
+  explicit_lexical_child_cancellation();
   cooperative_turn_cancellation();
   simultaneous_owner_failures();
   ActorMemoryAggregateBudgetV1 budget(1024);

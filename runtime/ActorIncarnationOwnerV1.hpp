@@ -153,10 +153,16 @@ class ActorIncarnationOwnerV1 final {
   // CONTROL revokes mailbox authority immediately and defers reclamation
   // until the carrier finishes this exact turn.
   template <typename Handler>
-  bool dispatch_one(const ActorRef& actor, Handler&& handler) {
-    // Allocate the signal before dequeuing any message. Failed allocation
-    // cannot consume DATA or leave a partially admitted physical turn.
-    OwnerScopeSignalV1 signal;
+  bool dispatch_one(const ActorRef& actor, Handler&& handler, const Turn* lexical_parent = nullptr) {
+    // Inheritance is explicit and synchronous, not automatic for mailbox
+    // messages or unrelated actors. Validate exact live parent and carrier
+    // before touching the child's mailbox. STOP remains a separate policy.
+    if (lexical_parent) {
+      lexical_parent->host_.with_memory(*lexical_parent,
+          [](auto&, const auto&) {}, true);
+    }
+    // A failed signal allocation/depth check cannot consume DATA.
+    OwnerScopeSignalV1 signal(lexical_parent ? &lexical_parent->signal_ : nullptr);
     ActorArena::Turn physical{};
     std::optional<std::vector<std::uint8_t>> message;
     {
