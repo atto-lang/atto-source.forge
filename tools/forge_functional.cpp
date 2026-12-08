@@ -535,7 +535,7 @@ struct Emitter {
                        e.kind == Expr::Kind::sub ? "checked_sub" : "checked_mul";
         line("const auto c_" + id + " = atto::forge::" + checked + "(" + a + ", " + b + ");");
         line("if (!c_" + id + ") return std::nullopt;");
-        line("const atto::forge::i64 " + id + " = *c_" + id + ";");
+        line("[[maybe_unused]] const atto::forge::i64 " + id + " = *c_" + id + ";");
         return id;
       }
       case Expr::Kind::call: {
@@ -545,7 +545,7 @@ struct Emitter {
         for (const auto& p : params) { if (!csv.empty()) csv += ", "; csv += p; }
         line("const auto c_" + id + " = f_" + e.name + "(" + csv + ");");
         line("if (!c_" + id + ") return std::nullopt;");
-        line("const atto::forge::i64 " + id + " = *c_" + id + ";");
+        line("[[maybe_unused]] const atto::forge::i64 " + id + " = *c_" + id + ";");
         return id;
       }
     }
@@ -557,24 +557,24 @@ std::string emit(const std::vector<Function>& functions) {
   e.out = "#include <atto/checked_i64.hpp>\n"
           "#include <optional>\n#include <cstdio>\n";
   for (const auto& fn : functions) {
-    e.out += "static std::optional<atto::forge::i64> f_" + fn.name + "(";
+    e.out += "[[maybe_unused]] static std::optional<atto::forge::i64> f_" + fn.name + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
       if (i) e.out += ", ";
-      e.out += "atto::forge::i64 p_" + fn.params[i];
+      e.out += "[[maybe_unused]] atto::forge::i64 p_" + fn.params[i];
     }
     e.out += ");\n";
   }
   for (const auto& fn : functions) {
     e.next = 0;
-    e.out += "static std::optional<atto::forge::i64> f_" + fn.name + "(";
+    e.out += "[[maybe_unused]] static std::optional<atto::forge::i64> f_" + fn.name + "(";
     for (std::size_t i = 0; i < fn.params.size(); ++i) {
       if (i) e.out += ", ";
-      e.out += "atto::forge::i64 p_" + fn.params[i];
+      e.out += "[[maybe_unused]] atto::forge::i64 p_" + fn.params[i];
     }
     e.out += ") {\n";
     for (const auto& local : fn.locals) {
       auto value = e.expression(local.value, fn);
-      e.line("const atto::forge::i64 v_" + local.name + " = " + value + ";");
+      e.line("[[maybe_unused]] const atto::forge::i64 v_" + local.name + " = " + value + ";");
     }
     for (const auto& print : fn.prints) {
       auto value = e.expression(print, fn);
