@@ -1,7 +1,7 @@
 #pragma once
 // Bounded, allocation-free decimal token conversion for the native Forge host.
 // This is not a complete .atto lexer, AST, or source-language grammar.
-#include "atto/checked_i64.hpp"
+#include "checked_i64.hpp"
 #include <string>
 #include <string_view>
 
