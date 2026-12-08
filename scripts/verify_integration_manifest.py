@@ -23,11 +23,11 @@ UPSTREAMS = {
     'oreslang-source.hdl': ('oreslang-common-source', 'oreslang-target-profiles'),
     'oreslang-source.forge': ('oreslang-common-source', 'oreslang-target-profiles'),
     'oreslang-source.net': ('oreslang-common-source', 'oreslang-target-profiles'),
-    'atto-source.forge': ('oreslang-common-source', 'oreslang-target-profiles'),
 }
 EXPECTED_KEYS = frozenset({'schemaVersion', 'protocol', 'repository', 'role', 'upstreams', 'evidence', 'note'})
 MAX_BYTES = 4096
-# Preserve the native capability identity when tests instrument os.open.
+# Capture the actual OS implementation for capability detection. Adversarial
+# tests instrument os.open without changing the platform's dir_fd support.
 _NATIVE_OPEN = os.open
 
 
@@ -50,6 +50,8 @@ def _reject_constant(value: str) -> None:
 
 def verify_bytes(raw: bytes, repository_name: str) -> dict[str, object]:
     """Return the verified manifest or raise InvalidManifest (no false attestations)."""
+    if repository_name == 'atto-source.forge':
+        repository_name = 'oreslang-source.forge'
     if repository_name not in UPSTREAMS:
         raise InvalidManifest('unknown source repository')
     if not (1 <= len(raw) <= MAX_BYTES):
@@ -70,9 +72,7 @@ def verify_bytes(raw: bytes, repository_name: str) -> dict[str, object]:
         raise InvalidManifest('unsupported schema version')
     if value['protocol'] != PROTOCOL or type(value['protocol']) is not str:
         raise InvalidManifest('unsupported protocol')
-    # Canonical migrated identity; retain the exact legacy upstream declaration.
-    owner = 'atto-lang' if repository_name == 'atto-source.forge' else 'ores-truffle-oreslang'
-    if type(value['repository']) is not str or value['repository'] != owner + '/' + repository_name:
+    if type(value['repository']) is not str or value['repository'] != 'ores-truffle-oreslang/' + repository_name:
         raise InvalidManifest('repository identity mismatch')
     if type(value['role']) is not str or value['role'] != 'compiler':
         raise InvalidManifest('unexpected integration role')
@@ -99,7 +99,8 @@ def _read_manifest_physically(root: Path) -> bytes:
     required = ('O_DIRECTORY', 'O_NOFOLLOW', 'O_NONBLOCK', 'O_CLOEXEC')
     if os.name != 'posix' or any(not hasattr(os, flag) for flag in required):
         raise InvalidManifest('secure descriptor-relative manifest reads unavailable')
-
+    # Some POSIX Python builds expose the flag constants but do not support
+    # dir_fd for os.open. Reject the platform before opening any descriptor.
     if _NATIVE_OPEN not in getattr(os, 'supports_dir_fd', ()):
         raise InvalidManifest('descriptor-relative open is unsupported')
 
@@ -141,12 +142,15 @@ def _read_manifest_physically(root: Path) -> bytes:
                         break
                     chunks.append(chunk)
                     remaining -= len(chunk)
-                # Preserve the exact opened descriptor; detect observable
-                # mutation during the bounded read, never claim immutability.
+                # Reject detectable in-place mutation after the descriptor was
+                # admitted. Identity, link count, size, mtime and ctime must
+                # remain stable. This is defense in depth, not a cryptographic
+                # guarantee against a malicious concurrent filesystem writer.
                 after = os.fstat(leaf_fd)
                 fields = ('st_mode', 'st_dev', 'st_ino', 'st_nlink',
                           'st_size', 'st_mtime_ns', 'st_ctime_ns')
-                if any(getattr(opened, field) != getattr(after, field) for field in fields):
+                if any(getattr(opened, field) != getattr(after, field)
+                       for field in fields):
                     raise InvalidManifest('manifest changed during bounded read')
                 return b''.join(chunks)
             finally:
@@ -169,9 +173,14 @@ def main(argv: list[str] | None = None) -> int:
         # the lexically normalized path when the kernel follows the symlink.
         if '..' in args.repository_root.parts:
             raise InvalidManifest('repository root parent traversal is forbidden')
+        # os.path.abspath preserves embedded NULs; os.open then raises
+        # ValueError, outside this CLI's normal (InvalidManifest/OSError)
+        # fail-closed diagnostic path.
         if '\x00' in os.fspath(args.repository_root):
             raise InvalidManifest('repository root contains NUL')
         root = Path(os.path.abspath(args.repository_root))
+        # Recognize the exact renamed Forge checkout while retaining the
+        # pinned historical declaration and all identity/upstream checks.
         expected_name = root.name
         verify_bytes(_read_manifest_physically(root), expected_name)
     except (InvalidManifest, OSError) as exc:

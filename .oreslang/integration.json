@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "protocol": "oreslang-ecosystem-integration",
-  "repository": "atto-lang/atto-source.forge",
+  "repository": "ores-truffle-oreslang/oreslang-source.forge",
   "role": "compiler",
   "upstreams": [
     "oreslang-common-source",

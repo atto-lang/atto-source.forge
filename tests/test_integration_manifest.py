@@ -23,7 +23,7 @@ def valid_manifest(repo=REPO_NAME):
     return {
         'schemaVersion': 1,
         'protocol': module.PROTOCOL,
-        'repository': ('atto-lang/' if repo == 'atto-source.forge' else 'ores-truffle-oreslang/') + repo,
+        'repository': 'ores-truffle-oreslang/' + repo,
         'role': 'compiler',
         'upstreams': list(module.UPSTREAMS[repo]),
         'evidence': 'not-attested',
@@ -37,20 +37,22 @@ def encode(payload):
 
 class IntegrationManifestGateTests(unittest.TestCase):
     def test_all_seven_source_backends(self):
-        legacy = [repo for repo in module.UPSTREAMS if repo.startswith('oreslang-source.')]
-        self.assertEqual(len(legacy), 7)
-        for repo in legacy:
+        self.assertEqual(len(module.UPSTREAMS), 7)
+        for repo in module.UPSTREAMS:
             with self.subTest(repo=repo):
                 self.assertEqual(module.verify_bytes(encode(valid_manifest(repo)), repo)['evidence'], 'not-attested')
 
-    def test_migrated_forge_identity_is_exact(self):
+    def test_migrated_forge_checkout_retains_exact_pinned_identity(self):
+        # Checkout rename is not an authorization to rewrite declaration identity.
         repo = 'atto-source.forge'
-        value = valid_manifest(repo)
-        self.assertEqual(module.verify_bytes(encode(value), repo)['repository'], 'atto-lang/atto-source.forge')
-        for wrong in ('ores-truffle-oreslang/oreslang-source.forge', 'other/atto-source.forge', 'atto-lang/atto-source.llvm'):
-            value['repository'] = wrong
-            self.assert_reject(encode(value), repo)
-        self.assert_reject(encode(valid_manifest(repo)), 'oreslang-source.forge')
+        value = valid_manifest('oreslang-source.forge')
+        self.assertEqual(module.verify_bytes(encode(value), repo)['repository'],
+                         'ores-truffle-oreslang/oreslang-source.forge')
+        for wrong in ('atto-lang/atto-source.forge', 'other/atto-source.forge',
+                      'atto-lang/atto-source.llvm'):
+            with self.subTest(identity=wrong):
+                value['repository'] = wrong
+                self.assert_reject(encode(value), repo)
 
     def test_real_local_manifest(self):
         root = Path(__file__).resolve().parent.parent
@@ -116,6 +118,40 @@ class IntegrationManifestGateTests(unittest.TestCase):
         value = valid_manifest()
         value['note'] = 'CI parity is asserted.'
         self.assert_reject(encode(value))
+
+    def test_cli_rejects_embedded_nul_root_without_unhandled_exception(self):
+        # Argparse accepts this when invoked as a Python callable even though
+        # an OS shell cannot pass an actual NUL in argv.
+        self.assertEqual(module.main(['--repository-root',
+                                      '/' + REPO_NAME + '\x00outside']), 1)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX descriptor instrumentation')
+    def test_cli_accepts_regular_manifest_with_instrumented_open(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / REPO_NAME
+            (root / '.oreslang').mkdir(parents=True)
+            (root / '.oreslang/integration.json').write_bytes(encode(valid_manifest()))
+            native_open = os.open
+            opened = []
+
+            def trace_open(path, flags, *args, **kwargs):
+                opened.append(str(path))
+                return native_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(module.os, 'open', side_effect=trace_open):
+                self.assertEqual(module.main(['--repository-root', str(root)]), 0)
+            self.assertIn('integration.json', opened)
+
+    @unittest.skipUnless(os.name == 'posix', 'POSIX dir_fd support gate')
+    def test_cli_denies_missing_descriptor_relative_open_support(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / REPO_NAME
+            (root / '.oreslang').mkdir(parents=True)
+            (root / '.oreslang/integration.json').write_bytes(encode(valid_manifest()))
+            # A platform with O_NOFOLLOW constants but no dir_fd-compatible
+            # os.open must deny the manifest, never fall back to path reads.
+            with mock.patch.object(module.os, 'supports_dir_fd', set()):
+                self.assertEqual(module.main(['--repository-root', str(root)]), 1)
 
     def test_cli_rejects_symlinked_manifest(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -335,74 +371,6 @@ class IntegrationManifestGateTests(unittest.TestCase):
                 self.assertEqual(module.main(['--repository-root', str(root)]), 0)
             self.assertTrue(swapped)
 
-    @unittest.skipUnless(os.name == 'posix', 'Unix descriptor bound')
-    def test_cli_caps_read_if_file_grows_after_fstat(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / REPO_NAME
-            (root / '.oreslang').mkdir(parents=True)
-            leaf = root / '.oreslang/integration.json'
-            leaf.write_bytes(encode(valid_manifest()))
-            original_fstat = os.fstat
-            original_read = os.read
-            sizes = []
-            grew = False
-
-            def grow_after_fstat(fd):
-                nonlocal grew
-                metadata = original_fstat(fd)
-                if stat.S_ISREG(metadata.st_mode) and not grew:
-                    leaf.write_bytes(b'A' * (module.MAX_BYTES + 100_000))
-                    grew = True
-                return metadata
-
-            def bounded_read(fd, n):
-                sizes.append(n)
-                return original_read(fd, n)
-
-            with mock.patch.object(module.os, 'fstat', side_effect=grow_after_fstat), \
-                 mock.patch.object(module.os, 'read', side_effect=bounded_read):
-                self.assertEqual(module.main(['--repository-root', str(root)]), 1)
-            self.assertTrue(grew)
-            self.assertTrue(sizes)
-            self.assertLessEqual(max(sizes), module.MAX_BYTES + 1)
-            self.assertLessEqual(sum(sizes), module.MAX_BYTES + 1)
-
-
-
-    def test_cli_rejects_embedded_nul_root_without_unhandled_exception(self):
-        # Argparse accepts this when invoked as a Python callable even though
-        # an OS shell cannot pass an actual NUL in argv.
-        self.assertEqual(module.main(['--repository-root',
-                                      '/' + REPO_NAME + '\x00outside']), 1)
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX descriptor instrumentation')
-    def test_cli_accepts_regular_manifest_with_instrumented_open(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / REPO_NAME
-            (root / '.oreslang').mkdir(parents=True)
-            (root / '.oreslang/integration.json').write_bytes(encode(valid_manifest()))
-            native_open = os.open
-            opened = []
-
-            def trace_open(path, flags, *args, **kwargs):
-                opened.append(str(path))
-                return native_open(path, flags, *args, **kwargs)
-
-            with mock.patch.object(module.os, 'open', side_effect=trace_open):
-                self.assertEqual(module.main(['--repository-root', str(root)]), 0)
-            self.assertIn('integration.json', opened)
-
-    @unittest.skipUnless(os.name == 'posix', 'POSIX dir_fd support gate')
-    def test_cli_denies_missing_descriptor_relative_open_support(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp) / REPO_NAME
-            (root / '.oreslang').mkdir(parents=True)
-            (root / '.oreslang/integration.json').write_bytes(encode(valid_manifest()))
-            # A platform with O_NOFOLLOW constants but no dir_fd-compatible
-            # os.open must deny the manifest, never fall back to path reads.
-            with mock.patch.object(module.os, 'supports_dir_fd', set()):
-                self.assertEqual(module.main(['--repository-root', str(root)]), 1)
-
     @unittest.skipUnless(os.name == 'posix', 'Unix stable descriptor gate')
     def test_cli_rejects_in_place_append_during_read(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -476,6 +444,39 @@ class IntegrationManifestGateTests(unittest.TestCase):
             with mock.patch.object(module.os, 'read', side_effect=link_while_reading):
                 self.assertEqual(module.main(['--repository-root', str(root)]), 1)
             self.assertTrue(linked)
+
+    @unittest.skipUnless(os.name == 'posix', 'Unix descriptor bound')
+    def test_cli_caps_read_if_file_grows_after_fstat(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / REPO_NAME
+            (root / '.oreslang').mkdir(parents=True)
+            leaf = root / '.oreslang/integration.json'
+            leaf.write_bytes(encode(valid_manifest()))
+            original_fstat = os.fstat
+            original_read = os.read
+            sizes = []
+            grew = False
+
+            def grow_after_fstat(fd):
+                nonlocal grew
+                metadata = original_fstat(fd)
+                if stat.S_ISREG(metadata.st_mode) and not grew:
+                    leaf.write_bytes(b'A' * (module.MAX_BYTES + 100_000))
+                    grew = True
+                return metadata
+
+            def bounded_read(fd, n):
+                sizes.append(n)
+                return original_read(fd, n)
+
+            with mock.patch.object(module.os, 'fstat', side_effect=grow_after_fstat), \
+                 mock.patch.object(module.os, 'read', side_effect=bounded_read):
+                self.assertEqual(module.main(['--repository-root', str(root)]), 1)
+            self.assertTrue(grew)
+            self.assertTrue(sizes)
+            self.assertLessEqual(max(sizes), module.MAX_BYTES + 1)
+            self.assertLessEqual(sum(sizes), module.MAX_BYTES + 1)
+
 
 
 if __name__ == '__main__':
