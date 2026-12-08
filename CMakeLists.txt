@@ -1071,6 +1071,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME checked_i64_test COMMAND checked_i64_test)
 
+# Match standalone incremental compiler builds: no include/ search path
+# and no transitive includes from oresforge_core.
+add_executable(decimal_header_root_only_test tests/decimal_header_root_only.cpp)
+target_include_directories(decimal_header_root_only_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(decimal_header_root_only_test PRIVATE cxx_std_20)
+add_test(NAME decimal_header_root_only_test COMMAND decimal_header_root_only_test)
+
 # Execute every case of the shared Java/JS numeric corpus against the real,
 # exact-header Forge C++ primitives. This is HOST-ONLY arithmetic evidence;
 # the separate shared_checked_i64_native_guests test builds actual .atto guests.
