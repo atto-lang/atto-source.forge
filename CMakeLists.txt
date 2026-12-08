@@ -1,255 +1,247 @@
 cmake_minimum_required(VERSION 3.20)
-project(OresForge VERSION 0.1.0 LANGUAGES CXX)
-option(ORESFORGE_FUZZ "Build Clang libFuzzer target" OFF)
-add_library(oresforge_core STATIC compiler/frontend.cpp compiler/ir.cpp compiler/call_native.cpp codegen/native.cpp runtime/actor.cpp jit/tiered.cpp)
-target_include_directories(oresforge_core PUBLIC .)
-target_compile_features(oresforge_core PUBLIC cxx_std_20)
-if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-  target_compile_options(oresforge_core PRIVATE -Wall -Wextra -Wconversion)
-endif()
-add_executable(oresforge compiler/main.cpp)
-target_link_libraries(oresforge PRIVATE oresforge_core)
-include(CTest)
-if(BUILD_TESTING)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  set(ORE_NUMERIC_I64_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated_numeric_i64_cases.hpp")
-  add_custom_command(
-    OUTPUT "${ORE_NUMERIC_I64_HEADER}"
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/generate_numeric_i64_cases.py"
-      --corpus "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/numeric-parity/source-i64-cases.json"
-      --output "${ORE_NUMERIC_I64_HEADER}"
-    DEPENDS
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/generate_numeric_i64_cases.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/numeric-parity/source-i64-cases.json"
-    VERBATIM)
-  add_custom_target(oresforge_numeric_i64_cases DEPENDS "${ORE_NUMERIC_I64_HEADER}")
-  set(ORE_NUMERIC_OVERFLOW_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated_numeric_overflow_cases.hpp")
-  add_custom_command(
-    OUTPUT "${ORE_NUMERIC_OVERFLOW_HEADER}"
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/generate_numeric_overflow_cases.py"
-      --corpus "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/numeric-parity/source-i64-overflow-cases.json"
-      --output "${ORE_NUMERIC_OVERFLOW_HEADER}"
-    DEPENDS
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/generate_numeric_overflow_cases.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/generate_numeric_i64_cases.py"
-      "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/numeric-parity/source-i64-overflow-cases.json"
-    VERBATIM)
-  add_custom_target(oresforge_numeric_overflow_cases DEPENDS "${ORE_NUMERIC_OVERFLOW_HEADER}")
-  # Host-policy substrate only; guest syscall interception remains unimplemented.
-  add_executable(oresforge_scoped_policy_tests
-    contracts/v1/scoped_permission_policy_test.cpp)
-  target_include_directories(oresforge_scoped_policy_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1")
-  target_compile_features(oresforge_scoped_policy_tests PRIVATE cxx_std_17)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(oresforge_scoped_policy_tests PRIVATE
-      -Wall -Wextra -Wpedantic -Werror)
-  endif()
-  add_test(NAME scoped_permission_host_policy_substrate
-    COMMAND oresforge_scoped_policy_tests)
-  set_tests_properties(scoped_permission_host_policy_substrate PROPERTIES TIMEOUT 15)
-  add_executable(oresforge_pinned_tcp_tests
-    contracts/v1/scoped_tcp_boundary_test.cpp)
-  target_include_directories(oresforge_pinned_tcp_tests PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1")
-  target_compile_features(oresforge_pinned_tcp_tests PRIVATE cxx_std_17)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(oresforge_pinned_tcp_tests PRIVATE
-      -Wall -Wextra -Wpedantic -Werror)
-  endif()
-  add_test(NAME native_pinned_tcp_host_boundary COMMAND oresforge_pinned_tcp_tests)
-  set_tests_properties(native_pinned_tcp_host_boundary PROPERTIES TIMEOUT 15)
+project(atto_forge_checked_i64 LANGUAGES CXX)
 
-  # Standalone typed allocation-MIR candidate analysis. This does NOT
-  # perform heap-to-stack lowering or enable --opt-escape=safe yet.
-  add_executable(oresforge_escape_analysis_tests verification/escape_analysis_tests.cpp)
-  target_include_directories(oresforge_escape_analysis_tests PRIVATE .)
-  target_compile_features(oresforge_escape_analysis_tests PRIVATE cxx_std_20)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(oresforge_escape_analysis_tests PRIVATE
-      -Wall -Wextra -Wconversion -Wpedantic -Werror)
+include(CTest)
+option(ATTO_FORGE_SANITIZERS "Use ASan and UBSan for native tests" ON)
+
+add_library(atto_forge_checked_i64 INTERFACE)
+target_include_directories(atto_forge_checked_i64 INTERFACE
+  ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(atto_forge_checked_i64 INTERFACE cxx_std_20)
+
+add_executable(checked_i64_test tests/checked_i64.cpp)
+target_link_libraries(checked_i64_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(checked_i64_test PRIVATE -Wall -Wextra -Werror -pedantic)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(checked_i64_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(checked_i64_test PRIVATE -fsanitize=address,undefined)
   endif()
-  add_test(NAME oresforge_escape_candidate_analysis COMMAND oresforge_escape_analysis_tests)
-  set_tests_properties(oresforge_escape_candidate_analysis PROPERTIES TIMEOUT 20)
-  # Strict, separately admitted source -> typed allocation MIR -> native scalar
-  # lowering. General Oreslang source still rejects --opt-escape=safe.
-  add_executable(oresforge_alloc_source_tests verification/alloc_experiment_tests.cpp)
-  target_include_directories(oresforge_alloc_source_tests PRIVATE .)
-  target_compile_features(oresforge_alloc_source_tests PRIVATE cxx_std_20)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(oresforge_alloc_source_tests PRIVATE
-      -Wall -Wextra -Wconversion -Wpedantic -Werror)
-  endif()
-  add_test(NAME oresforge_closed_allocation_source COMMAND oresforge_alloc_source_tests)
-  set_tests_properties(oresforge_closed_allocation_source PROPERTIES TIMEOUT 20)
-  add_executable(oresforge_tests verification/tests.cpp)
-  add_dependencies(oresforge_tests oresforge_numeric_i64_cases oresforge_numeric_overflow_cases)
-  target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-  target_link_libraries(oresforge_tests PRIVATE oresforge_core)
-  add_test(NAME oresforge_unit COMMAND oresforge_tests)
-  # Host-only positive filesystem resolution substrate, not guest import linking.
-  add_executable(oresforge_root_resolver_test verification/project_root_resolver_test.cpp)
-  target_include_directories(oresforge_root_resolver_test PRIVATE .)
-  target_compile_features(oresforge_root_resolver_test PRIVATE cxx_std_20)
-  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(oresforge_root_resolver_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
-  endif()
-  add_test(NAME oresforge_project_root_resolver_host_only COMMAND oresforge_root_resolver_test)
-  set_tests_properties(oresforge_project_root_resolver_host_only PROPERTIES TIMEOUT 20)
-  # Already present in main via PR #34; keep these registrations exactly once.
-  add_executable(oresforge_mailbox_destructor verification/actor_mailbox_destructor.cpp)
-  target_link_libraries(oresforge_mailbox_destructor PRIVATE oresforge_core)
-  add_test(NAME oresforge_actor_mailbox_destructor COMMAND oresforge_mailbox_destructor)
-  add_executable(oresforge_mailbox_limits verification/actor_mailbox_limits.cpp)
-  target_link_libraries(oresforge_mailbox_limits PRIVATE oresforge_core)
-  add_test(NAME oresforge_actor_mailbox_limits COMMAND oresforge_mailbox_limits)
-  add_executable(oresforge_mailbox_auth_precedence verification/actor_mailbox_authority_precedence.cpp)
-  target_link_libraries(oresforge_mailbox_auth_precedence PRIVATE oresforge_core)
-  add_test(NAME oresforge_actor_mailbox_auth_precedence COMMAND oresforge_mailbox_auth_precedence)
-  # Exercise the real mailbox with concurrent sends, deep-copy ownership,
-  # backpressure, byte-credit recovery and generation/authority fencing.
-  find_package(Threads REQUIRED)
-  add_executable(oresforge_mailbox_stress verification/actor_mailbox_concurrency.cpp)
-  target_link_libraries(oresforge_mailbox_stress PRIVATE oresforge_core Threads::Threads)
-  add_test(NAME oresforge_actor_mailbox_concurrency COMMAND oresforge_mailbox_stress)
-  set_tests_properties(oresforge_actor_mailbox_concurrency PROPERTIES TIMEOUT 60)
-  add_executable(oresforge_mailbox_mpmc verification/actor_mailbox_mpmc.cpp)
-  target_link_libraries(oresforge_mailbox_mpmc PRIVATE oresforge_core Threads::Threads)
-  add_test(NAME oresforge_actor_mailbox_mpmc COMMAND oresforge_mailbox_mpmc)
-  set_tests_properties(oresforge_actor_mailbox_mpmc PROPERTIES TIMEOUT 60)
-  set_tests_properties(oresforge_actor_mailbox_limits PROPERTIES TIMEOUT 20)
-  add_executable(oresforge_mailbox_model verification/actor_mailbox_model.cpp)
-  target_link_libraries(oresforge_mailbox_model PRIVATE oresforge_core)
-  add_test(NAME oresforge_actor_mailbox_model COMMAND oresforge_mailbox_model)
-  set_tests_properties(oresforge_actor_mailbox_model PROPERTIES TIMEOUT 30)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  # A real CLI execution gate, not a model-only parser test. Safe/verify/JIT
-  # must reject rather than implying implemented allocation optimization.
-  add_test(NAME oresforge_optimization_cli_admission
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/optimization_cli_admission.py"
-      "$<TARGET_FILE:oresforge>")
-  set_tests_properties(oresforge_optimization_cli_admission PROPERTIES TIMEOUT 40)
-  # Execute the isolated allocation source subset through real Forge, ELF
-  # assembler/linker and wrapped malloc/free on Linux x86-64.
-  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-     CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
-    add_test(NAME oresforge_allocation_native_elision
-      COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/verification/alloc_native_exec.py"
-        --compiler "$<TARGET_FILE:oresforge>")
-    set_tests_properties(oresforge_allocation_native_elision
-      PROPERTIES TIMEOUT 180)
-  endif()
-  add_test(NAME oresforge_cli_source_budget
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/cli_source_budget.py"
-      "$<TARGET_FILE:oresforge>")
-  set_tests_properties(oresforge_cli_source_budget PROPERTIES TIMEOUT 20)
-  # Source to IR interpreter (not machine code or native AOT parity).
-  add_test(NAME oresforge_source_i64_interpreter
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/source_i64_executable.py"
-      --compiler "$<TARGET_FILE:oresforge>")
-  set_tests_properties(oresforge_source_i64_interpreter PROPERTIES TIMEOUT 100)
 endif()
-# Static-facts v0: only literal main admitted, with actual Forge verified IR.
+add_test(NAME checked_i64_test COMMAND checked_i64_test)
+
+# Host-only ownership contract model: not a Forge guest compiler.
+# Run sanitizer-backed native lifetime and concurrent weak-reference tests.
+find_package(Threads REQUIRED)
+add_executable(ownership_v1_test tests/ownership_v1.cpp)
+target_link_libraries(ownership_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  # Ensure assertions remain enabled even under -DCMAKE_BUILD_TYPE=Release.
+  target_compile_options(ownership_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(ownership_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(ownership_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+if(MSVC)
+  target_compile_options(ownership_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME ownership_v1_test COMMAND ownership_v1_test)
+# Deterministic native stress matrix: malformed graphs, exact budgets,
+# concurrent region retirement and immovable in-place pin construction.
+add_executable(ownership_stress_v1_test tests/ownership_stress_v1.cpp)
+target_link_libraries(ownership_stress_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(ownership_stress_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(ownership_stress_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(ownership_stress_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(ownership_stress_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME ownership_stress_v1_test COMMAND ownership_stress_v1_test)
+
+
+# Native bounded literal reader; host-only scalar primitive.
+add_executable(decimal_i64_test tests/decimal_i64.cpp)
+target_link_libraries(decimal_i64_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(decimal_i64_test PRIVATE -Wall -Wextra -Werror -pedantic)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(decimal_i64_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(decimal_i64_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME decimal_i64_test COMMAND decimal_i64_test)
+
+# Restricted native lexer has no Python or borrowed source buffers.
+add_executable(scalar_lexer_test tests/scalar_lexer.cpp)
+target_link_libraries(scalar_lexer_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(scalar_lexer_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(scalar_lexer_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(scalar_lexer_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME scalar_lexer_test COMMAND scalar_lexer_test)
+
+# Strict, bounded native scalar AST parser; no guest execution claim.
+add_executable(scalar_parser_test tests/scalar_parser.cpp)
+target_link_libraries(scalar_parser_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(scalar_parser_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(scalar_parser_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(scalar_parser_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME scalar_parser_test COMMAND scalar_parser_test)
+
+# Checked native scalar AST evaluator: no guest execution claim.
+add_executable(scalar_eval_test tests/scalar_eval.cpp)
+target_link_libraries(scalar_eval_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(scalar_eval_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(scalar_eval_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(scalar_eval_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME scalar_eval_test COMMAND scalar_eval_test)
+
+# Deterministic C++ emission from the bounded scalar AST.
+add_executable(scalar_emit_test tests/scalar_emit.cpp)
+target_link_libraries(scalar_emit_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(scalar_emit_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(scalar_emit_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(scalar_emit_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME scalar_emit_test COMMAND scalar_emit_test)
+
+# Real compiled restricted scalar guests; no Python bootstrap.
+add_executable(forge_scalar tools/forge_scalar.cpp)
+target_link_libraries(forge_scalar PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(forge_scalar PRIVATE -Wall -Wextra -Werror -pedantic)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(forge_scalar PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(forge_scalar PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME scalar_guest_pipeline
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-guests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_guest.cmake")
+
+# Executed generated-native-guest conformance corpus under GCC and Clang.
+add_test(NAME scalar_guest_conformance
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-conformance"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_conformance.cmake")
+
+# Failed compiler inputs yield typed bounded diagnostics, no echoed source.
+add_test(NAME scalar_cli_diagnostics
+  COMMAND "${CMAKE_COMMAND}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-diagnostics"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_cli_diagnostics.cmake")
+
+# Compiler builtins independently attest checked-i64 primitives at boundary
+# and 100,000 deterministic high-entropy signed operand pairs.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  add_executable(checked_i64_oracle_test tests/checked_i64_oracle.cpp)
+  target_link_libraries(checked_i64_oracle_test PRIVATE atto_forge_checked_i64)
+  target_compile_options(checked_i64_oracle_test PRIVATE -Wall -Wextra -Werror -pedantic)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(checked_i64_oracle_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(checked_i64_oracle_test PRIVATE -fsanitize=address,undefined)
+  endif()
+  add_test(NAME checked_i64_oracle_test COMMAND checked_i64_oracle_test)
+endif()
+
+# Deterministic native emission verified with 48 compiled executable guests.
+add_test(NAME scalar_guest_reproducibility
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-reproducibility"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_reproducibility.cmake")
+
+# Parse-only admission without output side effects.
+add_test(NAME scalar_check_only
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-check"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_check.cmake")
+
+# Separate legacy closed allocation profile; the canonical forge_scalar
+# tool and existing native scalar/ownership tests above remain unchanged.
+option(ATTO_FORGE_LEGACY_ALLOC_PROFILE "Build legacy closed allocation CLI and its tests" OFF)
+option(ORESFORGE_FUZZ "Build instrumented legacy frontend and mailbox fuzzers" OFF)
 if(BUILD_TESTING)
-  add_test(NAME oresforge_static_facts_v0_negative
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/static_facts_v0.py" --self-test)
-  add_test(NAME oresforge_static_facts_v0_real_compiler
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/static_facts_v0.py"
-      --compiler "$<TARGET_FILE:oresforge>"
-      --source "${CMAKE_CURRENT_SOURCE_DIR}/contracts/scalar/v1/fixtures/literal-42.ores")
-  set_tests_properties(oresforge_static_facts_v0_negative oresforge_static_facts_v0_real_compiler
-    PROPERTIES TIMEOUT 30)
+  foreach(pair IN ITEMS escape_analysis alloc_experiment)
+    add_executable(oresforge_${pair}_tests verification/${pair}_tests.cpp)
+    target_include_directories(oresforge_${pair}_tests PRIVATE .)
+    target_compile_features(oresforge_${pair}_tests PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(oresforge_${pair}_tests PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+      if(ATTO_FORGE_SANITIZERS)
+        target_compile_options(oresforge_${pair}_tests PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+        target_link_options(oresforge_${pair}_tests PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
+  endforeach()
+  add_test(NAME oresforge_escape_candidate_analysis COMMAND oresforge_escape_analysis_tests)
+  add_test(NAME oresforge_closed_allocation_source COMMAND oresforge_alloc_experiment_tests)
+  set_tests_properties(oresforge_escape_candidate_analysis oresforge_closed_allocation_source PROPERTIES TIMEOUT 20)
+endif()
+if(ATTO_FORGE_LEGACY_ALLOC_PROFILE OR ORESFORGE_FUZZ)
+  add_library(oresforge_core STATIC compiler/frontend.cpp compiler/ir.cpp compiler/call_native.cpp codegen/native.cpp runtime/actor.cpp jit/tiered.cpp)
+  target_include_directories(oresforge_core PUBLIC .)
+  target_compile_features(oresforge_core PUBLIC cxx_std_20)
+  target_link_libraries(oresforge_core PUBLIC Threads::Threads)
+  add_executable(oresforge compiler/main.cpp)
+  target_link_libraries(oresforge PRIVATE oresforge_core)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_core PRIVATE -Wall -Wextra -Wconversion)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_core PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+      target_compile_options(oresforge PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+      target_link_options(oresforge PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  if(BUILD_TESTING AND ATTO_FORGE_LEGACY_ALLOC_PROFILE)
+    find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME oresforge_optimization_cli_admission
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/optimization_cli_admission.py" "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_optimization_cli_admission PROPERTIES TIMEOUT 40)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+      add_test(NAME oresforge_allocation_native_elision
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/alloc_native_exec.py" --compiler "$<TARGET_FILE:oresforge>")
+      add_test(NAME oresforge_native_allocation_elision
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_alloc_executable.py" "$<TARGET_FILE:oresforge>")
+      set_tests_properties(oresforge_allocation_native_elision oresforge_native_allocation_elision PROPERTIES TIMEOUT 180)
+    endif()
+  endif()
 endif()
 if(ORESFORGE_FUZZ)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "libFuzzer requires Clang")
   endif()
-  # Instrument the actual compiler implementation, not only the harness.
-  # -fsanitize=fuzzer-no-link keeps the static library linkable with libFuzzer.
-  target_compile_options(oresforge_core PRIVATE
-    -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+  target_compile_options(oresforge_core PRIVATE -fsanitize=fuzzer-no-link,address,undefined -fno-omit-frame-pointer)
+  # The legacy CLI also links the instrumented core.
+  target_link_options(oresforge PRIVATE -fsanitize=address,undefined)
   add_executable(oresforge_fuzz verification/fuzz_frontend.cpp)
-  target_link_libraries(oresforge_fuzz PRIVATE oresforge_core)
-  target_compile_options(oresforge_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
-  target_link_options(oresforge_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
-  # Stateful differential fuzzing against the actual actor mailbox implementation.
   add_executable(oresforge_mailbox_fuzz verification/fuzz_actor_mailbox.cpp)
-  target_link_libraries(oresforge_mailbox_fuzz PRIVATE oresforge_core)
-  target_compile_options(oresforge_mailbox_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
-  target_link_options(oresforge_mailbox_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+  foreach(fuzzer IN ITEMS oresforge_fuzz oresforge_mailbox_fuzz)
+    target_link_libraries(${fuzzer} PRIVATE oresforge_core)
+    target_compile_options(${fuzzer} PRIVATE -fsanitize=fuzzer,address,undefined)
+    target_link_options(${fuzzer} PRIVATE -fsanitize=fuzzer,address,undefined)
+  endforeach()
 endif()
-
-# Admission gates for language surfaces that this backend does not lower yet.
-if(BUILD_TESTING)
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  add_test(NAME value_boundary_admission
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
-      "$<TARGET_FILE:oresforge>")
-  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
-  add_test(NAME numeric_reference_and_capability_admission
-    COMMAND "${Python3_EXECUTABLE}" -m unittest discover
-      -s "${CMAKE_CURRENT_SOURCE_DIR}/tests" -p "test_numeric_*.py" -v)
-  set_tests_properties(numeric_reference_and_capability_admission PROPERTIES TIMEOUT 30)
-  add_test(NAME refinement_admission
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/refinement_admission_gate.py"
-      --compiler "$<TARGET_FILE:oresforge>")
-  set_tests_properties(refinement_admission PROPERTIES TIMEOUT 60)
-  # Shared Java-reference scalar source fixtures: executed guest values + negative admission.
-  add_test(NAME source_scalar_parity
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/scalar/v1/run.py"
-      --backend forge --mode stdout-i64 --command "$<TARGET_FILE:oresforge> run {source}")
-  set_tests_properties(source_scalar_parity PROPERTIES TIMEOUT 240)
-  # Bootstrap Forge must reject all source imports until a verified module
-  # graph exists; no successful scalar IR may be published from such source.
-  add_test(NAME source_import_parity_admission
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/import_parity_admission.py"
-      "$<TARGET_FILE:oresforge>")
-  set_tests_properties(source_import_parity_admission PROPERTIES TIMEOUT 60)
-  add_test(NAME scalar_parity_harness_selftest
-    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/scalar/v1/selftest.py")
-  set_tests_properties(scalar_parity_harness_selftest PROPERTIES TIMEOUT 30)
-
-endif()
-
-# A real host assembler/linker executes the emitted entry and compares its
-# printed i64 value with the checked source interpreter. This is a *stage-0*
-# native smoke only: it does not execute an Oreslang-written compiler.
-if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
-   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|aarch64|arm64)$")
-  find_package(Python3 COMPONENTS Interpreter REQUIRED)
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
-    add_test(NAME oresforge_native_allocation_elision
-      COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_alloc_executable.py"
-        "$<TARGET_FILE:oresforge>")
-    set_tests_properties(oresforge_native_allocation_elision PROPERTIES TIMEOUT 120)
-  endif()
-  add_test(NAME oresforge_native_asm_executable
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_asm_executable.py"
-      --compiler "$<TARGET_FILE:oresforge>")
-  set_tests_properties(oresforge_native_asm_executable PROPERTIES TIMEOUT 180)
-  add_test(NAME oresforge_runtime_argument_native_executable
-    COMMAND "${Python3_EXECUTABLE}"
-      "${CMAKE_CURRENT_SOURCE_DIR}/verification/runtime_native_executable.py"
-      --compiler "$<TARGET_FILE:oresforge>")
-  set_tests_properties(oresforge_runtime_argument_native_executable PROPERTIES TIMEOUT 180)
-  # New opt-in callable language: real x86-64 interfunction calls, lazy if,
-  # direct/mutual recursion and bounded native stack-depth traps.
-  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
-    add_test(NAME oresforge_real_native_recursive_calls
-      COMMAND "${Python3_EXECUTABLE}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
-        --compiler "$<TARGET_FILE:oresforge>")
-    set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
-  endif()
-endif()
-

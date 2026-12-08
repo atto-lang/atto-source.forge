@@ -36,7 +36,7 @@ jobs:
           echo "EXACT_SOURCE_COMMIT=$(git rev-parse HEAD)"
           echo "EXACT_SOURCE_TREE=$(git rev-parse HEAD^{tree})"
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DATTO_FORGE_LEGACY_ALLOC_PROFILE=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - name: Compile
         run: cmake --build build --parallel 2
       - name: Self-test fail-closed Option-pattern evidence harness (synthetic only)
@@ -78,7 +78,7 @@ jobs:
       - name: Configure ASan and UBSan
         run: >-
           cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug
-          -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=clang++
+          -DBUILD_TESTING=ON -DATTO_FORGE_LEGACY_ALLOC_PROFILE=ON -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_CXX_FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Compile

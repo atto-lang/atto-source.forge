@@ -1,3 +1,4 @@
+#include "compiler/source_utf8.hpp"
 #include "compiler/call_native.hpp"
 #include <algorithm>
 #include <charconv>
@@ -73,6 +74,9 @@ class Parser {
     const std::size_t begin=at_;
     if (at_==text_.size()) {token_={{},begin}; return;}
     const char c=text_[at_++];
+    if (c=='@')
+      throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
+                               std::to_string(begin));
     if (letter(c)) {
       while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
     } else if (digit(c)) {
@@ -111,6 +115,15 @@ class Parser {
     while (token_.text=="define" || token_.text=="pub") {
       if (take("define")) {if(defining)fail("duplicate define");defining=true;}
       else if (take("pub")) {if(public_)fail("duplicate pub");public_=true;}
+    }
+    // This independent native-call frontend must reject the same HTTP actor
+    // forms as the scalar Forge parser, before any callable IR is produced.
+    if (token_.text=="http")
+      fail("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge native-call source has no HTTP actor scheduling or physical shutdown lowering");
+    if (take("serial")) {
+      if (token_.text=="http")
+        fail("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge native-call source has no HTTP actor scheduling or physical shutdown lowering");
+      fail("SERIAL_ACTOR_BACKEND_UNSUPPORTED: Forge native-call compiler has no source serial actor lowering");
     }
     expect("fnc");
     const std::string name=identifier();
@@ -387,8 +400,7 @@ struct Native {
 }
 Module parse(std::string_view source) {
   if (source.size()>kMaxSource)throw std::runtime_error("callable source budget exceeded");
-  if (source.find('\0')!=std::string_view::npos)
-    throw std::runtime_error("source contains NUL byte");
+  oresforge::source::validate_utf8(source);
   return Parser(source).parse();
 }
 void verify(const Module& m) {
