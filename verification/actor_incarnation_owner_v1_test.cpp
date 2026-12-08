@@ -125,7 +125,57 @@ static void simultaneous_owner_failures() {
   }
 }
 
+static void cooperative_turn_cancellation() {
+  const auto baseline=ActorMemoryAggregateBudgetV1::process().reserved();
+  ActorMemoryAggregateBudgetV1 budget(640);
+  ActorIncarnationOwnerV1 actor(9301,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 sibling(9302,budget,256,64,4,2);
+  const auto ref=actor.ref(), peer=sibling.ref();
+  std::optional<OwnerScopeSignalV1::Handle> stale;
+  for(unsigned i=0;i<64;++i) {
+    actor.send(ref,std::array<std::uint8_t,1>{17});
+    require(actor.dispatch_one(ref,[&](auto& ctx,auto){
+      if(stale) require(!stale->cancel(),"old turn signal cancelled successor");
+      require(!ctx.is_cancelled(),"replacement turn initially cancelled");
+      auto h=ctx.heap_alloc(8);
+      ctx.heap_write(h,0,std::array<std::uint8_t,1>{17});
+      auto e=ctx.begin_frames();
+      auto frame=ctx.frame_push(e,8);
+      ctx.frame_write(e,frame,0,std::array<std::uint8_t,1>{29});
+      stale.emplace(ctx.cancellation_handle());
+      std::atomic<unsigned> rejected{0};
+      std::thread signal([&]{
+        require(stale->cancel(),"first signal denied");
+        require(!stale->cancel(),"duplicate signal accepted");
+        try { std::array<std::uint8_t,1> out{};ctx.heap_read(h,0,out); }
+        catch(const std::logic_error&) { ++rejected; }
+      });
+      signal.join();
+      require(rejected==1 && ctx.is_cancelled(),"signal conferred carrier authority");
+      denied([&]{(void)ctx.heap_alloc(1);},"cancelled allocation admitted");
+      denied([&]{(void)ctx.begin_frames();},"cancelled frame root admitted");
+      denied([&]{(void)ctx.frame_push(e,8);},"cancelled nested frame admitted");
+      require(budget.reserved()==640,"cancel prematurely refunded native backing");
+      std::array<std::uint8_t,1> out{};
+      ctx.heap_read(h,0,out);require(out[0]==17,"existing heap changed");
+      ctx.frame_read(e,frame,0,out);require(out[0]==29,"existing frame changed");
+      ctx.frame_pop(e,frame);ctx.finish_frames(e);ctx.heap_drop(h);
+    }),"cancelled turn did not finish cleanup");
+    require(!actor.stopped() && !stale->cancel(),"turn cancellation stopped actor or remained live");
+    sibling.send(peer,std::array<std::uint8_t,1>{43});
+    require(sibling.dispatch_one(peer,[](auto& ctx,auto msg){
+      require(msg[0]==43,"sibling DATA changed");
+      auto h=ctx.heap_alloc(8);ctx.heap_drop(h);
+    }),"sibling failed");
+  }
+  actor.stop();sibling.stop();
+  require(budget.reserved()==0 && ActorMemoryAggregateBudgetV1::process().reserved()==baseline,
+          "cancelled turn leaked credit");
+  std::cout<<"FORGE_COOPERATIVE_TURN_CANCELLATION_PASS cycles=64\n";
+}
+
 int main() {
+  cooperative_turn_cancellation();
   simultaneous_owner_failures();
   ActorMemoryAggregateBudgetV1 budget(1024);
   const auto initial = ActorMemoryAggregateBudgetV1::process().reserved();

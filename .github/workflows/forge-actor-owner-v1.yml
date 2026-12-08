@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'runtime/ActorIncarnationOwnerV1.hpp'
+      - 'runtime/OwnerScopeSignalV1.hpp'
+      - 'verification/owner_scope_signal_v1_test.cpp'
       - 'runtime/ActorIncarnationMemoryV1.hpp'
       - 'runtime/actor_arena.hpp'
       - 'runtime/MonotonicDomainV1.hpp'
@@ -49,7 +51,7 @@ jobs:
           git rev-parse 'HEAD^{tree}'
           test -z "$(git status --porcelain --untracked-files=all)"
           test "$(git hash-object verification/supervisor_data_fence_parity_v1_test.cpp)" = 5627b7bcb9852151392485e854d598e763184637
-          test "$(git hash-object runtime/ActorIncarnationOwnerV1.hpp)" = 806913d5a5ef1890b7d2bd2030f98fa2a49c74ea
+          test "$(git hash-object runtime/ActorIncarnationOwnerV1.hpp)" = 30c67bbfe4ec55b8b8529f25f9bdd27ad1e4b341
       - name: Compile and execute actor lifecycle host CTest
         shell: bash
         env:
@@ -64,6 +66,8 @@ jobs:
           if [[ "$MODE" == sanitized ]]; then
             flags="-O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
           fi
+          "$CXX" -std=c++20 -pthread $flags -UNDEBUG -Iruntime verification/owner_scope_signal_v1_test.cpp -o "$RUNNER_TEMP/scope-signal"
+          timeout 90s "$RUNNER_TEMP/scope-signal"
           build="$RUNNER_TEMP/actor-owner-$MODE"
           cmake -S . -B "$build" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_CXX_FLAGS="$flags"
           cmake --build "$build" --target oresforge_actor_incarnation_owner_v1 oresforge_actor_incarnation_memory_v1 oresforge_supervisor_data_fence_parity_v1 oresforge_mailbox_incarnation_reuse_v1 oresforge_monotonic_domain_v1 oresforge_actor_arena_domain_reuse_v1 oresforge_actor_owner_lifetime_v1 --parallel 2
@@ -72,6 +76,7 @@ jobs:
           python3 verification/actor_ctest_receipt.py "$RUNNER_TEMP/actor-ctest.xml"
           "$build/oresforge_actor_incarnation_owner_v1" | tee "$RUNNER_TEMP/actor-owner-host.txt"
           grep -Fx 'FORGE_ACTOR_OWNER_HOST_PASS|turn=1|stop_restart=1|sibling=42|guest_atto=0|physical_stack=0' "$RUNNER_TEMP/actor-owner-host.txt"
+          grep -Fx 'FORGE_COOPERATIVE_TURN_CANCELLATION_PASS cycles=64' "$RUNNER_TEMP/actor-owner-host.txt"
           "$build/oresforge_actor_incarnation_memory_v1" | tee "$RUNNER_TEMP/actor-memory-host.txt"
           grep -Fx 'FORGE_ACTOR_INCAR_MEMORY_HOST_PASS|private_heap=1|logical_stack=1|guest_atto=0|physical_stack=0' "$RUNNER_TEMP/actor-memory-host.txt"
           "$build/oresforge_supervisor_data_fence_parity_v1" | tee "$RUNNER_TEMP/actor-fence-host.txt"
