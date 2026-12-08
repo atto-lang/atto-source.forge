@@ -11,6 +11,10 @@ namespace atto::forge::array_layout {
 
 enum class Kind { aos, soa, aosoa };
 
+[[nodiscard]] inline bool valid_kind(Kind kind) noexcept {
+  return kind == Kind::aos || kind == Kind::soa || kind == Kind::aosoa;
+}
+
 struct FieldSpec {
   std::uint64_t bytes = 0;
   std::uint64_t alignment = 0;
@@ -35,14 +39,23 @@ struct Plan {
 
   [[nodiscard]] std::optional<std::uint64_t> field_offset(
       std::size_t field, std::uint64_t row) const noexcept {
-    if (field >= fields.size() || row >= rows) return std::nullopt;
+    // Geometry only: mutable plan metadata is never an ownership permit.
+    if (!valid_kind(kind) || field >= fields.size() || row >= rows) return std::nullopt;
     const auto& p = fields[field];
+    if (p.bytes == 0 || p.bytes > 8 || p.alignment == 0 || p.alignment > 8 ||
+        (p.alignment & (p.alignment - 1)) != 0 || p.bytes % p.alignment != 0 ||
+        p.element_stride < p.bytes || p.element_stride % p.alignment != 0)
+      return std::nullopt;
+    if (kind != Kind::aosoa && tile_lanes != 1) return std::nullopt;
     std::optional<std::uint64_t> displacement;
     if (kind == Kind::aosoa) {
       if (!tile_stride || *tile_stride == 0) return std::nullopt;
       // The lane count is captured as the number of scalar elements in one
       // tile; it is stored separately below and validated by make_plan().
-      if (tile_lanes == 0) return std::nullopt;
+      if (tile_lanes == 0 || tile_lanes > 1024 ||
+          (tile_lanes & (tile_lanes - 1)) != 0 ||
+          p.tile_stride != *tile_stride || p.tile_stride % p.alignment != 0)
+        return std::nullopt;
       const auto tile = row / tile_lanes;
       const auto lane = row % tile_lanes;
       const auto tile_bytes = checked_mul(tile, p.tile_stride);
@@ -54,7 +67,7 @@ struct Plan {
     }
     if (!displacement) return std::nullopt;
     const auto start = checked_add(p.offset, *displacement);
-    if (!start) return std::nullopt;
+    if (!start || *start % p.alignment != 0) return std::nullopt;
     const auto end = checked_add(*start, p.bytes);
     if (!end || *end > allocation_bytes) return std::nullopt;
     return start;
@@ -120,7 +133,7 @@ struct Plan {
         std::numeric_limits<std::int64_t>::max()),
     std::uint64_t max_offset = static_cast<std::uint64_t>(
         std::numeric_limits<std::int64_t>::max())) {
-  if (fields.empty() || fields.size() > 64 || max_bytes > max_offset)
+  if (!valid_kind(kind) || fields.empty() || fields.size() > 64 || max_bytes > max_offset)
     return std::nullopt;
   if (kind == Kind::aosoa && !valid_aosoa_lanes(lanes))
     return std::nullopt;
