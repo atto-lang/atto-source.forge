@@ -39,6 +39,23 @@ int main(){
   assert(aosoa->field_offset(2, 3) == 46);
   assert(aosoa->field_offset(2, 4) == 88);
   assert(!aosoa->field_offset(0, 5));
+  using ArrayKind = atto::forge::array_layout::Kind;
+  assert(!atto::forge::array_layout::make_plan(shape, 5, static_cast<ArrayKind>(99)));
+  auto bad = *aosoa;
+  bad.kind = static_cast<ArrayKind>(99);
+  assert(!bad.field_offset(0, 0));
+  bad = *aosoa; bad.tile_lanes = 3;
+  assert(!bad.field_offset(0, 0));
+  bad = *aosoa; bad.fields[1].offset = 9;
+  assert(!bad.field_offset(1, 0));
+  bad = *aosoa; bad.fields[1].tile_stride = 0;
+  assert(!bad.field_offset(1, 4));
+  bad = *aosoa; bad.fields[1].element_stride = 0;
+  assert(!bad.field_offset(1, 1));
+  bad = *aosoa; bad.fields[1].alignment = 0;
+  assert(!bad.field_offset(1, 0));
+  bad = *soa; bad.tile_lanes = 2;
+  assert(!bad.field_offset(1, 0));
   for (const std::uint32_t lanes : {1u, 2u, 4u, 8u, 16u, 32u, 64u, 128u, 256u, 512u, 1024u}) {
     const auto canonical = atto::forge::array_layout::make_plan(
         shape, 5, atto::forge::array_layout::Kind::aosoa, lanes);
