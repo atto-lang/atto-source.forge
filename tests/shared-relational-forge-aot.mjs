@@ -14,9 +14,11 @@ const pins={
   "stdlib/core/query_range.atto": "fc7ba6d56993570295563d22d3ba428ed8447146",
   "conformance/relational/query_range.atto": "ce2d82cb1bf6a278bcf83b364215f7705983bb43",
   "stdlib/core/query_key.atto": "9598b3416812fba835632dc1bc9f01e4437d48c1",
-  "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c"
+  "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c",
+  "stdlib/core/query_index.atto": "b56cb7b9ec0e2119945c73fcecbcff352635cc52",
+  "conformance/relational/query_index.atto": "d3afbd24266f7511578893dbc9382b6e7b61b6f7"
 };
-const cases=[["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"]];
+const cases=[["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"],["query_index","index"]];
 function load(path){
  const b=readFileSync(new URL('./fixtures/shared-relational-v1/'+path,import.meta.url));
  assert.equal(createHash('sha1').update(Buffer.from('blob '+b.length+'\0','ascii')).update(b).digest('hex'),pins[path],path);
@@ -55,6 +57,6 @@ try{
   const r=spawnSync(compiler,['emit-call-asm','x86_64',src],{cwd:dir,encoding:'utf8',timeout:30000});
   assert.ifError(r.error);assert.equal(r.signal,null);assert.ok(r.status>0);assert.equal(r.stdout,'');assert.ok(r.stderr.trim());negative++;
  }
- assert.equal(positive,8);assert.equal(negative,2);
- console.log('RELATIONAL_FORGE_NATIVE_PASS positive=8 negative=2');
+ assert.equal(positive,10);assert.equal(negative,2);
+ console.log('RELATIONAL_FORGE_NATIVE_PASS positive=10 negative=2');
 }finally{rmSync(dir,{recursive:true,force:true});}
