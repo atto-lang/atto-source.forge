@@ -86,9 +86,10 @@ def check(ok, description):
         raise AssertionError(description)
 
 def emit(compiler, src, safe):
-    argv = [compiler, "emit-alloc-asm", "x86_64", str(src)]
-    if safe:
-        argv.insert(1, "--opt-escape=safe")
+    # Auto is deliberately safe for this closed profile; the baseline must
+    # explicitly request off, otherwise the comparison tests safe against safe.
+    argv = [compiler, "--opt-escape=" + ("safe" if safe else "off"),
+            "emit-alloc-asm", "x86_64", str(src)]
     p = command(argv, compiler=True)
     check(p.returncode == 0 and p.stdout and not p.stderr,
           f"compiler emission failed: {argv!r}: {p!r}")
@@ -132,9 +133,8 @@ def negative_compilation(compiler, folder):
         case = folder / (name + ".ores")
         case.write_text(text, encoding="utf-8")
         for safe in (False, True):
-            argv = [compiler, "emit-alloc-asm", "x86_64", str(case)]
-            if safe:
-                argv.insert(1, "--opt-escape=safe")
+            argv = [compiler, "--opt-escape=" + ("safe" if safe else "off"),
+                    "emit-alloc-asm", "x86_64", str(case)]
             p = command(argv, compiler=True)
             check(p.returncode == 1 and not p.stdout and
                   "oresforge:" in p.stderr and diagnostic in p.stderr,
