@@ -1,10 +1,63 @@
 # Forge functional-pipeline bootstrap compiler (bounded native subset)
 
-**Local compiled native guests executed on GCC 14.2 and Clang 17; exact-head GitHub Actions/CTest admission remains not executed.**
+**Bounded standalone compiler candidate, recovered in #499 from #45. Hosted verification on the integrated candidate remains NOT_EXECUTED; historical results below are not current-tree certification.**
 
 The new `forge_functional` C++20 frontend compiles real Atto `.atto` source into deterministic C++ source, which GCC/Clang compile into native binaries. It is adjacent to the unchanged `forge_scalar` stage-0 compiler. It is **not** the production Forge JIT/AOT engine, an actor runtime or TenantVM sandbox.
 
 Accepted syntax: signed int64-only named functions with up to eight args, `: int { return ...; }`, `: int -> expression;`, `-> int { return ...; }`, up to four immutable `val name = expr;` locals before the final explicit return, checked arithmetic `+`, `-` and `*`, named calls, and left-to-right `|>` plus right-associated `<|`. Arbitrarily mixed directions require parentheses. Calls are validated for symbol existence, argument count and cycles; local bindings reject future reads, duplicates and shadowing. Bounded source, token, recursion, function, argument, and output budgets apply. No guest expression bytes are injected into generated C++; only validated identifiers and typed integer literals are emitted.
+
+## Recovered tuple and closed-call subset
+
+Immediate tuple stages accept inferred results and seven explicit signed-i64
+result spellings. For example:
+
+```atto
+pub fnc main(): int {
+    return (4, 2) |> <int> |(a, b)| -> a * 10 + b;
+}
+```
+
+The equivalent result constraints are `: int`, `=> int`, `(: int)`,
+`(=> int)` between the binder and arrow, postfix `as <int>` after the
+body, and prefix `<int>` or `int •` before the binder. Only one explicit
+constraint is permitted. These are checks on the existing i64 result ABI,
+not runtime casts. The tuple must be an immediate syntactic tuple with
+matching arity; no general tuple-valued ABI is implied.
+
+One closed scalar `const` lambda in main's block, after any immutable
+`val` locals and before print/return, can use either prefix spelling:
+
+```atto
+pub fnc main(): int {
+    const f = <int> |int x| -> x * 2;
+    return f(21);
+}
+```
+
+```atto
+pub fnc main(): int {
+    const f = int • |x: int| -> { return x * 2; };
+    return f(21);
+}
+```
+
+The restricted lambda admits zero to eight i64 parameters, arithmetic
+over parameters and literals, direct calls only, and at most sixteen
+syntactic call sites. Nested calls in arguments are allowed; captures,
+calls inside the closed body, escaping callables, additional bindings,
+pipeline expressions while the closed binding is active, non-i64
+results and duplicate result constraints are not supported. At least
+one call is required by this bootstrap. These are subset restrictions,
+not general Atto language prohibitions. A closed call uses a fresh
+parameter scope. Tuple and call arguments evaluate eagerly in source
+order, including discarded inputs; unused locals also evaluate eagerly.
+Generated C++ uses `[[maybe_unused]]` annotations rather than omitting
+checked expressions or weakening compiler warning flags.
+
+Intermediate multiplication overflow must fail even when the final
+mathematical sum fits in i64. For example, the stage with inputs
+`(922337203685477581, -3)` and body `a * 10 + b` returns
+`E_OVERFLOW` (exit 70), not 9223372036854775807.
 
 Example compilation:
 
@@ -19,7 +72,7 @@ clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -I include /tmp/functional-pi
 
 Both exact user examples print `83\n`; nested right association and explicitly grouped directions print `42\n`. The Forge scalar CLI convention prints the result and returns OS status 0 (unlike the Rust/LLVM/.NET fixtures which may use OS exit status). Native overflow prints `E_OVERFLOW` to stderr and returns 70. Invalid sources return 2 without a generated C++ file.
 
-The tests `tests/functional_pipelines.cmake` are authored to compile the four canonical native guests plus signed-i64 minimum, checked-overflow and filename-only-output guests, check deterministic generated outputs and reject 18 cases without output artifacts. Four positive and four negative sources are copied **byte-for-byte** from atto-spec#121's canonical fixture blobs. Existing Forge scalar compiler tests remain intact.
+The tests `tests/functional_pipelines.cmake` cover canonical native guests, signed-i64 boundaries, filename-only output, strict warning builds, all eight tuple result spellings, closed calls, deterministic emission, no-artifact rejections, source descriptor admission and publication races. Additional runtime-input helper tests compare checked multiply/add with an independent sign-bit/repeated-add oracle across four deterministic seeds, 22,147 input pairs per seed, and O0/O2. Exact per-seed category counts are pinned; zero and malformed seeds must reject. The helper wrapper calls generated functions directly and does not demonstrate a production guest argument ABI. Four positive and four negative sources are copied **byte-for-byte** from atto-spec#121's canonical fixture blobs. Existing Forge scalar compiler tests remain intact.
 
 ## Observed local native execution (not CI certification)
 
@@ -114,3 +167,33 @@ filesystem access capability for untrusted TenantVM actors.
 ## Explicit stdout comparator profile
 
 `forge_functional --allow-stdio input.atto -o guest.cpp` (or `--allow-stdio --check input.atto`) admits at most four main-only `stdio.println(int)` statements following immutable locals and preceding return. No ambient default stdout capability is granted to guest source. Calls to effectful main are denied. The emitted native executable's guest stdout is independent of its return value, encoded as exit status 0–255 only; outside this range fails with E_EXIT_RANGE. Pure fixtures retain their historical full-i64 return-via-stdout harness. This is a trusted standalone process profile, not general actor I/O or sandbox authority. Existing exclusive artifact publication remains unchanged.
+
+## Integration disposition and evidence boundaries
+
+The recovered implementation and its additive CMake target are in #499.
+The integrated compiler at parent commit `994b1a5cc08f1e1de24b48ba113737d1d21ea099` has blob
+`cfda17f2d59233ef12b6a1cd0fe4f85612233f82`; its checked arithmetic
+header has blob `856e554994591f73ee4d74d10385c1e39d9d42f8`.
+The corresponding test script is blob
+`8a1fba6444d7053051712093bb5aa61fc1f3decb`. These identities describe
+the parent snapshot, not a claim that every registered test ran.
+
+Historical source-local native CI on #45 (run 47132300570) passed both
+GCC and Clang CTest jobs, 67 tests each. The later integrated #499
+native run 47176851568 and compiler/runtime run 47176851306 returned
+zero jobs. They are NOT_EXECUTED, not code-failure or billing proof.
+No inherited run qualifies the newer integration tree. Full current
+compiler/runtime CTest, required checks and independent review remain
+outstanding. Do not promote historical/local evidence to hosted CI or
+cross-backend parity.
+
+Residual #45 changes are intentionally separate from the functional
+compiler recovery. Current main already contains descriptor-relative
+manifest admission, detectable in-place mutation rejection, serial/HTTP
+actor rejection diagnostics, and checked division/structural rejection
+tests. The historical manifest identity is explicitly retained by
+main's renamed-checkout alias; migrating it requires coordinated
+review of manifest consumers rather than silently replacing the pinned
+identity. Do not copy older runtime stack probes or parser implementations
+over newer main. Numeric evidence scope policy and legacy ownership
+diagnostic wording require separate review.
