@@ -2194,3 +2194,8 @@ if(BUILD_TESTING)
   add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
   set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
 endif()
+
+option(ATTO_SQLITE_NATIVE_HOST_V1 "Build pinned SQLite host reference" OFF)
+if(ATTO_SQLITE_NATIVE_HOST_V1)
+  add_subdirectory(runtime/sqlite-host)
+endif()
