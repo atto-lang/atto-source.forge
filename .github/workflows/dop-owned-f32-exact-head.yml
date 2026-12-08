@@ -1,0 +1,40 @@
+name: Forge owned F32 CPU graph exact-head (host only)
+on:
+  pull_request:
+    paths:
+      - 'compiler/dop_owned_*'
+      - 'compiler/execution_graph_v1.hpp'
+      - 'verification/dop_owned_*'
+      - 'verification/execution_graph_v1*'
+      - 'scripts/test-dop-owned-f32-graph-native.sh'
+      - '.github/workflows/dop-owned-f32-exact-head.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: ['g++', 'clang++']
+        mode: ['release', 'asan-ubsan', 'tsan']
+        exclude:
+          - compiler: 'clang++'
+            mode: 'tsan'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run exact-source host reference suite
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          BUILD_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          bash scripts/test-dop-owned-f32-graph-native.sh

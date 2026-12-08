@@ -1,0 +1,55 @@
+name: Standalone native stack budget arithmetic
+on:
+  pull_request:
+    paths:
+      - compiler/native_stack_budget.hpp
+      - tests/native_stack_budget_model.cpp
+      - verification/formal/native-stack-budget-v1.smt2
+      - .github/workflows/native-stack-budget-standalone.yml
+  push:
+    branches: ['integration/standalone-native-stack-budget-20261202']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and arithmetic inputs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          test "$(git hash-object compiler/native_stack_budget.hpp)" = 0b4af85238a5e9e0e14581a788dc223c0f0e2d90
+          test "$(git hash-object tests/native_stack_budget_model.cpp)" = d2e289b2fbb6d47dcf21e36edb4565c1d6c7db52
+          test "$(git hash-object verification/formal/native-stack-budget-v1.smt2)" = 1773a4293fd553a1cb49d6c990c2c2999b795ad3
+      - name: Execute budget oracle on GCC and Clang with UBSan
+        run: |
+          set -euo pipefail
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all -Icompiler tests/native_stack_budget_model.cpp -o "$RUNNER_TEMP/budget"
+            "$RUNNER_TEMP/budget"
+          done
+      - name: Replay three theorems and two counterexample controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          actual="$(timeout 60 z3 -smt2 verification/formal/native-stack-budget-v1.smt2)"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat sat sat'
+          echo 'STACK_BUDGET_FORMAL_PASS unsat=3 sat=2'
+      - name: Confirm unchanged source
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"

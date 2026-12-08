@@ -1,0 +1,59 @@
+name: Bounded native signed-i64 natural sort qualification
+on:
+  pull_request:
+    paths:
+      - 'compiler/sequence_native.hpp'
+      - 'verification/bounded-sequence-sort*'
+      - 'verification/bounded-sort-storage-v1.*'
+      - '.github/workflows/bounded-native-sort.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and immutable public test dependencies
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          fetch_exact() {
+            git init "$1"
+            git -C "$1" -c credential.helper= -c http.extraHeader= fetch --depth=1 --no-tags "https://github.com/atto-lang/$2.git" "$3"
+            git -C "$1" checkout --detach FETCH_HEAD
+            test "$(git -C "$1" rev-parse HEAD)" = "$3"
+            test "$(git -C "$1" rev-parse HEAD^{tree})" = "$4"
+          }
+          fetch_exact "$RUNNER_TEMP/llvm" atto-source.llvm 61b4847abbd8d8fcb31ed7829e1c165301dff485 59794da2d1cd71cf0d4a71fd9c70960747f1cde4
+          fetch_exact "$RUNNER_TEMP/corpus" atto-platform-conformance 9261d3dffc5d671a0006a0670b5d0a63e206bd81 ac3e640a9002d920301c787f7de8f96a79d0fc4c
+      - name: Native stack and Heap32 guests plus solver
+        env:
+          CXX: ${{ matrix.cxx }}
+          SANITIZE: '1'
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_CXX_COMPILER="$CXX" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+          export ATTO_SORT_FIXTURES="$RUNNER_TEMP/corpus/fixtures/natural-sort-v1"
+          node verification/bounded-sequence-sort.mjs
+          node verification/bounded-sort-storage-v1.mjs "$RUNNER_TEMP/build/oresforge" "$RUNNER_TEMP/llvm/tests/sequence_direct_heap32_carrier.cpp" "$RUNNER_TEMP/llvm/src/main/cpp" "$ATTO_SORT_FIXTURES"
+          node verification/sequence-direct-heap32-asm.mjs "$RUNNER_TEMP/build/oresforge" "$RUNNER_TEMP/corpus/fixtures/sequence-index-guest-v1" "$RUNNER_TEMP/llvm/tests/sequence_direct_heap32_carrier.cpp" "$RUNNER_TEMP/llvm/src/main/cpp"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 -T:60 -smt2 verification/bounded-sort-storage-v1.smt2 | tee "$RUNNER_TEMP/proof"
+          grep -E '^(sat|unsat|unknown)$' "$RUNNER_TEMP/proof" > "$RUNNER_TEMP/actual"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --

@@ -1,0 +1,33 @@
+name: Closed signed-i64 value-loop native differential
+on:
+  pull_request:
+    paths: ['include/atto/**', 'tools/forge_scalar.cpp', 'CMakeLists.txt', 'tests/value-recur-native.mjs', '.github/workflows/value-recur-native.yml']
+  push:
+    paths: ['include/atto/**', 'tools/forge_scalar.cpp', 'CMakeLists.txt', 'tests/value-recur-native.mjs', '.github/workflows/value-recur-native.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head native value-loop guest and scalar regressions
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target forge_scalar scalar_lexer_test scalar_parser_test scalar_lexer_parser_fuzz_test scalar_eval_test scalar_emit_test --parallel 2
+          FORGE_SCALAR="$RUNNER_TEMP/build/forge_scalar" node tests/value-recur-native.mjs | tee "$RUNNER_TEMP/guest.log"
+          grep -Fx 'FORGE_VALUE_RECUR_PASS guests=34 denials=7 eager_trap=1 lazy_break=1' "$RUNNER_TEMP/guest.log"
+          ctest --test-dir "$RUNNER_TEMP/build" -R '^(scalar_(lexer_test|parser_test|lexer_parser_fuzz_test|eval_test|emit_test|guest_pipeline|guest_conformance|cli_diagnostics|guest_reproducibility|check_only))$' --no-tests=error --output-on-failure | tee "$RUNNER_TEMP/regression.log"
+          grep -F '100% tests passed, 0 tests failed out of 10' "$RUNNER_TEMP/regression.log"
+          git diff --exit-code HEAD --

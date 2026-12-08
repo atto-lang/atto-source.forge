@@ -1,4 +1,10 @@
 #include "atto/scalar_emit.hpp"
+#include "atto/verified_scalar_frame.hpp"
+#include "atto/hosted_static_stdio_v1.hpp"
+#include "atto/list_pattern_guest.hpp"
+#include "atto/closed_recursive_source.hpp"
+#include "atto/durable_counter_emit.hpp"
+#include "atto/durable_scalar_emit.hpp"
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -12,8 +18,9 @@ static int deny(const char* msg) { std::cerr << msg << '\n'; return 2; }
 
 int main(int argc, char** argv) {
   // Side-effect-free bounded source admission for editors and CI.
-  if (argc == 3 && std::string(argv[1]) == "--check") {
-    const fs::path input(argv[2]);
+  const bool list_check = argc == 4 && std::string(argv[1]) == "--check" && std::string(argv[2]) == "--list-pattern-v1";
+  if ((argc == 3 && std::string(argv[1]) == "--check") || list_check) {
+    const fs::path input(argv[list_check ? 3 : 2]);
     if (input.extension() != ".atto")
       return deny("E_PATH: expected .atto input");
     std::error_code check_error;
@@ -28,6 +35,20 @@ int main(int argc, char** argv) {
     if (!text.empty()) file.read(text.data(), static_cast<std::streamsize>(size));
     if (!file || file.peek() != std::char_traits<char>::eof())
       return deny("E_SOURCE: changing or truncated input");
+    if (list_check) {
+      const auto list=atto::forge::list_guest::compile(text);
+      if(!list.ok()) {
+        std::cerr << atto::forge::list_guest::error_name(list.candidate ? list.error : atto::forge::list_guest::Error::unsupported) << " byte=" << list.offset << '\n';
+        return 2;
+      }
+      return 0;
+    }
+    const auto named=atto::forge::recursive::admit(text);
+    if(named.selected){
+      if(!named.stage||!atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings))
+        return deny("E_NAMED_STAGE_PROFILE");
+      return 0;
+    }
     const auto parsed = atto::forge::scalar::parse_source(text);
     if (!parsed.ok()) {
       std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
@@ -38,9 +59,17 @@ int main(int argc, char** argv) {
       return deny("E_AST: scalar AST rejected");
     return 0;
   }
-  if (argc != 4 || std::string(argv[2]) != "-o")
-    return deny("E_USAGE: forge_scalar input.atto -o output.cpp");
-  const fs::path input(argv[1]), output(argv[3]);
+  const bool disable_frame = argc == 5 && std::string(argv[1]) == "--no-verified-frame-v1";
+  const bool verified_frame = argc == 5 && std::string(argv[1]) == "--verified-frame-v1";
+  const bool strict = argc == 5 && std::string(argv[1]) == "--verify=strict";
+  const bool scalar_codec = argc == 5 && std::string(argv[1]) == "--durable-scalar-codec-v1";
+  const bool durable = scalar_codec || (argc == 5 && std::string(argv[1]) == "--durable-counter-actor-v1");
+  const bool list_profile = argc == 5 && std::string(argv[1]) == "--list-pattern-v1";
+  const bool hosted_stdio = argc == 5 && std::string(argv[1]) == "--hosted-static-stdio-v1";
+  const int offset = (strict || verified_frame || disable_frame || durable || list_profile || hosted_stdio) ? 1 : 0;
+  if (argc != 4 + offset || std::string(argv[2+offset]) != "-o")
+    return deny("E_USAGE: forge_scalar [--verified-frame-v1|--no-verified-frame-v1|--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1] input.atto -o output.cpp");
+  const fs::path input(argv[1+offset]), output(argv[3+offset]);
   if (input.extension() != ".atto" || output.extension() != ".cpp")
     return deny("E_PATH: expected .atto and .cpp");
   std::error_code ec;
@@ -94,7 +123,6 @@ int main(int argc, char** argv) {
   ec.clear();
   const auto size = fs::file_size(input, ec);
   if (ec || size > max_source_bytes) {
-    ec.clear(); fs::remove(output, ec);
     return deny("E_SOURCE_LIMIT");
   }
   std::ifstream file(input, std::ios::binary);
@@ -102,20 +130,54 @@ int main(int argc, char** argv) {
   std::string source(static_cast<std::size_t>(size), '\0');
   if (!source.empty()) file.read(source.data(), static_cast<std::streamsize>(size));
   if (!file || file.peek() != std::char_traits<char>::eof()) {
-    ec.clear(); fs::remove(output, ec);
     return deny("E_SOURCE: changing or truncated input");
   }
-  const auto parsed = atto::forge::scalar::parse_source(source);
-  if (!parsed.ok()) {
-    ec.clear(); fs::remove(output, ec);
-    std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
-              << " byte=" << parsed.error_offset << '\n';
-    return 2;
-  }
-  const auto generated = atto::forge::scalar::emit_cpp(parsed);
-  if (!generated) {
-    ec.clear(); fs::remove(output, ec);
-    return deny("E_AST: scalar AST rejected before code emission");
+  std::optional<std::string> generated;
+  if (hosted_stdio) {
+    generated = atto::forge::hosted_stdio::compile(source);
+    if (!generated) return deny("E_HOSTED_STDIO_PROFILE");
+  } else if (list_profile) {
+    auto list=atto::forge::list_guest::compile(source);
+    if(!list.ok()) {
+      std::cerr << atto::forge::list_guest::error_name(list.candidate ? list.error : atto::forge::list_guest::Error::unsupported) << " byte=" << list.offset << '\n';
+      return 2;
+    }
+    generated=std::move(list.source);
+  } else if (durable) {
+    try {
+      generated=scalar_codec?std::optional<std::string>(atto::forge::scalar::emit_durable_scalar_v1_cpp(source)):atto::forge::scalar::emit_durable_counter_v1(source);
+    } catch(const std::invalid_argument&) {
+      ec.clear(); fs::remove(output, ec);
+      return deny("E_DURABLE_SCALAR_SCHEMA_V1");
+    }
+    if (!generated) {
+      ec.clear(); fs::remove(output, ec);
+      return deny("E_DURABLE_COUNTER_ACTOR_ABI");
+    }
+  } else if (verified_frame) {
+    const auto parsed=atto::forge::scalar::parse_source(source);
+    generated=atto::forge::scalar::emit_verified_frame(parsed);
+    if(!generated)return deny("E_VERIFIED_FRAME_PROFILE");
+  } else {
+    const auto named=atto::forge::recursive::admit(source);
+    if(named.selected){
+      if(strict||!named.stage)return deny("E_NAMED_STAGE_PROFILE");
+      generated=atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings);
+      if(!generated)return deny("E_NAMED_STAGE_PROFILE");
+    }else{
+    const auto parsed = strict ? atto::forge::scalar::parse_verified_strict_i64(source) : atto::forge::scalar::parse_source(source);
+    if (!parsed.ok()) {
+      std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
+                << " byte=" << parsed.error_offset << '\n';
+      return 2;
+    }
+    if (!strict && !disable_frame && parsed.leading_scalar_closure)
+      generated = atto::forge::scalar::emit_verified_frame(parsed);
+    if (!generated) generated = atto::forge::scalar::emit_cpp(parsed);
+    if (!generated) {
+      return deny("E_AST: scalar AST rejected before code emission");
+    }
+    }
   }
   std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
   if (!out) return deny("E_OUTPUT: open failed");

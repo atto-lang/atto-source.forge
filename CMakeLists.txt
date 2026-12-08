@@ -2,15 +2,181 @@ cmake_minimum_required(VERSION 3.20)
 project(OresForge VERSION 0.1.0 LANGUAGES CXX)
 option(ORESFORGE_FUZZ "Build Clang libFuzzer target" OFF)
 add_library(oresforge_core STATIC compiler/frontend.cpp compiler/ir.cpp compiler/call_native.cpp codegen/native.cpp runtime/actor.cpp runtime/generator_frame.cpp jit/tiered.cpp)
-target_include_directories(oresforge_core PUBLIC .)
+target_include_directories(oresforge_core PUBLIC . PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(oresforge_core PUBLIC cxx_std_20)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(oresforge_core PRIVATE -Wall -Wextra -Wconversion)
 endif()
 add_executable(oresforge compiler/main.cpp)
+target_compile_definitions(oresforge PRIVATE ATTO_FORGE_BUILD_VERSION="${PROJECT_VERSION}")
 target_link_libraries(oresforge PRIVATE oresforge_core)
+# Build-tree compatibility alias: reuse the exact existing binary.
+# Not an install rule, separate compiler, or generic attoc dispatcher.
+add_custom_target(attoc-forge-cli
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>"
+  COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:oresforge>"
+          "${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
+  DEPENDS oresforge VERBATIM)
 include(CTest)
+add_custom_target(attoc-forge-cli-test
+  COMMAND "${CMAKE_COMMAND}" "-DLEGACY=$<TARGET_FILE:oresforge>"
+          "-DCANONICAL=${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
+          -P "${CMAKE_CURRENT_SOURCE_DIR}/verification/cli_alias_v1.cmake"
+  DEPENDS attoc-forge-cli VERBATIM)
 if(BUILD_TESTING)
+  add_executable(oresforge_decimal_separator_parity tests/bootstrap_decimal_separator_parity.cpp)
+  target_link_libraries(oresforge_decimal_separator_parity PRIVATE oresforge_core)
+  target_include_directories(oresforge_decimal_separator_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  add_test(NAME forge_bootstrap_decimal_separator_parity COMMAND oresforge_decimal_separator_parity)
+endif()
+if(BUILD_TESTING)
+  add_executable(oresforge_callable_metadata_plan_v1_host_test tests/callable_metadata_plan_v1_test.cpp)
+  target_compile_features(oresforge_callable_metadata_plan_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_callable_metadata_plan_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_callable_metadata_plan_v1_host_only COMMAND oresforge_callable_metadata_plan_v1_host_test)
+  set_tests_properties(forge_callable_metadata_plan_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(oresforge_callable_metadata_plan_v1_host_test_capacity tests/callable_metadata_plan_capacity_v1_test.cpp)
+  target_compile_features(oresforge_callable_metadata_plan_v1_host_test_capacity PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_callable_metadata_plan_v1_host_test_capacity PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_callable_metadata_plan_v1_host_only_capacity COMMAND oresforge_callable_metadata_plan_v1_host_test_capacity)
+  set_tests_properties(forge_callable_metadata_plan_v1_host_only_capacity PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+  add_executable(oresforge_callable_static_wrapper_v1_host_test tests/callable_static_wrapper_v1_test.cpp)
+  target_compile_features(oresforge_callable_static_wrapper_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_callable_static_wrapper_v1_host_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_callable_static_wrapper_v1_host_test COMMAND oresforge_callable_static_wrapper_v1_host_test)
+  set_tests_properties(oresforge_callable_static_wrapper_v1_host_test PROPERTIES TIMEOUT 20 LABELS "host-only;callable-metadata")
+endif()
+# Use the matching C frontend for mixed-language native tests unless the
+# caller supplied a C compiler or a cross toolchain. Avoid loading GCC and
+# Clang sanitizer runtimes into one executable.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
+   NOT CMAKE_C_COMPILER AND "$ENV{CC}" STREQUAL "" AND NOT CMAKE_TOOLCHAIN_FILE)
+  get_filename_component(_forge_cxx_dir "${CMAKE_CXX_COMPILER}" DIRECTORY)
+  get_filename_component(_forge_cxx_name "${CMAKE_CXX_COMPILER}" NAME)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+    string(REPLACE "clang++" "clang" _forge_cc_name "${_forge_cxx_name}")
+    set(_forge_cc_fallback clang)
+  elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    string(REPLACE "g++" "gcc" _forge_cc_name "${_forge_cxx_name}")
+    set(_forge_cc_fallback gcc)
+  endif()
+  if(DEFINED _forge_cc_fallback)
+    if(_forge_cc_name STREQUAL _forge_cxx_name)
+      set(_forge_cc_name "${_forge_cc_fallback}")
+    endif()
+    find_program(_forge_matched_cc NAMES "${_forge_cc_name}" "${_forge_cc_fallback}"
+      HINTS "${_forge_cxx_dir}" NO_DEFAULT_PATH)
+    if(_forge_matched_cc)
+      set(CMAKE_C_COMPILER "${_forge_matched_cc}" CACHE FILEPATH "Matching C compiler")
+    endif()
+  endif()
+endif()
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_index_declarations_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_declarations_v1.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
+  add_test(NAME forge_index_cfg_call_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_cfg_call_v1.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_cfg_call_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
+  add_test(NAME forge_index_declarations_adapter_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/test_index_declarations_v1.py" --compiler "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_index_declarations_adapter_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
+  # Independent native logical-unit refinement, including malformed byte input.
+  add_executable(oresforge_index_unit_oracle_driver verification/index_unit_oracle_driver.cpp)
+  target_include_directories(oresforge_index_unit_oracle_driver PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_index_unit_oracle_driver PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_index_unit_oracle_driver PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_index_unit_native_oracle_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_unit_native_oracle.py" "$<TARGET_FILE:oresforge_index_unit_oracle_driver>")
+  add_test(NAME forge_index_unit_native_oracle_optimized_v1 COMMAND "${Python3_EXECUTABLE}" -O "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_unit_native_oracle.py" "$<TARGET_FILE:oresforge_index_unit_oracle_driver>")
+  set_tests_properties(forge_index_unit_native_oracle_v1 forge_index_unit_native_oracle_optimized_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native;finite-refinement")
+endif()
+if(BUILD_TESTING)
+  add_executable(oresforge_coverage_cohort_v1 verification/coverage_cohort_v1_test.cpp)
+  target_include_directories(oresforge_coverage_cohort_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+  target_compile_features(oresforge_coverage_cohort_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_coverage_cohort_v1 PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_coverage_cohort_v1_host_only COMMAND oresforge_coverage_cohort_v1)
+  set_tests_properties(forge_coverage_cohort_v1_host_only PROPERTIES TIMEOUT 20 LABELS "host-only;coverage")
+endif()
+if(BUILD_TESTING)
+  add_executable(oresforge_coverage_actor_roster_v1 verification/coverage_actor_roster_v1_test.cpp)
+  target_include_directories(oresforge_coverage_actor_roster_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_actor_roster_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_coverage_actor_roster_v1 PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_coverage_actor_roster_v1_host_only COMMAND oresforge_coverage_actor_roster_v1)
+  set_tests_properties(forge_coverage_actor_roster_v1_host_only PROPERTIES TIMEOUT 20)
+  add_executable(oresforge_coverage_lifecycle_policy verification/coverage_scheduler_lifecycle_policy_test.cpp)
+  target_include_directories(oresforge_coverage_lifecycle_policy PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_lifecycle_policy PRIVATE cxx_std_20)
+  add_test(NAME forge_coverage_lifecycle_policy_host_only COMMAND oresforge_coverage_lifecycle_policy)
+  set_tests_properties(forge_coverage_lifecycle_policy_host_only PROPERTIES TIMEOUT 20)
+endif()
+# Graph-local host verification only; not a guest or compiler-lowering test.
+if(BUILD_TESTING)
+  add_executable(oresforge_flat_machine_table_v1_test tests/flat_machine_table_v1_test.cpp)
+  target_include_directories(oresforge_flat_machine_table_v1_test PRIVATE compiler)
+  target_compile_features(oresforge_flat_machine_table_v1_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_flat_machine_table_v1_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_flat_machine_table_v1_host_only COMMAND oresforge_flat_machine_table_v1_test)
+  set_tests_properties(forge_flat_machine_table_v1_host_only PROPERTIES TIMEOUT 15 LABELS "host-only;machine-inspection")
+endif()
+# Isolated native host reference only; no compiler/guest support promotion.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  find_package(Threads REQUIRED)
+  add_executable(oresforge_fixed_pool_host_reference
+    verification/fixed-pool/fixed_buffer_reuse_prototype_test.cpp)
+  target_include_directories(oresforge_fixed_pool_host_reference PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixed-pool")
+  target_compile_features(oresforge_fixed_pool_host_reference PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_fixed_pool_host_reference PRIVATE Threads::Threads)
+  target_compile_options(oresforge_fixed_pool_host_reference PRIVATE -Wall -Wextra -Werror)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # The test intentionally pairs overridden new/delete with malloc/free.
+    target_compile_options(oresforge_fixed_pool_host_reference PRIVATE -Wno-mismatched-new-delete)
+  endif()
+  add_test(NAME forge_fixed_pool_host_reference COMMAND oresforge_fixed_pool_host_reference)
+  set_tests_properties(forge_fixed_pool_host_reference PROPERTIES TIMEOUT 180 LABELS "host-only;experimental")
+endif()
+option(ORESFORGE_EXPERIMENTAL_STAGE0_NATIVE_TESTS "Enable legacy scalar actor source-to-native witness (not production actor support)" OFF)
+if(BUILD_TESTING AND ORESFORGE_EXPERIMENTAL_STAGE0_NATIVE_TESTS)
+  if(NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "Stage-0 native actor witness currently requires Linux")
+  endif()
+  enable_language(C)
+  if(NOT CMAKE_C_COMPILER_ID MATCHES "GNU|Clang" OR NOT CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    message(FATAL_ERROR "Stage-0 native actor witness requires GCC or Clang")
+  endif()
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_stage0_compiled_native_actor
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_actor_stage0_native.py"
+      --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
+  set_tests_properties(forge_stage0_compiled_native_actor PROPERTIES
+    TIMEOUT 180 LABELS "experimental;compiled-guest;legacy-syntax")
+endif()
+if(BUILD_TESTING)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_test(NAME forge_scalar_early_return_native
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_early_return_native.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_scalar_early_return_native PROPERTIES TIMEOUT 60)
+    add_test(NAME forge_trap_option_status_native
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/trap_option_status_native.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_trap_option_status_native PROPERTIES TIMEOUT 120 LABELS "compiled-guest")
+  endif()
   # This executes the REAL Forge compiler frontend on the backend-owned Atto
   # module and refuses a false-positive class/time compiler admission.
   add_executable(oresforge_std_time_frontend_admission_test
@@ -32,6 +198,17 @@ if(BUILD_TESTING)
   add_test(NAME forge_source_terminal_control_admission
     COMMAND oresforge_source_control_admission_test)
   set_tests_properties(forge_source_terminal_control_admission PROPERTIES TIMEOUT 15)
+  # Fail-closed typed Topic publish denial on all Forge native source frontends.
+  # No native Topic ABI or compiled guest feature support is claimed.
+  add_executable(oresforge_topic_publish_source_gate_test
+    tests/topic_publish_source_gate_test.cpp)
+  target_include_directories(oresforge_topic_publish_source_gate_test PRIVATE .)
+  target_link_libraries(oresforge_topic_publish_source_gate_test PRIVATE oresforge_core)
+  target_compile_features(oresforge_topic_publish_source_gate_test PRIVATE cxx_std_20)
+  add_test(NAME forge_topic_publish_alias_no_artifact
+    COMMAND oresforge_topic_publish_source_gate_test
+      "${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-ensemble-v1/canonical-unlowered-try-publish.atto")
+  set_tests_properties(forge_topic_publish_alias_no_artifact PROPERTIES TIMEOUT 15)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   set(ORE_NUMERIC_I64_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated_numeric_i64_cases.hpp")
   add_custom_command(
@@ -125,6 +302,21 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(oresforge_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_unit COMMAND oresforge_tests)
+  # Host-only reduction quantum; untrusted guest backedges remain fail-closed.
+  add_executable(oresforge_amortized_cooperation
+    verification/amortized_cooperation_gate_test.cpp)
+  target_include_directories(oresforge_amortized_cooperation PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_amortized_cooperation PRIVATE cxx_std_20)
+  add_test(NAME oresforge_amortized_cooperation_128
+    COMMAND oresforge_amortized_cooperation)
+  set_tests_properties(oresforge_amortized_cooperation_128 PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_uninstrumented_guest_rejection
+    verification/uninstrumented_untrusted_source_reject_test.cpp)
+  target_link_libraries(oresforge_uninstrumented_guest_rejection PRIVATE oresforge_core)
+  add_test(NAME oresforge_uninstrumented_guest_rejection
+    COMMAND oresforge_uninstrumented_guest_rejection)
+  set_tests_properties(oresforge_uninstrumented_guest_rejection PROPERTIES TIMEOUT 15)
   # Execute the real stage-0 parser/IR rejection and positive-control checks.
   add_executable(oresforge_match_tilde_failclosed
     verification/atto_match_tilde_failclosed.cpp)
@@ -139,6 +331,39 @@ if(BUILD_TESTING)
   add_test(NAME oresforge_legacy_operator_grammar
     COMMAND oresforge_legacy_operator_grammar)
   set_tests_properties(oresforge_legacy_operator_grammar PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_quoted_template_grammar verification/quoted_template_grammar.cpp)
+  target_link_libraries(oresforge_quoted_template_grammar PRIVATE oresforge_core)
+  add_test(NAME oresforge_quoted_template_grammar COMMAND oresforge_quoted_template_grammar)
+  set_tests_properties(oresforge_quoted_template_grammar PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_typed_serde_admission verification/typed_serde_admission.cpp)
+  target_link_libraries(oresforge_typed_serde_admission PRIVATE oresforge_core)
+  add_test(NAME oresforge_typed_serde_admission COMMAND oresforge_typed_serde_admission)
+  set_tests_properties(oresforge_typed_serde_admission PROPERTIES TIMEOUT 15)
+  add_test(NAME unsafe_source_fail_closed
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/unsafe_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(unsafe_source_fail_closed PROPERTIES TIMEOUT 100)
+  add_test(NAME unsafe_admission_oracle_mutations
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/unsafe_admission_harness_selftest.py")
+  set_tests_properties(unsafe_admission_oracle_mutations PROPERTIES TIMEOUT 15)
+  add_test(NAME oresforge_annotation_admission
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/annotation_admission.py"
+      --compiler "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_annotation_admission PROPERTIES TIMEOUT 90)
+  add_test(NAME oresforge_with_admission
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/with_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_with_admission PROPERTIES TIMEOUT 90)
+  add_executable(oresforge_logical_word_admission verification/logical_word_admission.cpp)
+  target_link_libraries(oresforge_logical_word_admission PRIVATE oresforge_core)
+  add_test(NAME oresforge_logical_word_admission COMMAND oresforge_logical_word_admission)
+  set_tests_properties(oresforge_logical_word_admission PROPERTIES TIMEOUT 20)
+  add_test(NAME oresforge_logical_word_cli_no_publication
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/logical_word_cli_no_publication.py"
+      "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_logical_word_cli_no_publication PROPERTIES TIMEOUT 60)
+  add_test(NAME oresforge_logical_word_cli_no_publication_optimized
+    COMMAND "${Python3_EXECUTABLE}" -O
+      "${CMAKE_CURRENT_SOURCE_DIR}/verification/logical_word_cli_no_publication.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_logical_word_cli_no_publication_optimized PROPERTIES TIMEOUT 60)
   # Unicode source-preflight regression, including visible parser admission.
   add_executable(oresforge_source_unicode_control verification/source_unicode_control_test.cpp)
   target_link_libraries(oresforge_source_unicode_control PRIVATE oresforge_core)
@@ -159,6 +384,25 @@ if(BUILD_TESTING)
       "-DUNSUPPORTED=${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/scalar-check/unsupported.atto"
       -P "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_check_cli.cmake")
   set_tests_properties(oresforge_cli_scalar_check PROPERTIES TIMEOUT 45)
+  # Exact shared scalar source; execute emitted native code, not a host model.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+    add_test(NAME oresforge_shared_atto_native_scalar_aot
+      COMMAND "${CMAKE_COMMAND}"
+        "-DFORGE_COMPILER=$<TARGET_FILE:oresforge>"
+        "-DFORGE_CXX=${CMAKE_CXX_COMPILER}"
+        "-DPOSITIVE=${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-parity-v1/add.atto"
+        "-DNEGATIVE=${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-parity-v1/reject-unknown.atto"
+        "-DOUTPUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/atto-shared-scalar-native"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_scalar_native.cmake")
+    set_tests_properties(oresforge_shared_atto_native_scalar_aot PROPERTIES TIMEOUT 90)
+    add_test(NAME oresforge_declarative_export_native
+      COMMAND "${CMAKE_COMMAND}"
+        "-DFORGE_COMPILER=$<TARGET_FILE:oresforge>"
+        "-DFORGE_CXX=${CMAKE_CXX_COMPILER}"
+        "-DOUTPUT_ROOT=${CMAKE_CURRENT_BINARY_DIR}/atto-export-native"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/verification/declarative_export_native.cmake")
+    set_tests_properties(oresforge_declarative_export_native PROPERTIES TIMEOUT 90)
+  endif()
   add_test(NAME oresforge_cli_legacy_ores_guest
     COMMAND oresforge run "${CMAKE_CURRENT_SOURCE_DIR}/examples/hello.ores")
   set_tests_properties(oresforge_cli_legacy_ores_guest PROPERTIES
@@ -183,6 +427,22 @@ if(BUILD_TESTING)
   add_test(NAME oresforge_state_region_provenance_v1
     COMMAND oresforge_state_region_provenance)
   set_tests_properties(oresforge_state_region_provenance_v1 PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_state_region_ledger verification/state_region_ledger_test.cpp)
+  target_include_directories(oresforge_state_region_ledger PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_state_region_ledger PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_state_region_ledger PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_state_region_ledger_v1 COMMAND oresforge_state_region_ledger)
+  set_tests_properties(oresforge_state_region_ledger_v1 PROPERTIES TIMEOUT 15)
+  add_executable(oresforge_protected_scalar_state verification/protected_scalar_state_test.cpp)
+  target_include_directories(oresforge_protected_scalar_state PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_protected_scalar_state PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_protected_scalar_state PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_protected_scalar_state_v1 COMMAND oresforge_protected_scalar_state)
+  set_tests_properties(oresforge_protected_scalar_state_v1 PROPERTIES TIMEOUT 15)
   # Host-only positive filesystem resolution substrate, not guest import linking.
   add_executable(oresforge_root_resolver_test verification/project_root_resolver_test.cpp)
   target_include_directories(oresforge_root_resolver_test PRIVATE .)
@@ -235,10 +495,130 @@ if(BUILD_TESTING)
     COMMAND oresforge_actor_incarnation_memory_v1)
   set_tests_properties(oresforge_actor_incarnation_memory_v1_host
     PROPERTIES TIMEOUT 30)
+  # One trusted owner binds mailbox generation, the physical actor turn and
+  # separate native heap/frame memory. This is a host-only lifecycle check.
+  add_executable(oresforge_actor_incarnation_owner_v1
+    verification/actor_incarnation_owner_v1_test.cpp)
+  target_link_libraries(oresforge_actor_incarnation_owner_v1
+    PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_actor_incarnation_owner_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_incarnation_owner_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_actor_incarnation_owner_v1_host
+    COMMAND oresforge_actor_incarnation_owner_v1)
+  set_tests_properties(oresforge_actor_incarnation_owner_v1_host
+    PROPERTIES TIMEOUT 30)
+  # Actual ActorIncarnationOwnerV1 native DATA/STOP fence parity, host only.
+  add_executable(oresforge_supervisor_data_fence_parity_v1
+    verification/supervisor_data_fence_parity_v1_test.cpp)
+  target_link_libraries(oresforge_supervisor_data_fence_parity_v1
+    PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_supervisor_data_fence_parity_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_supervisor_data_fence_parity_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_supervisor_data_fence_parity_v1_host
+    COMMAND oresforge_supervisor_data_fence_parity_v1)
+  set_tests_properties(oresforge_supervisor_data_fence_parity_v1_host
+    PROPERTIES TIMEOUT 45)
+  # Long-lived native mailbox generation/reuse regression (host only).
+  add_executable(oresforge_mailbox_incarnation_reuse_v1
+    verification/mailbox_incarnation_reuse_v1_test.cpp)
+  target_link_libraries(oresforge_mailbox_incarnation_reuse_v1
+    PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_mailbox_incarnation_reuse_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_mailbox_incarnation_reuse_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_mailbox_incarnation_reuse_v1_host
+    COMMAND oresforge_mailbox_incarnation_reuse_v1)
+  set_tests_properties(oresforge_mailbox_incarnation_reuse_v1_host
+    PROPERTIES TIMEOUT 60)
+  add_executable(oresforge_monotonic_domain_v1
+    verification/monotonic_domain_v1_test.cpp)
+  target_link_libraries(oresforge_monotonic_domain_v1 PRIVATE Threads::Threads)
+  target_include_directories(oresforge_monotonic_domain_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_monotonic_domain_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_monotonic_domain_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_monotonic_domain_v1_host
+    COMMAND oresforge_monotonic_domain_v1)
+  set_tests_properties(oresforge_monotonic_domain_v1_host PROPERTIES TIMEOUT 30)
+  add_executable(oresforge_actor_arena_domain_reuse_v1
+    verification/actor_arena_domain_reuse_v1_test.cpp)
+  target_link_libraries(oresforge_actor_arena_domain_reuse_v1 PRIVATE Threads::Threads)
+  target_include_directories(oresforge_actor_arena_domain_reuse_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_arena_domain_reuse_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_arena_domain_reuse_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_actor_arena_domain_reuse_v1_host
+    COMMAND oresforge_actor_arena_domain_reuse_v1)
+  set_tests_properties(oresforge_actor_arena_domain_reuse_v1_host PROPERTIES TIMEOUT 60)
+  # Portable scalar collection differential over actual host-owned slots.
+  add_executable(oresforge_collection_inline_actor_arena
+    verification/collection_inline_actor_arena_test.cpp)
+  target_link_libraries(oresforge_collection_inline_actor_arena PRIVATE Threads::Threads)
+  target_include_directories(oresforge_collection_inline_actor_arena PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_collection_inline_actor_arena PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_collection_inline_actor_arena PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_collection_inline_actor_arena_host
+    COMMAND oresforge_collection_inline_actor_arena)
+  set_tests_properties(oresforge_collection_inline_actor_arena_host PROPERTIES TIMEOUT 60 LABELS "host-only;collection-storage")
+  # Independent sustained native host-owner lifecycle regression.
+  add_executable(oresforge_actor_owner_lifetime_v1
+    verification/actor_owner_lifetime_v1_test.cpp)
+  target_link_libraries(oresforge_actor_owner_lifetime_v1
+    PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_actor_owner_lifetime_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_owner_lifetime_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_actor_owner_lifetime_v1_host
+    COMMAND oresforge_actor_owner_lifetime_v1)
+  # Million-cycle sanitizer run needs more time than the old 100k regression.
+  set_tests_properties(oresforge_actor_owner_lifetime_v1_host PROPERTIES TIMEOUT 900)
   add_executable(oresforge_mailbox_model verification/actor_mailbox_model.cpp)
   target_link_libraries(oresforge_mailbox_model PRIVATE oresforge_core)
   add_test(NAME oresforge_actor_mailbox_model COMMAND oresforge_mailbox_model)
   set_tests_properties(oresforge_actor_mailbox_model PROPERTIES TIMEOUT 30)
+  # Deterministic test-only allocation faults, linked to the real native mailbox.
+  add_executable(oresforge_mailbox_allocation_failure verification/actor_mailbox_allocation_failure.cpp)
+  target_link_libraries(oresforge_mailbox_allocation_failure PRIVATE oresforge_core)
+  target_compile_features(oresforge_mailbox_allocation_failure PRIVATE cxx_std_20)
+  add_test(NAME oresforge_actor_mailbox_allocation_failure COMMAND oresforge_mailbox_allocation_failure)
+  set_tests_properties(oresforge_actor_mailbox_allocation_failure PROPERTIES TIMEOUT 20)
+  add_executable(oresforge_actor_pipeline_selector verification/actor_pipeline_selector_test.cpp)
+  target_include_directories(oresforge_actor_pipeline_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_pipeline_selector PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_actor_pipeline_selector PRIVATE oresforge_core Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_pipeline_selector PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_actor_pipeline_selector_host COMMAND oresforge_actor_pipeline_selector)
+  set_tests_properties(forge_actor_pipeline_selector_host PROPERTIES TIMEOUT 30)
+  foreach(kind policy concurrency)
+    add_executable(oresforge_actor_pipeline_${kind} verification/actor_pipeline_${kind}_test.cpp)
+    target_include_directories(oresforge_actor_pipeline_${kind} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(oresforge_actor_pipeline_${kind} PRIVATE cxx_std_20)
+    target_link_libraries(oresforge_actor_pipeline_${kind} PRIVATE Threads::Threads)
+    add_test(NAME forge_actor_pipeline_${kind}_host COMMAND oresforge_actor_pipeline_${kind})
+    set_tests_properties(forge_actor_pipeline_${kind}_host PROPERTIES TIMEOUT 30)
+  endforeach()
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_actor_pipeline_contract_mutations COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/v1/test_actor_pipeline_v1.py")
+  set_tests_properties(forge_actor_pipeline_contract_mutations PROPERTIES TIMEOUT 60)
   add_executable(oresforge_actor_arena_tests verification/actor_arena_test.cpp)
   target_link_libraries(oresforge_actor_arena_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_actor_arena COMMAND oresforge_actor_arena_tests)
@@ -307,7 +687,34 @@ if(BUILD_TESTING)
   add_test(NAME value_boundary_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/value_boundaries.py"
       "$<TARGET_FILE:oresforge>")
-  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 60)
+  set_tests_properties(value_boundary_admission PROPERTIES TIMEOUT 90)
+  add_test(NAME forge_channel_ownership_all_modes COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/channel_ownership_all_modes.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_channel_ownership_all_modes PROPERTIES TIMEOUT 90)
+  add_test(NAME forge_ifnot_unless_lane_admission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/ifnot_unless_lane_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_ifnot_unless_lane_admission PROPERTIES TIMEOUT 60)
+  add_test(NAME forge_trap_sum_scalar_lane COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/trap_sum_scalar_lane.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_trap_sum_scalar_lane PROPERTIES TIMEOUT 60)
+  add_test(NAME forge_atto_semantic_negative_gate COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --compiler "$<TARGET_FILE:oresforge>")
+  add_test(NAME forge_atto_semantic_negative_oracle COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/atto_semantic_negative_gate.py" --self-test)
+  set_tests_properties(forge_atto_semantic_negative_gate forge_atto_semantic_negative_oracle PROPERTIES TIMEOUT 60)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    add_test(NAME forge_dispatch_corpus_integrity COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/verify-dispatch-corpus-v1.sh")
+    add_test(NAME forge_dispatch_native_v1 COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/scripts/test-dispatch-native-v1.sh")
+    # Pin the checkout at configure time; tests independently reject drift.
+    execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE FORGE_DISPATCH_HEAD OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE FORGE_DISPATCH_GIT)
+    if(FORGE_DISPATCH_GIT EQUAL 0)
+      set_tests_properties(forge_dispatch_corpus_integrity forge_dispatch_native_v1 PROPERTIES ENVIRONMENT "EXPECTED_HEAD=${FORGE_DISPATCH_HEAD};ORESFORGE=$<TARGET_FILE:oresforge>" TIMEOUT 60)
+    else()
+      set_tests_properties(forge_dispatch_corpus_integrity forge_dispatch_native_v1 PROPERTIES DISABLED TRUE)
+    endif()
+  endif()
+  add_test(NAME forge_structural_v2_integrity COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-structural-v2.py" --check)
+  add_test(NAME forge_structural_v2_mutations COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/scripts/check-structural-v2.py" --self-test)
+  add_test(NAME forge_structural_v2_abi_admission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/structural_v2_abi_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_structural_v2_integrity forge_structural_v2_mutations forge_structural_v2_abi_admission PROPERTIES TIMEOUT 60)
+  add_test(NAME forge_execution_domain_all_modes_admission
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/execution_domain_all_modes.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_execution_domain_all_modes_admission PROPERTIES TIMEOUT 90)
   # Source admission only: reject unsupported Option/Result/reactive guest forms.
   add_test(NAME elm_composition_source_admission
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/elm_composition_admission.py"
@@ -357,11 +764,72 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   # New opt-in callable language: real x86-64 interfunction calls, lazy if,
   # direct/mutual recursion and bounded native stack-depth traps.
   if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64)$")
+    add_test(NAME forge_bounded_actor_native_leaf
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_leaf.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_bounded_actor_native_leaf PROPERTIES TIMEOUT 120)
+    add_test(NAME forge_bounded_actor_native_blocks
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_blocks.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_bounded_actor_native_blocks PROPERTIES TIMEOUT 180)
+    add_test(NAME forge_actor_native_conditional
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_native_conditional.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_actor_native_conditional PROPERTIES TIMEOUT 120)
     add_test(NAME oresforge_real_native_recursive_calls
       COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_executable.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_real_native_recursive_calls PROPERTIES TIMEOUT 180)
+    add_test(NAME forge_native_checked_reassociation
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_reassociation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_reassociation PROPERTIES TIMEOUT 180 LABELS "native;checked-arithmetic")
+    add_test(NAME forge_native_checked_distributivity
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_distributivity.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_distributivity PROPERTIES TIMEOUT 240 LABELS "native;checked-arithmetic")
+    add_test(NAME forge_native_checked_cancellation
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_cancellation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_cancellation PROPERTIES TIMEOUT 180 LABELS "native;checked-arithmetic")
+    add_test(NAME forge_index_linked_native_invariance
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_linked_native_invariance.py"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_index_linked_native_invariance PROPERTIES TIMEOUT 120 LABELS "native;index")
+    add_test(NAME oresforge_native_stack_floor_v1
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_stack_floor_v1.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_stack_floor_v1 PROPERTIES TIMEOUT 120 LABELS "native;stack;experimental")
+    add_test(NAME oresforge_native_canonical_remainder
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_call_remainder.py"
+        "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_canonical_remainder PROPERTIES TIMEOUT 180 LABELS "native;arithmetic;parity")
+    add_test(NAME oresforge_native_scalar_abi_allocation
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_scalar_abi_allocation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_native_scalar_abi_allocation PROPERTIES TIMEOUT 180 LABELS "native;allocation;abi")
+    # Unsupported counted select must fail through every real CLI mode.
+    add_test(NAME oresforge_mixed_counted_select_admission
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/mixed_counted_select_admission.py"
+        "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_mixed_counted_select_admission PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_protected_state_intrinsic_denial
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/state-intrinsic-denial.sh"
+        "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_protected_state_intrinsic_denial PROPERTIES
+      WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 90)
+    # The pinned core library is executable through the typed callable lane.
+    # Keep it in the full GCC/Clang/sanitizer matrix, not just a path-filtered workflow.
+    add_test(NAME oresforge_core_types_native
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/core_types_native.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_core_types_native PROPERTIES TIMEOUT 180)
   endif()
 endif()
 
@@ -435,8 +903,81 @@ if(BUILD_TESTING)
       -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
   endif()
   add_test(NAME oresforge_actor_private_frames_host COMMAND oresforge_actor_frames_tests)
+
+  add_executable(oresforge_select_continuation_lease_host verification/select_continuation_lease_host.cpp)
+  target_include_directories(oresforge_select_continuation_lease_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_select_continuation_lease_host PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_select_continuation_lease_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_select_continuation_lease_host COMMAND oresforge_select_continuation_lease_host)
+
+  # Exact shared LLVM regression: independent concurrent owner settlement.
+  add_executable(oresforge_select_continuation_multi_owner_host
+    verification/native_select_continuation_multi_owner_test.cpp)
+  target_include_directories(oresforge_select_continuation_multi_owner_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_select_continuation_multi_owner_host PRIVATE cxx_std_20)
+  target_compile_options(oresforge_select_continuation_multi_owner_host PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  target_link_libraries(oresforge_select_continuation_multi_owner_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_select_continuation_multi_owner_host
+    COMMAND oresforge_select_continuation_multi_owner_host)
+  set_tests_properties(oresforge_select_continuation_multi_owner_host PROPERTIES TIMEOUT 60)
+
+  # Ordinary C++ allocation probe; separate executable isolates replacement new.
+  add_executable(oresforge_select_continuation_allocations_host
+    verification/native_select_continuation_allocation_test.cpp)
+  target_include_directories(oresforge_select_continuation_allocations_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_select_continuation_allocations_host PRIVATE cxx_std_20)
+  target_compile_options(oresforge_select_continuation_allocations_host PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  target_link_libraries(oresforge_select_continuation_allocations_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_select_continuation_allocations_host
+    COMMAND oresforge_select_continuation_allocations_host)
+  set_tests_properties(oresforge_select_continuation_allocations_host PROPERTIES
+    TIMEOUT 60 LABELS "host-only;continuation;allocation")
+
+  add_executable(oresforge_continuation_heap_retirement_host
+    verification/native_continuation_heap_retirement_test.cpp)
+  target_include_directories(oresforge_continuation_heap_retirement_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared" "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_continuation_heap_retirement_host PRIVATE cxx_std_20)
+  target_compile_definitions(oresforge_continuation_heap_retirement_host PRIVATE ATTO_FORGE_HEAP=1)
+  target_link_libraries(oresforge_continuation_heap_retirement_host PRIVATE Threads::Threads)
+  add_test(NAME oresforge_continuation_heap_retirement_host COMMAND oresforge_continuation_heap_retirement_host)
+  set_tests_properties(oresforge_continuation_heap_retirement_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;heap-retirement")
+
   set_tests_properties(oresforge_actor_private_frames_host PROPERTIES
     TIMEOUT 30 LABELS "host-only;actor-logical-frames")
+
+  # A separate executable keeps the allocation instrumentation local to the probe.
+  add_executable(oresforge_actor_frame_allocations verification/actor_frames_allocations.cpp)
+  target_include_directories(oresforge_actor_frame_allocations PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_frame_allocations PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_actor_frame_allocations PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_frame_allocations PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_actor_frames_ordinary_allocations_host COMMAND oresforge_actor_frame_allocations)
+  set_tests_properties(oresforge_actor_frames_ordinary_allocations_host PROPERTIES
+    TIMEOUT 30 LABELS "host-only;actor-logical-frames;allocation")
+
+  # Host typed scalar frame interpreter; never a compiled guest receipt.
+  foreach(vm_test IN ITEMS actor_frame_vm_host actor_frame_vm_quota)
+    add_executable(oresforge_${vm_test} verification/${vm_test}.cpp)
+    target_include_directories(oresforge_${vm_test} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(oresforge_${vm_test} PRIVATE cxx_std_20)
+    target_link_libraries(oresforge_${vm_test} PRIVATE Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(oresforge_${vm_test} PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    endif()
+    add_test(NAME oresforge_${vm_test} COMMAND oresforge_${vm_test})
+    set_tests_properties(oresforge_${vm_test} PROPERTIES TIMEOUT 30 LABELS "host-only;actor-logical-frames")
+  endforeach()
+
+
 endif()
 
 # Linux x86-64 native actor stack/heap substrate. HOST CALLBACKS ONLY:
@@ -457,6 +998,21 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
   add_test(NAME forge_actor_stack_domain_host_v1 COMMAND oresforge_actor_stack_domain)
   set_tests_properties(forge_actor_stack_domain_host_v1 PROPERTIES
     TIMEOUT 30 LABELS "host-only;native-actor-stack")
+  add_executable(oresforge_cooperative_actor_scheduler verification/actor_cooperative_scheduler_test.cpp)
+  target_include_directories(oresforge_cooperative_actor_scheduler PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_cooperative_actor_scheduler PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_cooperative_actor_scheduler PRIVATE oresforge_core Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_cooperative_actor_scheduler PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_cooperative_actor_scheduler_host_v1 COMMAND oresforge_cooperative_actor_scheduler)
+  set_tests_properties(forge_cooperative_actor_scheduler_host_v1 PROPERTIES TIMEOUT 90 LABELS "host-only;native-actor-continuations")
+  add_executable(oresforge_coverage_scheduler_lifecycle verification/coverage_scheduler_lifecycle_test.cpp)
+  target_include_directories(oresforge_coverage_scheduler_lifecycle PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_coverage_scheduler_lifecycle PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_coverage_scheduler_lifecycle PRIVATE oresforge_core Threads::Threads)
+  add_test(NAME forge_coverage_scheduler_lifecycle_host_only COMMAND oresforge_coverage_scheduler_lifecycle)
+  set_tests_properties(forge_coverage_scheduler_lifecycle_host_only PROPERTIES TIMEOUT 30)
 endif()
 
 
@@ -477,6 +1033,33 @@ target_include_directories(atto_forge_checked_i64 INTERFACE
   ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(atto_forge_checked_i64 INTERFACE cxx_std_20)
 
+add_executable(native_call_slot_plan_test tests/native_call_slot_plan.cpp)
+target_link_libraries(native_call_slot_plan_test PRIVATE oresforge_core)
+target_compile_features(native_call_slot_plan_test PRIVATE cxx_std_20)
+add_test(NAME native_call_slot_plan_test COMMAND native_call_slot_plan_test)
+add_executable(callable_identity_lowering_test tests/callable_identity_lowering.cpp)
+target_link_libraries(callable_identity_lowering_test PRIVATE oresforge_core)
+target_compile_features(callable_identity_lowering_test PRIVATE cxx_std_20)
+add_test(NAME callable_identity_lowering_test COMMAND callable_identity_lowering_test)
+add_test(NAME callable_identity_native_guest COMMAND node "${CMAKE_CURRENT_SOURCE_DIR}/tests/callable_identity_native_guest.mjs" "$<TARGET_FILE:oresforge>")
+set_tests_properties(callable_identity_native_guest PROPERTIES TIMEOUT 120 LABELS "compiler-native;scalar-identity")
+
+add_executable(native_stack_envelope_model_test tests/native_stack_envelope_model.cpp)
+target_include_directories(native_stack_envelope_model_test PRIVATE compiler)
+target_compile_features(native_stack_envelope_model_test PRIVATE cxx_std_20)
+add_test(NAME native_stack_envelope_model_test COMMAND native_stack_envelope_model_test)
+add_executable(native_stack_envelope_compiler_test tests/native_stack_envelope_compiler.cpp)
+target_link_libraries(native_stack_envelope_compiler_test PRIVATE oresforge_core)
+target_compile_features(native_stack_envelope_compiler_test PRIVATE cxx_std_20)
+add_test(NAME native_stack_envelope_compiler_test COMMAND native_stack_envelope_compiler_test)
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$")
+  add_executable(forge_linked_object_session_test tests/linked_object_session.cpp)
+  target_link_libraries(forge_linked_object_session_test PRIVATE oresforge_core)
+  target_compile_features(forge_linked_object_session_test PRIVATE cxx_std_20)
+  add_test(NAME forge_linked_object_session_native COMMAND forge_linked_object_session_test)
+  set_tests_properties(forge_linked_object_session_native PROPERTIES TIMEOUT 120 LABELS "experimental;compiled-guest;incremental")
+endif()
+
 add_executable(checked_i64_test tests/checked_i64.cpp)
 target_link_libraries(checked_i64_test PRIVATE atto_forge_checked_i64)
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
@@ -487,6 +1070,33 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 add_test(NAME checked_i64_test COMMAND checked_i64_test)
+
+# Execute every case of the shared Java/JS numeric corpus against the real,
+# exact-header Forge C++ primitives. This is HOST-ONLY arithmetic evidence;
+# the separate shared_checked_i64_native_guests test builds actual .atto guests.
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/contracts/checked-i64-all-backends-v1/cases.tsv"
+     ATTO_SHARED_I64_SHA256)
+if(NOT ATTO_SHARED_I64_SHA256 STREQUAL
+   "e56dfccea11757ff18fc72a81ba5d643380e69184ab309eedf45e1e7b940e133")
+  message(FATAL_ERROR "shared checked-i64 corpus SHA-256 mismatch")
+endif()
+add_executable(shared_checked_i64_header_oracle_test
+  tests/shared_checked_i64_header_oracle.cpp)
+target_link_libraries(shared_checked_i64_header_oracle_test PRIVATE
+  atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(shared_checked_i64_header_oracle_test PRIVATE
+    -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(shared_checked_i64_header_oracle_test PRIVATE
+      -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(shared_checked_i64_header_oracle_test PRIVATE
+      -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME shared_checked_i64_header_oracle_test
+  COMMAND shared_checked_i64_header_oracle_test
+    "${CMAKE_CURRENT_SOURCE_DIR}/contracts/checked-i64-all-backends-v1/cases.tsv")
 
 # Host-only ownership contract model: not a Forge guest compiler.
 # Run sanitizer-backed native lifetime and concurrent weak-reference tests.
@@ -545,6 +1155,38 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME result_int_parse_v1_test COMMAND result_int_parse_v1_test)
 
+# Host-only bounded Error identity foundation, not a guest exception ABI.
+add_executable(forge_error_arena_test verification/error_arena_test.cpp)
+target_include_directories(forge_error_arena_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(forge_error_arena_test PRIVATE cxx_std_20)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(forge_error_arena_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(forge_error_arena_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(forge_error_arena_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(forge_error_arena_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME forge_error_arena_host COMMAND forge_error_arena_test)
+set_tests_properties(forge_error_arena_host PROPERTIES TIMEOUT 15 LABELS "host-only;error-representation")
+
+# Host-only arithmetic status to Error identity bridge, not a guest ABI.
+add_executable(forge_arithmetic_error_bridge_test verification/arithmetic_error_bridge_test.cpp)
+target_include_directories(forge_arithmetic_error_bridge_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+target_compile_features(forge_arithmetic_error_bridge_test PRIVATE cxx_std_20)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(forge_arithmetic_error_bridge_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(forge_arithmetic_error_bridge_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(forge_arithmetic_error_bridge_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(forge_arithmetic_error_bridge_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME forge_arithmetic_error_bridge_host COMMAND forge_arithmetic_error_bridge_test)
+set_tests_properties(forge_arithmetic_error_bridge_host PROPERTIES TIMEOUT 15 LABELS "host-only;error-representation")
+
 # Restricted native lexer has no Python or borrowed source buffers.
 add_executable(scalar_lexer_test tests/scalar_lexer.cpp)
 target_link_libraries(scalar_lexer_test PRIVATE atto_forge_checked_i64)
@@ -557,6 +1199,21 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME scalar_lexer_test COMMAND scalar_lexer_test)
 
+# Typed compiler-only DATA graph planner (no executable pipe ABI yet).
+# Keep assertions enabled and test under native sanitizers when requested.
+add_executable(directed_pipe_plan_test tests/directed_pipe_plan.cpp)
+target_link_libraries(directed_pipe_plan_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(directed_pipe_plan_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(directed_pipe_plan_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(directed_pipe_plan_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(directed_pipe_plan_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME directed_pipe_plan_test COMMAND directed_pipe_plan_test)
+
 # Strict, bounded native scalar AST parser; no guest execution claim.
 add_executable(scalar_parser_test tests/scalar_parser.cpp)
 target_link_libraries(scalar_parser_test PRIVATE atto_forge_checked_i64)
@@ -568,6 +1225,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 add_test(NAME scalar_parser_test COMMAND scalar_parser_test)
+
+# Deterministic bounded source-admission fuzz matrix: UTF-8 byte fragments,
+# nested comment delimiters, ownership bangs and arbitrary token sequences.
+# No native guest ABI or actor-runtime parity is claimed by this host test.
+add_executable(scalar_lexer_parser_fuzz_test tests/scalar_lexer_parser_fuzz.cpp)
+target_link_libraries(scalar_lexer_parser_fuzz_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(scalar_lexer_parser_fuzz_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(scalar_lexer_parser_fuzz_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(scalar_lexer_parser_fuzz_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(scalar_lexer_parser_fuzz_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME scalar_lexer_parser_fuzz_test COMMAND scalar_lexer_parser_fuzz_test)
 
 # Checked native scalar AST evaluator: no guest execution claim.
 add_executable(scalar_eval_test tests/scalar_eval.cpp)
@@ -622,9 +1295,21 @@ add_test(NAME scalar_guest_conformance
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-conformance"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_conformance.cmake")
 
+# The exact Java/JS/11-backend corpus is compiled to 15 restricted Forge native
+# scalar guest binaries, not merely interpreted by host arithmetic functions.
+add_test(NAME shared_checked_i64_native_guests
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/shared-checked-i64-guests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shared_checked_i64_guests.cmake")
+
 # Failed compiler inputs yield typed bounded diagnostics, no echoed source.
 add_test(NAME scalar_cli_diagnostics
   COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
     "-DFORGE=$<TARGET_FILE:forge_scalar>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-diagnostics"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_cli_diagnostics.cmake")
@@ -659,6 +1344,54 @@ add_test(NAME scalar_check_only
     "-DFORGE=$<TARGET_FILE:forge_scalar>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-check"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_check.cmake")
+
+# Bounded local Pointer<int> compiler-native guest parity. This runs real
+# generated source under GCC/Clang and sanitizers, never a Python model.
+add_executable(physical_layout_test tests/physical_layout.cpp)
+target_link_libraries(physical_layout_test PRIVATE atto_forge_checked_i64)
+if(MSVC)
+  target_compile_options(physical_layout_test PRIVATE /UNDEBUG)
+else()
+  target_compile_options(physical_layout_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(physical_layout_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(physical_layout_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME physical_layout_test COMMAND physical_layout_test)
+
+add_executable(pointer_local_typed_test tests/pointer_local_typed.cpp)
+target_link_libraries(pointer_local_typed_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(pointer_local_typed_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(pointer_local_typed_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(pointer_local_typed_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(pointer_local_typed_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME pointer_local_typed_test COMMAND pointer_local_typed_test)
+add_executable(reusable_slot_verifier_test tests/reusable_slot_verifier.cpp)
+target_link_libraries(reusable_slot_verifier_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(reusable_slot_verifier_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(reusable_slot_verifier_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(reusable_slot_verifier_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(reusable_slot_verifier_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME reusable_slot_verifier_test COMMAND reusable_slot_verifier_test)
+add_test(NAME pointer_local_native_guests
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/pointer-local-guests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/pointer_local_guest.cmake")
 
 
 # Proxy actor receipt semantics: isolated native HOST MODEL, not guest IPC.
@@ -702,6 +1435,652 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   add_test(NAME socket_broker_v1_test COMMAND socket_broker_v1_test)
 endif()
 
+# Opt-in shared polling/execution host substrate. Not source-actor qualification.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(C)
+  if(NOT CMAKE_C_COMPILER_ID STREQUAL CMAKE_CXX_COMPILER_ID)
+    message(FATAL_ERROR "Reactor timer tests require matching C and C++ compiler families; set CC and CXX consistently")
+  endif()
+  find_package(Threads REQUIRED)
+  add_executable(ores-shared-reactor-pool-test verification/shared_reactor_pool_test.cpp
+    shared/oreslang/runtime/NativeTimerWheel.c)
+  target_include_directories(ores-shared-reactor-pool-test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/runtime" "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(ores-shared-reactor-pool-test PRIVATE cxx_std_17 c_std_11)
+  target_compile_options(ores-shared-reactor-pool-test PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+  target_link_libraries(ores-shared-reactor-pool-test PRIVATE Threads::Threads)
+  add_test(NAME shared_reactor_pool_host COMMAND ores-shared-reactor-pool-test)
+  set_tests_properties(shared_reactor_pool_host PROPERTIES TIMEOUT 30)
+  if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|aarch64|arm64)$")
+    add_test(NAME forge_reactor_timer_native_dispatch
+      COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/reactor-timer-native-dispatch.sh"
+        "$<TARGET_FILE:oresforge>" "${CMAKE_C_COMPILER}" "${CMAKE_CXX_COMPILER}")
+    set_tests_properties(forge_reactor_timer_native_dispatch PROPERTIES TIMEOUT 60)
+  endif()
+  add_executable(ores-shared-worker-layout-benchmark verification/shared_worker_layout_benchmark.cpp)
+  target_compile_features(ores-shared-worker-layout-benchmark PRIVATE cxx_std_17)
+  target_link_libraries(ores-shared-worker-layout-benchmark PRIVATE Threads::Threads)
+endif()
+
+# Explicit shared counted-ready AOT frontend headers.
+target_include_directories(oresforge PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/shared)
+
+# The shared counted-ready CLI is opt-in; its native guests are mandatory in Linux CTest.
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_test(NAME oresforge_shared_counted_ready_native
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/test-counted-ready-shared-native.sh"
+      "$<TARGET_FILE:oresforge>" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/counted-ready-v1")
+  set_tests_properties(oresforge_shared_counted_ready_native PROPERTIES TIMEOUT 240)
+endif()
+
+# Closed allocation optimization profile; not a general guest heap proof.
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(oresforge_escape_analysis_tests verification/escape_analysis_tests.cpp)
+  add_executable(oresforge_alloc_source_tests verification/alloc_experiment_tests.cpp)
+  foreach(target IN ITEMS oresforge_escape_analysis_tests oresforge_alloc_source_tests)
+    target_include_directories(${target} PRIVATE .)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${target} PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+    endif()
+  endforeach()
+  add_test(NAME oresforge_escape_candidate_analysis COMMAND oresforge_escape_analysis_tests)
+  add_test(NAME oresforge_closed_allocation_source COMMAND oresforge_alloc_source_tests)
+  add_test(NAME oresforge_allocation_cli_admission COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/optimization_cli_admission.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(oresforge_escape_candidate_analysis oresforge_closed_allocation_source oresforge_allocation_cli_admission PROPERTIES TIMEOUT 60)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+    add_test(NAME oresforge_closed_native_default_allocation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_alloc_executable.py" "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_closed_native_default_allocation PROPERTIES TIMEOUT 180)
+  endif()
+endif()
+
+# Host/compiler-analysis regression only; not compiled guest evidence.
+if(BUILD_TESTING)
+  add_executable(atto_runtime_parking_effects_test tests/runtime_parking_effects.cpp)
+  target_include_directories(atto_runtime_parking_effects_test PRIVATE .)
+  target_compile_features(atto_runtime_parking_effects_test PRIVATE cxx_std_20)
+  add_test(NAME atto_runtime_parking_effects COMMAND atto_runtime_parking_effects_test)
+endif()
+
+# Shared native scalar retry/undo primitive (host-only; no guest qualification).
+if(BUILD_TESTING)
+  add_executable(oresforge_reversible_scalar_turn_v1 tests/reversible_scalar_turn_v1_test.cpp)
+  target_include_directories(oresforge_reversible_scalar_turn_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_compile_features(oresforge_reversible_scalar_turn_v1 PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_reversible_scalar_turn_v1 PRIVATE -Wall -Wextra -Werror -pedantic)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_reversible_scalar_turn_v1 PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_reversible_scalar_turn_v1 PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_reversible_scalar_turn_host_only COMMAND oresforge_reversible_scalar_turn_v1)
+  set_tests_properties(forge_reversible_scalar_turn_host_only PROPERTIES TIMEOUT 20 LABELS "host-only")
+endif()
+
+
+# Host-owned logical metering seam (not a source-guest sandbox or compiler
+# instrumentation). Always include it in the ordinary portable CTest matrix.
+if(BUILD_TESTING)
+  add_executable(oresforge_cooperation_budget_host
+    verification/cooperation_budget_test.cpp)
+  target_include_directories(oresforge_cooperation_budget_host PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_cooperation_budget_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_cooperation_budget_host PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_cooperation_budget_host_v1
+    COMMAND oresforge_cooperation_budget_host)
+  set_tests_properties(forge_cooperation_budget_host_v1 PROPERTIES
+    TIMEOUT 10 LABELS "host-only;cooperation-budget")
+endif()
+
+# Pure host wire-codec parity for event-sourced commands. Not guest execution.
+if(BUILD_TESTING)
+  add_executable(oresforge_durable_command_wire_v1
+    verification/durable_command_wire_v1_test.cpp)
+  target_include_directories(oresforge_durable_command_wire_v1 PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_durable_command_wire_v1 PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_durable_command_wire_v1 PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_durable_command_wire_host_v1
+    COMMAND oresforge_durable_command_wire_v1)
+  set_tests_properties(oresforge_durable_command_wire_host_v1 PROPERTIES TIMEOUT 20)
+endif()
+
+
+# Trusted SQLite event-sourced command inbox host substrate (not guest execution).
+if(BUILD_TESTING)
+  find_package(SQLite3 QUIET)
+  find_package(OpenSSL QUIET COMPONENTS Crypto)
+  if(SQLite3_FOUND AND OpenSSL_FOUND)
+    foreach(kind command_inbox snapshot snapshot_provider)
+      set(target "oresforge_durable_${kind}_v1")
+      add_executable(${target} verification/durable_${kind}_v1_test.cpp)
+      target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+      target_compile_features(${target} PRIVATE cxx_std_20)
+      if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+      endif()
+      target_link_libraries(${target} PRIVATE SQLite::SQLite3 OpenSSL::Crypto)
+      add_test(NAME "${target}_host" COMMAND ${target})
+      set_tests_properties("${target}_host" PROPERTIES TIMEOUT 120)
+    endforeach()
+  else()
+    message(STATUS "SQLite3 or OpenSSL Crypto missing: Forge durable host tests NOT EXECUTED")
+  endif()
+endif()
+
+# UDP source-model success is not a native socket lowering capability.
+# Compiler check-only must reject raw UDP and preserve generated outputs.
+add_test(NAME scalar_udp_raw_socket_failclosed
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/udp-failclosed"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/udp_failclosed.cmake")
+
+if(BUILD_TESTING)
+  # Host-only batching reference: does not prove source-level guest preemption.
+  add_executable(oresforge_batched_checkpoint_host verification/batched_checkpoint_v1_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_host PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_host PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_host COMMAND oresforge_batched_checkpoint_host)
+  add_executable(oresforge_batched_checkpoint_model verification/batched_checkpoint_v1_model_test.cpp)
+  target_include_directories(oresforge_batched_checkpoint_model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_batched_checkpoint_model PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_batched_checkpoint_model PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_batched_checkpoint_model COMMAND oresforge_batched_checkpoint_model)
+  set_tests_properties(oresforge_batched_checkpoint_model PROPERTIES TIMEOUT 15)
+  set_tests_properties(oresforge_batched_checkpoint_host PROPERTIES TIMEOUT 15)
+
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_actor_access_v1_host_test
+    tests/actor_isolation_access_v1_test.cpp)
+  target_include_directories(oresforge_actor_access_v1_host_test PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_access_v1_host_test PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_access_v1_host_test PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME actor_access_v1_host_gate
+    COMMAND oresforge_actor_access_v1_host_test)
+endif()
+
+if(BUILD_TESTING)
+
+# Trusted-host TenantVM dispatch admission gate; untrusted guest execution
+# remains UNSUPPORTED until independently proven sandbox confinement.
+add_executable(tenant_dispatch_gate_v1_test tests/tenant_dispatch_gate_v1.cpp)
+target_link_libraries(tenant_dispatch_gate_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(tenant_dispatch_gate_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(tenant_dispatch_gate_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_dispatch_gate_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(tenant_dispatch_gate_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME tenant_dispatch_gate_v1_test COMMAND tenant_dispatch_gate_v1_test)
+
+
+# Stage-0 real WebAssembly memory isolation experiment.
+# Compile restricted scalar .atto source using the actual checked parser into
+# zero-import, fixed-memory WebAssembly. This does NOT enable hostile actor
+# execution in the normal Forge dispatcher or certify a native sandbox.
+option(ATTO_FORGE_WASM_CAGE_PROBE "Build and test real-engine stage-0 Wasm cage" OFF)
+if(ATTO_FORGE_WASM_CAGE_PROBE)
+  find_program(ATTO_FORGE_NODE_EXECUTABLE node REQUIRED)
+  add_executable(scalar_wasm_fixture_v1 tests/scalar_wasm_fixture_v1.cpp)
+  target_link_libraries(scalar_wasm_fixture_v1 PRIVATE atto_forge_checked_i64)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(scalar_wasm_fixture_v1 PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(scalar_wasm_fixture_v1 PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+      target_link_options(scalar_wasm_fixture_v1 PRIVATE -fsanitize=address,undefined)
+    endif()
+  elseif(MSVC)
+    target_compile_options(scalar_wasm_fixture_v1 PRIVATE /UNDEBUG)
+  endif()
+  add_test(NAME scalar_wasm_fixture_v1
+    COMMAND $<TARGET_FILE:scalar_wasm_fixture_v1> "${CMAKE_CURRENT_BINARY_DIR}/tenant-wasm-v1")
+  set_tests_properties(scalar_wasm_fixture_v1 PROPERTIES FIXTURES_SETUP tenant_wasm_v1)
+  add_test(NAME tenant_wasm_v1_engine
+    COMMAND "${CMAKE_COMMAND}" -E env
+      "ATTO_GUEST_DIR=${CMAKE_CURRENT_BINARY_DIR}/tenant-wasm-v1"
+      "${ATTO_FORGE_NODE_EXECUTABLE}" --test
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/tenant_wasm_v1.test.mjs")
+  set_tests_properties(tenant_wasm_v1_engine PROPERTIES FIXTURES_REQUIRED tenant_wasm_v1)
+endif()
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_demand_mailbox_port_tests
+    verification/demand_mailbox_port_test.cpp)
+  target_include_directories(oresforge_demand_mailbox_port_tests PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_link_libraries(oresforge_demand_mailbox_port_tests PRIVATE oresforge_core Threads::Threads)
+  target_compile_features(oresforge_demand_mailbox_port_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_demand_mailbox_port_tests PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_demand_mailbox_port_host
+    COMMAND oresforge_demand_mailbox_port_tests)
+  set_tests_properties(forge_demand_mailbox_port_host PROPERTIES TIMEOUT 20)
+endif()
+
+# Regressions for the merged source-owned scalar export admission path.
+if(BUILD_TESTING)
+  add_executable(oresforge_scalar_export_entrypoint tests/scalar_export_entrypoint.cpp)
+  target_link_libraries(oresforge_scalar_export_entrypoint PRIVATE oresforge_core)
+  add_test(NAME oresforge_scalar_export_entrypoint COMMAND oresforge_scalar_export_entrypoint)
+endif()
+
+if(BUILD_TESTING)
+
+# ByteBuffer v1 native endian/bounds primitive (host-only, not Atto guest).
+add_executable(byte_buffer_v1_test tests/byte_buffer_v1.cpp)
+target_link_libraries(byte_buffer_v1_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(byte_buffer_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(byte_buffer_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(byte_buffer_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(byte_buffer_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME byte_buffer_v1_test COMMAND byte_buffer_v1_test)
+
+# Compare complete canonical source bytes before any native build.
+# Expected SHA-256 values are from atto-common-source PR #30.
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/include/atto/tenant_bytes_v1.hpp" ATTO_SHARED_ALLOC_HEADER_SHA)
+file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/tests/tenant_bytes_v1.cpp" ATTO_SHARED_ALLOC_TEST_SHA)
+if(NOT ATTO_SHARED_ALLOC_HEADER_SHA STREQUAL "4dfa5e8cf73b54c4877c9e423db57355f15b4fb1595d2ded293c97862b334769" OR
+   NOT ATTO_SHARED_ALLOC_TEST_SHA STREQUAL "768e9baba9ac6ded2c81e1256fa6e60cf50333a1ec8bcdac7d6dd4732d2e802d")
+  message(FATAL_ERROR "SHARED_ATTO_ALLOC_SOURCE_DRIFT: sync exact reviewed common-source bytes")
+endif()
+
+# Shared C++20 host reference snapshot, pinned to atto-common-source #30; production libraries remain backend-owned.
+# No Atto guest/runtime/TenantVM certification is implied by this CTest.
+add_executable(tenant_bytes_v1_test tests/tenant_bytes_v1.cpp)
+target_link_libraries(tenant_bytes_v1_test PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(tenant_bytes_v1_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(tenant_bytes_v1_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(tenant_bytes_v1_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(tenant_bytes_v1_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME tenant_bytes_v1_test COMMAND tenant_bytes_v1_test)
+
+option(ATTO_FORGE_EXPERIMENTAL_ALLOC_GUEST "Build experimental trusted host allocation guest compiler" OFF)
+if(ATTO_FORGE_EXPERIMENTAL_ALLOC_GUEST)
+# Experimental .atto allocation guest compiler; NOT canonical .atto stdlib linking.
+add_executable(forge_alloc tools/forge_alloc.cpp)
+target_link_libraries(forge_alloc PRIVATE atto_forge_checked_i64 Threads::Threads)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(forge_alloc PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(forge_alloc PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(forge_alloc PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME alloc_guest_v1_compiled
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DSANITIZERS=${ATTO_FORGE_SANITIZERS}"
+    "-DFORGE_ALLOC=$<TARGET_FILE:forge_alloc>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/alloc-v1-guests"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/alloc_guest_v1.cmake")
+endif()
+endif()
+
+# Checked frame budget host reference; no physical stack or guest containment certification.
+if(BUILD_TESTING)
+  add_executable(checked_frame_budget_host_test verification/checked_frame_budget_host_test.cpp)
+  target_include_directories(checked_frame_budget_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(checked_frame_budget_host_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(checked_frame_budget_host_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(checked_frame_budget_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(checked_frame_budget_host_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME checked_frame_budget_host_v1 COMMAND checked_frame_budget_host_test)
+  set_tests_properties(checked_frame_budget_host_v1 PROPERTIES TIMEOUT 20 LABELS "host-only")
+endif()
+
+if(BUILD_TESTING)
+  # Interpreter-only cooperation metering: no guest actor or native suspension claim.
+  add_executable(oresforge_batched_cooperation verification/batched_cooperation_test.cpp)
+  target_link_libraries(oresforge_batched_cooperation PRIVATE oresforge_core)
+  add_test(NAME oresforge_batched_cooperation_host
+    COMMAND oresforge_batched_cooperation)
+  set_tests_properties(oresforge_batched_cooperation_host PROPERTIES TIMEOUT 15)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(unsafe_lexer_test tests/unsafe_lexer_test.cpp)
+  target_link_libraries(unsafe_lexer_test PRIVATE atto_forge_checked_i64)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(unsafe_lexer_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(unsafe_lexer_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(unsafe_lexer_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME unsafe_lexer_token_boundary COMMAND unsafe_lexer_test)
+endif()
+
+# Host-only CPU region and execution-graph reference, not guest GPU or Future lowering.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  foreach(test_name IN ITEMS dop_owned_f32_v1_test execution_graph_v1_admission_security_test execution_graph_v1_test dop_owned_graph_v1_test)
+    add_executable(${test_name} verification/${test_name}.cpp)
+    target_include_directories(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(${test_name} PRIVATE cxx_std_20)
+    target_link_libraries(${test_name} PRIVATE Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${test_name} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+      if(ATTO_FORGE_SANITIZERS)
+        target_compile_options(${test_name} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(${test_name} PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
+    add_test(NAME ${test_name} COMMAND ${test_name})
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 60 LABELS "host-only")
+  endforeach()
+endif()
+
+# Host-only physical credits; this cannot grant guest actor parallelism.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(oresforge_actor_turn_credits verification/actor_turn_credits.cpp)
+  target_include_directories(oresforge_actor_turn_credits PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_turn_credits PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_actor_turn_credits PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_turn_credits PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_actor_turn_credits PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_actor_turn_credits PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME oresforge_actor_physical_turn_credits COMMAND oresforge_actor_turn_credits)
+  set_tests_properties(oresforge_actor_physical_turn_credits PROPERTIES TIMEOUT 60 LABELS "host-only")
+endif()
+
+# Explicit binary64-pair runtime ABI; no guest complex128 lowering.
+target_sources(oresforge_core PRIVATE runtime/complex128.cpp)
+if(BUILD_TESTING)
+  add_executable(oresforge_complex128_host_test verification/complex128_host_test.cpp runtime/complex128.cpp)
+  target_include_directories(oresforge_complex128_host_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_complex128_host_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_complex128_host_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(oresforge_complex128_host_test PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(oresforge_complex128_host_test PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_complex128_host_abi COMMAND oresforge_complex128_host_test)
+  set_tests_properties(forge_complex128_host_abi PROPERTIES TIMEOUT 15 LABELS "host-only")
+endif()
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  add_test(NAME forge_static_generic_identity_native
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/verify-static-generic-identity.sh" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_static_generic_identity_native PROPERTIES TIMEOUT 120 LABELS "compiled-guest;restricted-generics")
+endif()
+
+if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  enable_language(C)
+  add_executable(forge_c_heap_authority_exhaustion verification/actor_heap_authority_exhaustion_test.c)
+  target_compile_features(forge_c_heap_authority_exhaustion PRIVATE c_std_11)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_c_heap_authority_exhaustion PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(forge_c_heap_authority_exhaustion PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(forge_c_heap_authority_exhaustion PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_c_heap_authority_exhaustion COMMAND forge_c_heap_authority_exhaustion)
+  set_tests_properties(forge_c_heap_authority_exhaustion PROPERTIES TIMEOUT 20 LABELS "host-only;actor-isolation")
+
+  # Native scalar heap retirement parity; independent of compiled guest coverage.
+  find_package(Threads REQUIRED)
+  add_executable(forge_c_heap_concurrent_retirement
+    verification/actor_heap_concurrent_retirement.c
+    runtime/arena/ActorOwnedI64Heap.c)
+  target_include_directories(forge_c_heap_concurrent_retirement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(forge_c_heap_concurrent_retirement PRIVATE c_std_11)
+  target_link_libraries(forge_c_heap_concurrent_retirement PRIVATE Threads::Threads)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_c_heap_concurrent_retirement COMMAND forge_c_heap_concurrent_retirement)
+  set_tests_properties(forge_c_heap_concurrent_retirement PROPERTIES TIMEOUT 60 LABELS "host-only;actor-isolation")
+endif()
+
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_optional_formal_order_source_gate
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/optional_formal_order_source_gate.py" --compiler "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_optional_formal_order_source_gate PROPERTIES TIMEOUT 90)
+endif()
+
+# Fixed-size provenance only, not callback scheduler authority or guest async lowering.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  foreach(test_name IN ITEMS execution_callback_context_test callback_provenance_adversarial_test)
+    add_executable(${test_name} verification/${test_name}.cpp)
+    target_include_directories(${test_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    target_compile_features(${test_name} PRIVATE cxx_std_20)
+    target_link_libraries(${test_name} PRIVATE Threads::Threads)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${test_name} PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+      if(ATTO_FORGE_SANITIZERS)
+        target_compile_options(${test_name} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+        target_link_options(${test_name} PRIVATE -fsanitize=address,undefined)
+      endif()
+    endif()
+    add_test(NAME ${test_name} COMMAND ${test_name})
+    set_tests_properties(${test_name} PROPERTIES TIMEOUT 20 LABELS "host-only")
+  endforeach()
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_callback_source_expected_reject
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/execution_context_callback_source_gate.py"
+      --compiler "$<TARGET_FILE:oresforge>"
+      --fixture "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/execution-context-callbacks/v1/callback_sync_resolve.ores")
+  set_tests_properties(forge_callback_source_expected_reject PROPERTIES TIMEOUT 45)
+endif()
+
+if(BUILD_TESTING)
+  add_test(NAME forge_namespace_lifecycle_admission
+    COMMAND "${CMAKE_COMMAND}" "-DCOMPILER=$<TARGET_FILE:oresforge>" "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/namespace-lifecycle" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/namespace_lifecycle_parity.cmake")
+  set_tests_properties(forge_namespace_lifecycle_admission PROPERTIES TIMEOUT 80)
+endif()
+
+if(BUILD_TESTING)
+  add_executable(forge_critical_suspends_admission verification/critical_suspends_admission.cpp)
+  target_link_libraries(forge_critical_suspends_admission PRIVATE oresforge_core)
+  add_test(NAME forge_critical_suspends_admission COMMAND forge_critical_suspends_admission)
+  set_tests_properties(forge_critical_suspends_admission PROPERTIES TIMEOUT 20)
+endif()
+
+
+# Current scalar collection admission and historical #36 fixture recovery.
+add_test(NAME scalar_collection_admission_recovery
+  COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:forge_scalar>" "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/collection-admission-recovery"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/collection_admission_recovery.cmake")
+set_tests_properties(scalar_collection_admission_recovery PROPERTIES TIMEOUT 90)
+
+
+# Bounded typed pattern host reference; not guest compilation or parity.
+add_executable(typed_pattern_fragment_test tests/typed_pattern_fragment.cpp)
+target_link_libraries(typed_pattern_fragment_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(typed_pattern_fragment_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(typed_pattern_fragment_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(typed_pattern_fragment_test PRIVATE -fsanitize=address,undefined)
+  endif()
+elseif(MSVC)
+  target_compile_options(typed_pattern_fragment_test PRIVATE /UNDEBUG)
+endif()
+add_test(NAME typed_pattern_fragment_test COMMAND typed_pattern_fragment_test)
+set_tests_properties(typed_pattern_fragment_test PROPERTIES TIMEOUT 60 LABELS "host-only;pattern")
+
+
+# Isolated list-pattern source-to-C++ candidate; not production CLI admission.
+add_executable(list_pattern_candidate_driver tests/list_pattern_candidate_driver.cpp)
+target_link_libraries(list_pattern_candidate_driver PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(list_pattern_candidate_driver PRIVATE -Wall -Wextra -Werror -pedantic)
+endif()
+if(Python3_EXECUTABLE)
+  add_test(NAME list_pattern_candidate_shared_guests COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
+    --driver "$<TARGET_FILE:list_pattern_candidate_driver>" --cxx "${CMAKE_CXX_COMPILER}")
+  set_tests_properties(list_pattern_candidate_shared_guests PROPERTIES TIMEOUT 300 LABELS "candidate;native;pattern")
+endif()
+
+# Explicit production List-pattern profile, with independent admission controls.
+if(BUILD_TESTING AND Python3_EXECUTABLE)
+  add_test(NAME list_pattern_cli_shared_guests COMMAND "${Python3_EXECUTABLE}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/list_pattern_candidate_shared.py"
+    --driver "$<TARGET_FILE:forge_scalar>" --cxx "${CMAKE_CXX_COMPILER}" --production-cli)
+  set_tests_properties(list_pattern_cli_shared_guests PROPERTIES TIMEOUT 300 LABELS "native;pattern;opt-in")
+endif()
+
+
+# Historical frontend regression suite retained during #43 reconciliation.
+add_executable(list_pattern_frontend_test tests/list_pattern_frontend.cpp)
+target_link_libraries(list_pattern_frontend_test PRIVATE atto_forge_checked_i64)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(list_pattern_frontend_test PRIVATE -Wall -Wextra -Werror -pedantic -UNDEBUG)
+  if(ATTO_FORGE_SANITIZERS)
+    target_compile_options(list_pattern_frontend_test PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
+    target_link_options(list_pattern_frontend_test PRIVATE -fsanitize=address,undefined)
+  endif()
+endif()
+add_test(NAME list_pattern_frontend_test COMMAND list_pattern_frontend_test)
+set_tests_properties(list_pattern_frontend_test PROPERTIES TIMEOUT 60 LABELS "host-only;pattern")
+
+# Focused allocation-avoiding continuation host regression (not guest parity).
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+  add_executable(oresforge_select_continuation_admission_host
+    verification/native_select_continuation_admission_test.cpp)
+  target_include_directories(oresforge_select_continuation_admission_host PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_select_continuation_admission_host PRIVATE cxx_std_20)
+  target_compile_options(oresforge_select_continuation_admission_host PRIVATE
+    $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+  target_link_libraries(oresforge_select_continuation_admission_host PRIVATE Threads::Threads)
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang)$")
+    target_compile_definitions(oresforge_select_continuation_admission_host PRIVATE ATTO_LINKER_ALLOC_PROBE=1)
+    target_compile_options(oresforge_select_continuation_admission_host PRIVATE -fno-builtin)
+    target_link_options(oresforge_select_continuation_admission_host PRIVATE
+      -Wl,--wrap=malloc -Wl,--wrap=calloc -Wl,--wrap=realloc
+      -Wl,--wrap=aligned_alloc -Wl,--wrap=posix_memalign)
+  endif()
+  add_test(NAME oresforge_select_continuation_admission_host COMMAND oresforge_select_continuation_admission_host)
+  set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
+endif()
+
+# Native FIFO identity and sampled concurrent history host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    foreach(case IN ITEMS ring_identity concurrent_history)
+        set(target "oresforge-native-fifo-${case}")
+        add_executable(${target} verification/native_channel_${case}_test.cpp)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+        target_compile_options(${target} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        add_test(NAME native_fifo_${case}_host COMMAND ${target})
+        set_tests_properties(native_fifo_${case}_host PROPERTIES TIMEOUT 120 LABELS "host-only;fifo")
+    endforeach()
+endif()
+
+# Selectable channel lifetime and ordering host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+  add_executable(oresforge_selectable_channel_lifetime
+    verification/native_selectable_channel_lifetime_test.cpp)
+  target_include_directories(oresforge_selectable_channel_lifetime PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_selectable_channel_lifetime PRIVATE cxx_std_17)
+  target_link_libraries(oresforge_selectable_channel_lifetime PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_selectable_channel_lifetime PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_selectable_channel_lifetime_host COMMAND oresforge_selectable_channel_lifetime)
+  set_tests_properties(forge_selectable_channel_lifetime_host PROPERTIES TIMEOUT 30)
+
+  add_executable(oresforge_selectable_channel_order verification/native_selectable_channel_order_test.cpp)
+  target_include_directories(oresforge_selectable_channel_order PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_selectable_channel_order PRIVATE cxx_std_17)
+  target_compile_options(oresforge_selectable_channel_order PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+  target_link_libraries(oresforge_selectable_channel_order PRIVATE Threads::Threads)
+  add_test(NAME forge_selectable_channel_order_host COMMAND oresforge_selectable_channel_order)
+  set_tests_properties(forge_selectable_channel_order_host PROPERTIES TIMEOUT 30)
+
+  add_executable(oresforge_selectable_channel_batch verification/native_selectable_channel_batch_test.cpp)
+  target_include_directories(oresforge_selectable_channel_batch PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(oresforge_selectable_channel_batch PRIVATE cxx_std_17)
+  target_compile_options(oresforge_selectable_channel_batch PRIVATE $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror -UNDEBUG>)
+  target_link_libraries(oresforge_selectable_channel_batch PRIVATE Threads::Threads)
+  add_test(NAME forge_selectable_channel_batch_host COMMAND oresforge_selectable_channel_batch)
+  set_tests_properties(forge_selectable_channel_batch_host PROPERTIES TIMEOUT 60)
+endif()
+
+# Experimental host-only compact scalar chain profile; explicit native regression.
+add_executable(compact_scalar_chain_test tests/compact_scalar_chain.cpp)
+target_link_libraries(compact_scalar_chain_test PRIVATE oresforge_core)
+target_compile_features(compact_scalar_chain_test PRIVATE cxx_std_20)
+
+add_executable(zorde_compact_inventory tests/zorde_compact_inventory.cpp)
+target_link_libraries(zorde_compact_inventory PRIVATE oresforge_core)
+target_compile_features(zorde_compact_inventory PRIVATE cxx_std_20)
+
+add_executable(compact_binding_sequence_test tests/compact_binding_sequence.cpp)
+target_link_libraries(compact_binding_sequence_test PRIVATE oresforge_core)
+target_compile_features(compact_binding_sequence_test PRIVATE cxx_std_20)
+
+add_executable(compact_call_immediate_test tests/compact_call_immediate.cpp)
+target_link_libraries(compact_call_immediate_test PRIVATE oresforge_core)
+target_compile_features(compact_call_immediate_test PRIVATE cxx_std_20)
+
 # Restricted independent functional-pipeline Atto frontend. The preexisting
 # forge_scalar syntax and its 100+ oracle/execution cases are unchanged.
 add_executable(forge_functional tools/forge_functional.cpp)
@@ -714,7 +2093,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   endif()
 endif()
 
-# Four *compiled* Atto source guests plus fourteen fail-closed source cases.
+# Compiled native guests, diagnostics, tuple-stage and publication controls.
 # Real C++ object/native execution, not host-only scalar evaluator tests.
 add_test(NAME functional_pipeline_guests
   COMMAND "${CMAKE_COMMAND}"
@@ -724,3 +2103,94 @@ add_test(NAME functional_pipeline_guests
     "-DFORGE=$<TARGET_FILE:forge_functional>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/functional-pipeline-guests"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/functional_pipelines.cmake")
+
+# Native host-only projection, constructed checked-domain ASTs; no guest proof.
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_executable(forge_index_scalar_body_model verification/index_scalar_body_model.cpp)
+  target_include_directories(forge_index_scalar_body_model PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(forge_index_scalar_body_model PRIVATE cxx_std_20)
+  if(ATTO_FORGE_SANITIZERS AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_index_scalar_body_model PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+    target_link_options(forge_index_scalar_body_model PRIVATE -fsanitize=address,undefined)
+  endif()
+  add_test(NAME forge_index_scalar_body_model_v1
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_scalar_body_oracle.py" "$<TARGET_FILE:forge_index_scalar_body_model>")
+  set_tests_properties(forge_index_scalar_body_model_v1 PROPERTIES TIMEOUT 45 LABELS "host-only;index")
+endif()
+
+if(BUILD_TESTING)
+  add_executable(oresforge_trap_option_status_test tests/trap_option_status_test.cpp)
+  target_include_directories(oresforge_trap_option_status_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_trap_option_status_test PRIVATE cxx_std_20)
+  target_compile_definitions(oresforge_trap_option_status_test PRIVATE ATTO_FORGE_PRODUCTION_TYPES=1)
+  add_test(NAME forge_trap_option_status_mapping COMMAND oresforge_trap_option_status_test)
+  set_tests_properties(forge_trap_option_status_mapping PROPERTIES TIMEOUT 30 LABELS "host-only")
+endif()
+
+# Bounded host-native transition replay; not guest/scheduler qualification.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(native_continuation_transition_replay_test verification/native_continuation_transition_replay_test.cpp)
+  target_include_directories(native_continuation_transition_replay_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(native_continuation_transition_replay_test PRIVATE cxx_std_20)
+  target_link_libraries(native_continuation_transition_replay_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_continuation_transition_replay_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME native_continuation_transition_replay_test COMMAND native_continuation_transition_replay_test)
+  set_tests_properties(native_continuation_transition_replay_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
+  add_executable(research_continuation_trace_test tests/research_continuation_trace_test.cpp)
+  target_include_directories(research_continuation_trace_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(research_continuation_trace_test PRIVATE cxx_std_20)
+  target_link_libraries(research_continuation_trace_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(research_continuation_trace_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME research_continuation_trace_test COMMAND research_continuation_trace_test)
+  set_tests_properties(research_continuation_trace_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
+  add_executable(research_continuation_history_test tests/research_continuation_history_test.cpp)
+  target_include_directories(research_continuation_history_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(research_continuation_history_test PRIVATE cxx_std_20)
+  target_link_libraries(research_continuation_history_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(research_continuation_history_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME research_continuation_history_test COMMAND research_continuation_history_test)
+  set_tests_properties(research_continuation_history_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;linearizability")
+  foreach(target IN ITEMS continuation_lifetime_reference continuation_lifetime_reference_ndebug)
+    add_executable(${target} verification/formal/continuation_lifetime_v1.cpp)
+    target_compile_features(${target} PRIVATE cxx_std_20)
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+      target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    endif()
+  endforeach()
+  target_compile_definitions(continuation_lifetime_reference_ndebug PRIVATE NDEBUG)
+  add_test(NAME continuation_lifetime_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  add_test(NAME continuation_reclamation_progress_v1 COMMAND continuation_lifetime_reference progress)
+  add_test(NAME continuation_reclamation_progress_v1_optimized COMMAND continuation_lifetime_reference_ndebug progress)
+  set_tests_properties(continuation_lifetime_v1 continuation_lifetime_v1_optimized
+    continuation_reclamation_progress_v1 continuation_reclamation_progress_v1_optimized
+    PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;formal")
+  # Preserve the preexisting Forge CTest aliases.
+  add_test(NAME continuation_lifetime_model_v1 COMMAND continuation_lifetime_reference lifetime)
+  add_test(NAME continuation_lifetime_model_v1_optimized COMMAND continuation_lifetime_reference_ndebug lifetime)
+  set_tests_properties(continuation_lifetime_model_v1 continuation_lifetime_model_v1_optimized
+    PROPERTIES TIMEOUT 30 LABELS "formal-model;continuation")
+endif()
+
+
+# Two-operation host race histories; no claim of general scheduler refinement.
+if(BUILD_TESTING)
+  find_package(Threads REQUIRED)
+  add_executable(native_continuation_races_test verification/native_continuation_races_test.cpp)
+  target_include_directories(native_continuation_races_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(native_continuation_races_test PRIVATE cxx_std_20)
+  target_link_libraries(native_continuation_races_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(native_continuation_races_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
+  set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
+endif()

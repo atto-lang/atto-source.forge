@@ -1,0 +1,25 @@
+name: Forge production parking resource bounds
+on:
+  pull_request:
+    paths: ['include/atto/runtime_parking_effects.hpp','tests/parking_resource_bound.*','.github/workflows/parking-resource-bound.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Shared graph corpus and strict counters
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          python3 tests/parking_resource_bound.py g++ clang++ | tee "$RUNNER_TEMP/bounds"
+          test "$(grep -Fxc 'FORGE_PARKING_RESOURCE_PASS graphs=266244 rows=801792 scans=1661198 max_scans=65456 max_visits=4 mutations=1' "$RUNNER_TEMP/bounds")" = 2
