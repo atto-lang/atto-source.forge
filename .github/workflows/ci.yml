@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
 
 permissions:
@@ -11,9 +13,35 @@ permissions:
 
 concurrency:
   group: forge-ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
 
 jobs:
+  source-free-codeowners-contract:
+    if: github.repository == 'atto-lang/atto-source.forge'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          clean: true
+      - name: Verify exact checkout for source-free CODEOWNERS policy test
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          echo "CODEOWNERS_CONTRACT_SOURCE_HEAD=$EXPECTED_HEAD"
+          echo "CODEOWNERS_CONTRACT_SOURCE_TREE=$(git rev-parse 'HEAD^{tree}')"
+      - name: Test independent trusted-runner CODEOWNERS (source-free)
+        run: python3 -m unittest discover -s verification -p test_source_local_codeowners.py -v
+
   bootstrap:
     strategy:
       fail-fast: false
@@ -36,7 +64,7 @@ jobs:
           echo "EXACT_SOURCE_COMMIT=$(git rev-parse HEAD)"
           echo "EXACT_SOURCE_TREE=$(git rev-parse HEAD^{tree})"
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DATTO_FORGE_LEGACY_ALLOC_PROFILE=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - name: Compile
         run: cmake --build build --parallel 2
       - name: Self-test fail-closed Option-pattern evidence harness (synthetic only)
@@ -78,7 +106,7 @@ jobs:
       - name: Configure ASan and UBSan
         run: >-
           cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug
-          -DBUILD_TESTING=ON -DATTO_FORGE_LEGACY_ALLOC_PROFILE=ON -DCMAKE_CXX_COMPILER=clang++
+          -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=clang++
           -DCMAKE_CXX_FLAGS="-O1 -g -fno-omit-frame-pointer -fsanitize=address,undefined"
           -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined"
       - name: Compile

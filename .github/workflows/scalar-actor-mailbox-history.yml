@@ -1,0 +1,42 @@
+name: Scalar actor mailbox lifecycle history
+on:
+  pull_request:
+    paths: ['runtime/scalar_actor.*','runtime/actor_frames.hpp','runtime/CooperationBudget.hpp','runtime/arena/ActorOwnedI64Heap.*','verification/scalar_actor_mailbox_history.cpp','verification/formal/scalar-actor-mailbox-conservation-v1.smt2','.github/workflows/scalar-actor-mailbox-history.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Actual native histories and abstract accounting model
+        env:
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          "$CC" -std=c11 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -pthread -I. -c runtime/arena/ActorOwnedI64Heap.c -o "$RUNNER_TEMP/heap.o"
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -pthread -I. runtime/scalar_actor.cpp verification/scalar_actor_mailbox_history.cpp "$RUNNER_TEMP/heap.o" -o "$RUNNER_TEMP/history"
+          timeout 120s "$RUNNER_TEMP/history" | tee "$RUNNER_TEMP/native"
+          grep -E '^SCALAR_ACTOR_MAILBOX_HISTORY_PASS histories=512 operations=1536 normal=256 failure=256 overlaps=[1-9][0-9]* mutation_controls=4 positive_controls=1$' "$RUNNER_TEMP/native"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 verification/formal/scalar-actor-mailbox-conservation-v1.smt2 | tee "$RUNNER_TEMP/proof"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat sat sat sat | diff - "$RUNNER_TEMP/proof"
+          git diff --exit-code HEAD --

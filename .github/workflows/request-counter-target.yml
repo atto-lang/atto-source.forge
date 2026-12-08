@@ -1,0 +1,31 @@
+name: Request counter target reference (not production)
+on:
+  pull_request:
+    paths:
+      - 'verification/request-counter-boundary.cpp'
+      - '.github/workflows/request-counter-target.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'verification/request-counter-boundary.cpp'
+      - '.github/workflows/request-counter-target.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Execute exact target reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/request-counter-boundary.cpp)" = 9846c31b56fa963de076663c6d15131ad1c6582a
+          g++ -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -fsanitize=undefined -fno-sanitize-recover=all verification/request-counter-boundary.cpp -o "$RUNNER_TEMP/counter"
+          "$RUNNER_TEMP/counter"

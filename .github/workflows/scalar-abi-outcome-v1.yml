@@ -1,0 +1,27 @@
+name: Forge scalar ABI contract proof
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.*'
+      - 'verification/formal/scalar-abi-outcome-v1.smt2'
+      - '.github/workflows/scalar-abi-outcome-v1.yml'
+permissions:
+  contents: read
+jobs:
+  formal:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check abstract outcome contract and nonvacuity controls
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/formal/scalar-abi-outcome-v1.smt2 > actual
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat > expected
+          diff -u expected actual
+          cat actual

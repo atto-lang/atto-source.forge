@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -29,16 +30,19 @@ void reject(const std::function<void()>& fn) {
   try { fn(); } catch (const std::exception&) { caught=true; }
   ensure(caught,"expected rejection");
 }
-void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic) {
+void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic,
+                       std::source_location where=std::source_location::current()) {
   try {
     fn();
   } catch (const std::exception& error) {
     if (std::string_view(error.what()).find(diagnostic)==std::string_view::npos)
       throw std::runtime_error("source rejected for wrong reason: "+
-                               std::string(error.what()));
+                               std::string(error.what())+" (expected: "+std::string(diagnostic)+") at line "+
+                               std::to_string(where.line()));
     return;
   }
-  throw std::runtime_error("malformed source admitted unexpectedly");
+  throw std::runtime_error("malformed source admitted unexpectedly at line "+
+                           std::to_string(where.line())+" (expected: "+std::string(diagnostic)+")");
 }
 oresforge::Program source(const std::string& expr) {
   return oresforge::parse_source("define pub fnc main() : int { return "+expr+"; }");
@@ -47,6 +51,152 @@ oresforge::Program source(const std::string& expr) {
 int main() {
   try {
     using namespace oresforge;
+    // Actual Forge stage-0 parser -> checked scalar IR -> interpreter:
+    // immediate projections only, never an allocated/escaping Tuple value.
+    ensure(interpret(source("Tuple.of(19,23)[1]"))==23,
+           "Tuple.of scalar projection");
+    ensure(interpret(source("Tuple.of(-9223372036854775808,7)[0]"))==
+           std::numeric_limits<std::int64_t>::min(),
+           "tuple projection preserves signed i64 minimum");
+    ensure(interpret(source("Tuple.of(19,-23)[1]"))==-23,
+           "canonical tuple projection preserves signed negative literal");
+    ensure(interpret(parse_runtime_source(
+           "fnc main():int{return Tuple.of(19,23)[1];}"))==23,
+           "runtime-entry frontend uses the same checked tuple lowering");
+    // Ordinary user-declared Tuple functions cannot be stolen by the
+    // compiler-owned Tuple.of recognition.
+    ensure(interpret(parse_source(
+      "fnc Tuple(x:int):int{return x;} fnc main():int{return Tuple(42);}"))==42,
+      "unqualified user Tuple function remains callable");
+    for (const auto& invalid : {
+      "Tuple.of(11,23)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_TUPLE_ESCAPE_UNSUPPORTED");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[2]", "Tuple.of()[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_BOUNDS");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(x,23)[0]", "Tuple.of(true,2)[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_LITERAL_ONLY");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[i]", "Tuple.of(11,23)[-1]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_INDEX");
+    }
+    reject_diagnostic([&] {
+      (void)source("Tuple.of(9223372036854775808,3)[0]");
+    }, "E_TUPLE_RANGE");
+    for (const auto& invalid : {
+      "Map.of()", "Entry.of(1,2)", "Pair.of(1,2)", "Array.of(1)",
+      "List.of(1)", "Vector.of(1)", "Record.of()", "Set.of(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_AGGREGATE_FACTORY_UNSUPPORTED");
+    }
+    // The removed constructor aliases all fail at the parser boundary,
+    // not with a generic aggregate unsupported diagnostic.
+    for (const auto& removed : {
+      "~tuple(19,23)[1]", "~tuple()", "~tuple(1,2)[0]+41",
+      "~map()", "~entry(1,2)", "~pair(1,2)", "~array(1)",
+      "~list(1)", "~vector(1)", "~record()", "~set(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(removed); },
+                        "E_COLLECTION_FACTORY_REMOVED");
+    }
+    ensure(interpret(parse_source(
+        "fnc main():int{/* ~map() Map.of() */return 42;}"))==42,
+        "collection words in comments remain inert");
+    // Compile the same literal projection through both native scalar emitters.
+    for (auto arch:{Arch::X86_64,Arch::ARM64}) {
+      ensure(emit_asm(source("Tuple.of(19,23)[1]"),arch)==emit_asm(source("23"),arch),
+             "tuple projection matches constant native AOT emission");
+    }
+    std::string tuple_boundary="Tuple.of(";
+    for (int i=0;i<32;++i) { if(i) tuple_boundary+=","; tuple_boundary+="7"; }
+    ensure(interpret(source(tuple_boundary+")[31]"))==7,"32-element tuple projection");
+    reject_diagnostic([&]{(void)source(tuple_boundary+",8)[32]");},"E_TUPLE_ARITY");
+    // Scalar admission only; the specialized native actor lane is independent.
+    for (std::string_view candidate : {
+        "define actor A as end", "define pub actor A as end",
+        "define shared actor A as end", "define untrusted actor A as end",
+        "define isoactor A as end", "shared actor A {}", "untrusted actor A {}",
+        "isoactor A {}", "define tcp actor A as end", "define websocket actor A as end",
+        "define transform actor A as end", "define pipe actor A as end",
+        "define actor A extends Base as end", "define actor A implements Contract as end"}) {
+      reject_diagnostic([&] { (void)parse_source(candidate); },
+          "class/actor methods require typed native lowering");
+      reject_diagnostic([&] { (void)parse_runtime_source(candidate); },
+          "class/actor methods require typed native lowering");
+    }
+    ensure(interpret(parse_source("fnc main():int{/* isoactor A {} */return 42;}"))==42,
+        "actor hierarchy comment is inert");
+    ensure(interpret(parse_source("fnc main():int{return 42;} // shared actor A {}"))==42,
+        "actor prefix comment is inert");
+    // Checked literal aggregate aliases reach the existing scalar IR and
+    // native emitter, not a host-language aggregate evaluator.
+    const auto named_aggregates=parse_source(
+      "pub fnc main():int{"
+      "const Record<infer R> r=(a=1,b=true);"
+      "const Tuple<infer T> t=(true,2);"
+      "const struct<infer S> s={a:3};"
+      "const Record<R> r2=(b=false,a=10);"
+      "const Tuple<T> t2=(false,12);"
+      "const struct<S> s2={a:20};"
+      "return r2.a+t2[1]+s2.a;}");
+    ensure(interpret(named_aggregates)==42,"named aggregate scalar interpreter");
+    ensure(emit_asm(named_aggregates,Arch::X86_64).find("movabs $42")!=std::string::npos,
+           "named aggregate x86_64 emission");
+    ensure(emit_asm(named_aggregates,Arch::ARM64).find("movz x0, #42")!=std::string::npos,
+           "named aggregate arm64 emission");
+    ensure(interpret(parse_source("fnc main():int{const Record r=(a=10);"
+      "const Tuple t=(true,12);const struct s={a:20};return r.a+t[1]+s.a;}"))==42,
+      "anonymous aggregate has no type binding");
+    for (const auto* body : {
+      "const Record<infer> r=(a=1);return 0;",
+      "const Record<R> r=(a=1);return 0;",
+      "const Record<infer Map> r=(a=1);return 0;",
+      "const Record<infer R> r=(a=1);const Tuple<infer R> t=(1,2);return 0;",
+      "const Record<infer R> r=(a=1);const Record<R> s=(a=true);return 0;",
+      "const Record<infer R> r=(a=1);const Record<R> s=(a=1,b=2);return 0;",
+      "const Record<infer R> r=(a=1,b=2);const Record<R> s=(a=1);return 0;",
+      "const Record<infer R> r=(a=1,a=2);return 0;",
+      "const Tuple<infer T> t=(1,true);const Tuple<T> s=(true,1);return 0;",
+      "const Tuple<infer T> t=(1,true);const Tuple<T> s=(1);return 0;",
+      "const struct<infer S> s={a:1};const Record<S> r=(a=1);return 0;",
+      "const Record<infer R> r=(a=1);return r;",
+      "const Record<infer R> r=(a=true);return r.a;",
+      "const Tuple<infer T> t=(1,true);return t[2];",
+      "const Record<infer R> r=(a=unknown);return 0;"
+    }) reject([&] { (void)parse_source(std::string("fnc main():int{")+body+"}"); });
+    reject([&] { (void)parse_source("fnc first():int{const Record<infer R> r=(a=1);return r.a;}"
+      "fnc main():int{const Record<R> r=(a=42);return r.a;}"); });
+    for (const auto* alias : {"while","select","await","Pointer","ActorMail",
+        "ReadLoan","AtomicInt","RwLock","unsafe","persistent"}) {
+      const std::string src=std::string("fnc main():int{const Record<infer ")+alias+
+          "> r=(a=1);return r.a;}";
+      reject_diagnostic([&] { (void)parse_source(src); },
+          std::string_view(alias)=="unsafe" ? "UNSAFE_BACKEND_UNSUPPORTED" : "E_TYPE_NAME");
+    }
+    reject_diagnostic([&] { (void)parse_source(
+      "fnc main():int{const Record<infer R> select=(a=1);return 0;}"); }, "E_TYPE_NAME");
+    reject_diagnostic([&] { (void)parse_source(
+      "fnc main():int{const struct<infer S> s={await:1};return 0;}"); }, "E_TYPE_NAME");
+    ensure(interpret(parse_source("fnc main():int{const Record<infer If> r=(a=1);"
+      "const Record<If> s=(a=42);return s.a;}"))==42,"case-sensitive alias");
+    const auto changed_aggregates=parse_source("fnc main():int{"
+      "const Record<infer R> r=(a=1,b=true);const Record<R> r2=(b=false,a=11);"
+      "const Tuple<infer T> t=(true,2);const Tuple<T> t2=(false,14);"
+      "const struct<infer S> s={a:3};const struct<S> s2={a:23};"
+      "return r2.a+t2[1]+s2.a;}");
+    ensure(interpret(changed_aggregates)==48,"distinct aggregate reuse values");
+    ensure(emit_asm(changed_aggregates,Arch::X86_64).find("movabs $48")!=std::string::npos,
+           "distinct aggregate native emission");
     // Two-word contextual declarations are not executable stage-0 scalar
     // functions; every mode must reject with the correct semantic capability.
     for (std::string_view source_text : {
@@ -390,7 +540,7 @@ int main() {
     reject_diagnostic([] { parse_source("fnc main():int{return rt deref value;}"); },
                       "pointer-style runtime operation is not valid Oreslang source");
     reject_diagnostic([] { parse_source("fnc main():int{return rt borrow mut value;}"); },
-                      "legacy 'rt borrow mut' is not valid Oreslang");
+                      "runtime ownership operation requires typed lowering in Forge");
     reject_diagnostic([] { parse_source("fnc main():int{return rt mut borrow value;}"); },
                       "runtime ownership operation requires typed lowering in Forge");
     // Shared mutation cannot silently degrade to a scalar alias. The scalar
@@ -460,7 +610,7 @@ int main() {
     // Both source frontends must validate bytes before ignoring comments.
     // A lexical skip is not permission to admit malformed source encodings.
     const std::string callable_comment="fnc main():int{return 1;} // ";
-    for (const std::string bad : {
+    for (const std::string& bad : {
         std::string("\xc0\xaf",2), std::string("\xed\xa0\x80",3),
         std::string("\xe2\x82",2), std::string("\xf4\x90\x80\x80",4),
         std::string("\x80",1)}) {
@@ -500,6 +650,158 @@ int main() {
     reject_diagnostic([] { calls::parse(
       "fnc other(x:int):int{return x;}"
       " fnc main():int{return other();}"); },"function arity mismatch");
+    // Typed predicates must remain verifiable even for externally supplied IR.
+    auto typed=calls::parse("fnc main(x:int):int{^ x eq 0 ? 42 : 7;}");
+    ensure(calls::interpret(typed,std::array<std::int64_t,1>{0})==42,"typed ternary true");
+    ensure(calls::interpret(typed,std::array<std::int64_t,1>{1})==7,"typed ternary false");
+    auto negated=calls::parse("fnc main(x:int):int{return unless x !eq 0 then 42 else 7 fi;}");
+    ensure(calls::interpret(negated,std::array<std::int64_t,1>{0})==42,"negation true");
+    ensure(calls::interpret(negated,std::array<std::int64_t,1>{1})==7,"negation false");
+    auto forged_pred=calls::parse("fnc main():int{return true ? 42 : 7;}");
+    forged_pred.functions[0].nodes[0].kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(forged_pred); },"condition_not_bool");
+    auto forged_bool=calls::parse("fnc main():int{return true ? 42 : 7;}");
+    forged_bool.functions[0].nodes[0].value=2;
+    reject_diagnostic([&] { calls::verify(forged_bool); },"invalid Boolean literal");
+    auto forged_arm=calls::parse("fnc main():int{return true ? 1 : 0;}");
+    forged_arm.functions[0].nodes[1].kind=calls::Kind::Boolean;
+    reject_diagnostic([&] { calls::verify(forged_arm); },"conditional branch is not int");
+    auto forged_mixed=calls::parse("fnc main():int{return true eq false ? 42 : 7;}");
+    forged_mixed.functions[0].nodes[1].kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(forged_mixed); },"comparison operand type mismatch");
+    auto forged_negation=calls::parse("fnc main():int{return unless true then 42 else 7 fi;}");
+    forged_negation.functions[0].nodes[0].kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(forged_negation); },"condition_not_bool");
+    // Neutral left literals may be eliminated during lowering. Use
+    // non-neutral literals so the logical opcode remains, and locate its
+    // actual operands rather than relying on unstable node numbering.
+    for (const auto& logical : {
+        std::pair{std::string("false && true"),calls::Kind::And},
+        std::pair{std::string("true || false"),calls::Kind::Or}}) {
+      const auto original=calls::parse("fnc main():int{return "+logical.first+" ? 42 : 7;}");
+      const auto& nodes=original.functions[0].nodes;
+      std::vector<int> operands;
+      for (const auto& node:nodes)
+        if (node.kind==logical.second) {
+          ensure(operands.empty(),"duplicate logical test opcode");
+          operands=node.children;
+        }
+      ensure(operands.size()==2,"logical mutation must target retained binary opcode");
+      ensure(calls::interpret(original,{})==(logical.second==calls::Kind::And?7:42),
+             "logical positive control");
+      for (const auto operand:operands) {
+        auto forged_logical=original;
+        auto& target=forged_logical.functions[0].nodes.at(static_cast<std::size_t>(operand));
+        ensure(target.kind==calls::Kind::Boolean,"logical mutation must change Boolean operand");
+        target.kind=calls::Kind::Constant;
+        reject_diagnostic([&] { calls::verify(forged_logical); },"condition_not_bool");
+      }
+    }
+    auto guard=calls::parse("fnc main(int x):int{guard x>0 {^ 1;} guard x neq 5 else return 2; end return 42;}");
+    ensure(calls::interpret(guard,std::array<std::int64_t,1>{0})==1,"guard first failure exits callable");
+    ensure(calls::interpret(guard,std::array<std::int64_t,1>{5})==2,"guard second failure exits callable");
+    ensure(calls::interpret(guard,std::array<std::int64_t,1>{3})==42,"guard success continues");
+    auto guard_wrong_type=calls::parse("fnc main():int{guard true {return 1;} return 42;}");
+    guard_wrong_type.functions[0].nodes[0].kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(guard_wrong_type); },"condition_not_bool");
+    auto bool_xor=calls::parse("fnc main(x:int):int{return Xor(x eq 0,false) ? 42 : 7;}");
+    ensure(calls::interpret(bool_xor,std::array<std::int64_t,1>{0})==42,"Boolean Xor true");
+    ensure(calls::interpret(bool_xor,std::array<std::int64_t,1>{1})==7,"Boolean Xor false");
+    auto integer_xor=calls::parse("fnc main(a:int,b:int):int{return a ^^ b;}");
+    ensure(calls::interpret(integer_xor,std::array<std::int64_t,2>{11,4})==15,"integer XOR");
+    auto bad_integer_xor=calls::parse("fnc main():int{return 11 ^^ 4;}");
+    bad_integer_xor.functions[0].nodes[1].kind=calls::Kind::Boolean;
+    bad_integer_xor.functions[0].nodes[1].value=1;
+    reject_diagnostic([&] { calls::verify(bad_integer_xor); },"Boolean is not an int");
+    auto bad_xor=calls::parse("fnc main():int{return Xor(true,false) ? 42 : 7;}");
+    bad_xor.functions[0].nodes[1].kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(bad_xor); },"Boolean Xor requires two bool operands");
+    auto result_bind=calls::parse("fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?;return trap! (q+q);}");
+    const auto rb_ok=calls::interpret_result(result_bind,std::array<std::int64_t,2>{6,3});
+    const auto rb_err=calls::interpret_result(result_bind,std::array<std::int64_t,2>{1,0});
+    ensure(rb_ok.value==4 && rb_ok.status==calls::ArithmeticStatus::Ok,"Result local success");
+    ensure(rb_err.status==calls::ArithmeticStatus::DivisionByZero,"Result propagation retains code");
+    auto forged_local=result_bind;
+    for(auto& node:forged_local.functions[1].nodes)
+      if(node.kind==calls::Kind::Local) node.value=-1;
+    reject_diagnostic([&] { calls::verify(forged_local); },"invalid scalar Result local use");
+    auto forged_result=result_bind;
+    for(auto& node:forged_result.functions[1].nodes)
+      if(node.kind==calls::Kind::ResultCall) node.kind=calls::Kind::Call;
+    reject_diagnostic([&] { calls::verify(forged_result); },"scalar Result call type mismatch");
+    auto option=calls::parse("fnc main(x:int):Option<int>{return if x eq 0 then Some(x) else None fi;}");
+    const auto option_some=calls::interpret_option(option,std::array<std::int64_t,1>{0});
+    const auto option_none=calls::interpret_option(option,std::array<std::int64_t,1>{1});
+    ensure(option_some.value==0 && option_some.tag==1,"Some zero is not None");
+    ensure(option_none.value==0 && option_none.tag==0,"None payload is zeroed");
+    auto bad_option=option;
+    bad_option.functions[0].nodes.back().kind=calls::Kind::If;
+    reject_diagnostic([&] { calls::verify(bad_option); },"invalid scalar Option return");
+    auto matched=calls::parse("fnc main():int{return match<int> Some(42) over on Some(n):int -> n, on None:int -> 0, end;}");
+    ensure(calls::interpret(matched,{})==42,"Option match payload");
+    auto forged_match=matched;
+    std::swap(forged_match.functions[0].nodes.back().children[1],forged_match.functions[0].nodes.back().children[2]);
+    reject_diagnostic([&] { calls::verify(forged_match); },"Option payload outside Some arm");
+    auto result_match=calls::parse("fnc main():int{return match<int> Ok(42) over on Ok(n):int -> n, on Err():int -> 0, end;}");
+    ensure(calls::interpret(result_match,{})==42,"scalar Result match consumes successful payload");
+    auto flat_ok=calls::parse("fnc main():int{return match<int> trap! Ok(42) over on Ok(n):int -> n, on Err(_):int -> 0, end;}");
+    ensure(calls::interpret(flat_ok,{})==42,"trap Ok stays flat");
+    auto flat_fault=calls::parse("fnc main():int{return match<int> trap! Ok(1/0) over on Ok(n):int -> n, on Err(_):int -> 42, end;}");
+    ensure(calls::interpret(flat_fault,{})==42,"trap Ok captures ordinary payload effect");
+    auto forged_result_match=result_match;
+    auto& match_node=forged_result_match.functions[0].nodes.back();
+    std::swap(match_node.children[1],match_node.children[2]);
+    reject_diagnostic([&] { calls::verify(forged_result_match); },"Result payload outside Ok arm");
+    auto forged_result_subject=result_match;
+    auto& subject=forged_result_subject.functions[0].nodes.at(
+        static_cast<std::size_t>(forged_result_subject.functions[0].nodes.back().children[0]));
+    subject.kind=calls::Kind::Some;
+    reject_diagnostic([&] { calls::verify(forged_result_subject); },"Result match requires Result subject");
+    auto bad_ok=calls::parse("fnc main(x:int):Result<int,Error>{return Ok(x);}");
+    bad_ok.functions[0].nodes[0].kind=calls::Kind::Boolean;
+    bad_ok.functions[0].nodes[0].value=1;
+    reject_diagnostic([&] { calls::verify(bad_ok); },"constructor requires int payload");
+    auto effect=calls::parse("fnc main(a:int):Result<int,Error>{return Ok(a+1);}");
+    const auto escaped=calls::interpret_effect(effect,std::array<std::int64_t,1>{9223372036854775807LL});
+    ensure(escaped.value==0 && escaped.tag==0 && escaped.effect==calls::ArithmeticStatus::Overflow,
+           "ordinary effect does not become Err");
+    auto captured=calls::parse("fnc main(a:int):Result<int,Error>{return trap! (a+1);}");
+    const auto err=calls::interpret_effect(captured,std::array<std::int64_t,1>{9223372036854775807LL});
+    ensure(err.value==0 && err.tag==65537 && err.effect==calls::ArithmeticStatus::Ok,
+           "trap converts ordinary effect into Err");
+    auto bool_helper=calls::parse(
+      "use namespace types; pub fnc fits(int x):bool{return x>=-128 && x<=127;}"
+      " fnc main(int x):int{return fits(x) ? 1 : 0;}");
+    ensure(calls::interpret(bool_helper,std::array<std::int64_t,1>{-128})==1,
+           "typed helper preserves inclusive bound");
+    ensure(calls::interpret(bool_helper,std::array<std::int64_t,1>{128})==0,
+           "typed helper rejects out of range");
+    auto mixed_bool=calls::parse(
+      "fnc choose(bool b,int x):int{return b ? x : 7;}"
+      " fnc main():int{return choose(x:42,b:true);}");
+    ensure(calls::interpret(mixed_bool,std::array<std::int64_t,0>{})==42,
+           "Boolean formal type follows named slot binding");
+    auto wrong_bool_formal=mixed_bool;
+    wrong_bool_formal.functions[0].boolean_parameters[0]=false;
+    reject_diagnostic([&] { calls::verify(wrong_bool_formal); },"callable parameter type mismatch");
+    auto short_formal_inventory=mixed_bool;
+    short_formal_inventory.functions[0].boolean_parameters.pop_back();
+    reject_diagnostic([&] { calls::verify(short_formal_inventory); },"invalid callable formal type inventory");
+    auto wrong_named_type=mixed_bool;
+    for(auto& n:wrong_named_type.functions[1].nodes)
+      if(n.kind==calls::Kind::Boolean) n.kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(wrong_named_type); },"int is not a Boolean argument");
+    auto wrong_bool_return=bool_helper;
+    wrong_bool_return.functions[0].returns_bool=false;
+    reject_diagnostic([&] { calls::verify(wrong_bool_return); },"callable int return cannot be Boolean or Result");
+    auto wrong_bool_call=bool_helper;
+    for(auto& node:wrong_bool_call.functions[1].nodes)
+      if(node.kind==calls::Kind::BoolCall) node.kind=calls::Kind::Call;
+    reject_diagnostic([&] { calls::verify(wrong_bool_call); },"Boolean target type mismatch");
+    auto wrong_bool_target=bool_helper;
+    for(auto& node:wrong_bool_target.functions[1].nodes)
+      if(node.kind==calls::Kind::BoolCall) {node.callee=1;node.name="main";}
+    reject_diagnostic([&] { calls::verify(wrong_bool_target); },"Boolean target type mismatch");
     auto corrupt=calls::parse("fnc main(x:int):int{return x+1;}");
     corrupt.functions[0].nodes.back().children[0]=999;
     reject_diagnostic([&] { calls::verify(corrupt); },
@@ -539,6 +841,34 @@ int main() {
            "negative runtime params");
     ensure(dump_ir(runtime).find("param.i64 0")!=std::string::npos,
            "parameter instruction not constant-folded");
+    const auto identity=parse_runtime_source("fnc main(a:int):int{return a;}");
+    const auto x86_identity=emit_runtime_asm(identity,Arch::X86_64);
+    const auto arm_identity=emit_runtime_asm(identity,Arch::ARM64);
+    ensure(x86_identity.find("movq %rdi, %rax")!=std::string::npos &&
+           x86_identity.find("%rsp")==std::string::npos,
+           "x86 incoming identity has no reference-storage slot or frame");
+    ensure(arm_identity.find("  ret\n")!=std::string::npos &&
+           arm_identity.find("mov x0, x0")==std::string::npos &&
+           arm_identity.find("[sp")==std::string::npos &&
+           arm_identity.find("sub sp")==std::string::npos,
+           "arm incoming identity needs no moves or frame");
+    const auto forwarded=parse_runtime_source(
+      "fnc forward(a:int,b:int,c:int,d:int):int{return d-c+b-a;}"
+      "fnc main(a:int,b:int,c:int,d:int):int{return forward(a,b,c,d);}");
+    ensure(interpret(forwarded,std::array<std::int64_t,4>{1,2,3,44})==42,
+           "four incoming values preserve formal and operand order");
+    const auto forwarded_x86=emit_runtime_asm(forwarded,Arch::X86_64);
+    const auto forwarded_arm=emit_runtime_asm(forwarded,Arch::ARM64);
+    ensure(forwarded_x86.find("movq %rdi, ")==std::string::npos &&
+           forwarded_x86.find("subq %rdi, %rax")!=std::string::npos &&
+           forwarded_x86.find("subq %rdx, %rax")!=std::string::npos,
+           "x86 forwards original incoming registers");
+    ensure(forwarded_arm.find("str x0,")==std::string::npos &&
+           forwarded_arm.find("str x1,")==std::string::npos &&
+           forwarded_arm.find("str x2,")==std::string::npos &&
+           forwarded_arm.find("str x3,")==std::string::npos &&
+           forwarded_arm.find("mov x10, x0")!=std::string::npos,
+           "arm forwards original incoming registers");
     reject_diagnostic([&] { interpret(runtime); },"runtime argument count mismatch");
     reject_diagnostic([&] { interpret(runtime,std::array<std::int64_t,1>{1}); },
                       "runtime argument count mismatch");
@@ -655,7 +985,7 @@ int main() {
     ensure(interpret(parse_source(arithmetic76))==76,
            "shared arithmetic-76 source execution");
     for (const auto& expression : {"3/2", "4/2", "5/0", "-9223372036854775808/-1"})
-      reject_diagnostic([&] { source(expression); }, "float result lowering");
+      reject_diagnostic([&] { source(expression); }, "FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED");
     for (const auto& expression : {"0.125", "1e10", "1E-10", "123.456d", "123d"})
       reject_diagnostic([&] { source(expression); }, "typed numeric lowering");
     // Internal checked-i64 IR division is distinct from the source / operator.
@@ -710,7 +1040,7 @@ int main() {
     ensure(interpret(parse_source(
                "fnc main():int{return 3;} /* caf\xc3\xa9 enum */"))==3,
            "valid UTF-8 in ignored block comment");
-    // UTF-8 source is accepted for comments, not grammar tokens.
+    // Portable Greek identifiers are admitted; Latin accents and NBSP remain rejected.
     // This must be stable under every process locale.
     reject_diagnostic([] {
       parse_source("fnc main():int {return caf\xc3\xa9;}");
@@ -720,7 +1050,9 @@ int main() {
     }, "invalid character");
     reject_diagnostic([] {
       parse_source("fnc main():int {return \xce\xbb;}");
-    }, "invalid character");
+    }, "expected integer");
+    ensure(interpret(parse_source("fnc id(\xce\xbb:int):int{return \xce\xbb;} fnc main():int{return id(42);}"))==42,
+           "portable Greek parameter executes");
     ensure(interpret(parse_source("fnc main():int {return 42;} // \xf0\x9f\x8c\x9f"))==42,
            "supplementary Unicode comment is lexically inert");
 
@@ -751,7 +1083,13 @@ int main() {
       "fnc main():int{do match 1 over on structural {x:int} v when true -> {return 1;} on _ -> {return 0;} end}",
       "fnc main():int{do match 1 over on _ -> {return 1;} end}"
     }) {
-      reject_diagnostic([&] { (void)parse_source(candidate); }, "expected");
+      reject_diagnostic([&] { (void)parse_source(candidate); },
+          std::string_view(candidate).find("do match")!=std::string_view::npos
+              ? "unexpected token" // rejected at do, before lexing match
+              : std::string_view(candidate).find("match 1 over")!=std::string_view::npos
+                  ? "MATCH_DEFAULT_BACKEND_UNSUPPORTED"
+                  : std::string_view(candidate).starts_with("routine main(structural ")
+                      ? "tuple-v2 parameter requires typed ownership/ABI lowering" : "expected");
     }
     reject_diagnostic([] {
       (void)parse_source("@structural\nfnc main():int{return 1;}");
@@ -776,7 +1114,7 @@ int main() {
     }, "tuple-v2 parameter requires typed ownership/ABI lowering");
     reject_diagnostic([] {
       parse_source("fnc main():int{match 1 over on _ -> {return 1;} end}");
-    }, "expected");
+    }, "MATCH_DEFAULT_BACKEND_UNSUPPORTED");
     // Task 70: structural and row syntax must fail closed across declaration,
     // parameter, projection and pattern surfaces. The scalar bootstrap has
     // neither row layout witnesses nor borrow/mutable-field capability checks.

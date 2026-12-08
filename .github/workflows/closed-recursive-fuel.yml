@@ -1,0 +1,40 @@
+name: Closed recursive shared dispatch fuel
+on:
+  pull_request:
+    paths:
+      - 'include/atto/closed_recursive_stage.hpp'
+      - 'include/atto/closed_recursive_source.hpp'
+      - 'include/atto/checked_i64.hpp'
+      - 'tests/closed_recursive_fuel_*'
+      - '.github/workflows/closed-recursive-fuel.yml'
+permissions:
+  contents: read
+jobs:
+  fuel:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact fuel and regression guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          python3 tests/closed_recursive_fuel_guest.py
+          bash tests/closed_recursive_stage_guest.sh
+          bash tests/closed_recursive_pipeline_guest.sh
+          OPT=2 python3 -O tests/closed_recursive_workspace_guest.py
+          git diff --exit-code HEAD --

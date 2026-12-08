@@ -1,0 +1,31 @@
+name: Forge pinned Unicode candidate and actual decoder
+on:
+  pull_request:
+    paths:
+      - 'include/atto/portable_unicode_identifier.hpp'
+      - 'contracts/unicode/**'
+      - 'verification/xid17_native_preview.cpp'
+      - '.github/workflows/xid17-native-preview.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify exact head and actual decoder
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git hash-object contracts/unicode/generated/xid17.hpp)" = 56c4a81dbb478c6c519d74889324d220b2c05e4b
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic verification/xid17_native_preview.cpp -o "$RUNNER_TEMP/xid-gcc"
+          "$RUNNER_TEMP/xid-gcc"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-sanitize-recover=all verification/xid17_native_preview.cpp -o "$RUNNER_TEMP/xid-clang"
+          "$RUNNER_TEMP/xid-clang"

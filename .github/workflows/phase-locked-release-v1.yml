@@ -1,0 +1,44 @@
+name: Forge phase-locked release arithmetic (host-only)
+on:
+  pull_request:
+    paths:
+      - 'runtime/PhaseLockedReleaseV1.hpp'
+      - 'verification/phase_locked_release_v1_test.cpp'
+      - '.github/workflows/phase-locked-release-v1.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'runtime/PhaseLockedReleaseV1.hpp'
+      - 'verification/phase_locked_release_v1_test.cpp'
+      - '.github/workflows/phase-locked-release-v1.yml'
+permissions:
+  contents: read
+jobs:
+  arithmetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and run exact-head native arithmetic
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          "$CXX" -std=c++20 -O"$OPT" -g -Wall -Wextra -Wpedantic -Werror \
+            -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie \
+            -I. verification/phase_locked_release_v1_test.cpp -o "$RUNNER_TEMP/forge-phase"
+          "$RUNNER_TEMP/forge-phase"

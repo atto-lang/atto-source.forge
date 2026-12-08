@@ -1,0 +1,43 @@
+name: shared-reactor-soa-host
+on:
+  push:
+    branches: ["feat/shared-reactor-soa-*"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: shared-reactor-soa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [-O1, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Build and execute actual shared worker host component
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          case "$CXX" in g++) CC=gcc ;; clang++) CC=clang ;; *) exit 1 ;; esac
+          "$CC" -std=c11 "$OPT" -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Ishared -c shared/oreslang/runtime/NativeTimerWheel.c -o /tmp/shared-reactor-wheel.o
+          ${{ matrix.compiler }} -std=c++17 ${{ matrix.optimization }} -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime -Ishared verification/shared_reactor_pool_test.cpp /tmp/shared-reactor-wheel.o -o /tmp/shared-reactor-check
+          timeout 30 /tmp/shared-reactor-check
+      - name: Measure counter layouts without a noisy performance pass threshold
+        run: |
+          ${{ matrix.compiler }} -std=c++17 -O2 -pthread -Wall -Wextra -Wpedantic -Werror verification/shared_worker_layout_benchmark.cpp -o /tmp/shared-worker-layout-benchmark
+          timeout 30 /tmp/shared-worker-layout-benchmark

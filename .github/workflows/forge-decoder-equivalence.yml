@@ -1,0 +1,37 @@
+name: Forge decoder bit-vector model
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/forge-decoder-equivalence.smt2'
+      - 'include/atto/portable_unicode_identifier.hpp'
+      - '.github/workflows/forge-decoder-equivalence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify reviewed decoder transcription and solve
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          python3 - <<'PY'
+          from pathlib import Path
+          s=Path("include/atto/portable_unicode_identifier.hpp").read_text()
+          actual=s[s.index("inline UnicodeScalar unicode_at"):s.index("inline bool unicode_source_control")]
+          expected="inline UnicodeScalar unicode_at(std::string_view text, std::size_t at) {\n  if (at >= text.size()) return {0, 0};\n  auto byte = [&](std::size_t i) { return static_cast<unsigned char>(text[i]); };\n  const auto first = byte(at);\n  if (first < 0x80) return {first, 1};\n  const std::size_t n = first >= 0xc2 && first <= 0xdf ? 2 :\n      first >= 0xe0 && first <= 0xef ? 3 : first >= 0xf0 && first <= 0xf4 ? 4 : 0;\n  if (!n || n > text.size() - at) return {0, 0};\n  std::uint32_t cp = first & (0x7fu >> n);\n  for (std::size_t j = 1; j < n; ++j) {\n    const auto c = byte(at + j);\n    if ((c & 0xc0u) != 0x80u) return {0, 0};\n    cp = (cp << 6) | (c & 0x3fu);\n  }\n  if (cp < (n == 2 ? 0x80u : n == 3 ? 0x800u : 0x10000u) ||\n      (cp >= 0xd800u && cp <= 0xdfffu) || cp > 0x10ffffu) return {0, 0};\n  return {cp, n};\n}\n"
+          assert actual==expected,"decoder changed; update and review model"
+          PY
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 verification/formal/forge-decoder-equivalence.smt2 | tee "$RUNNER_TEMP/proof"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/proof"

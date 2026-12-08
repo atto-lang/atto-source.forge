@@ -27,6 +27,11 @@ CASES = (
 # Entire source programs exercising the PR #95 pure-function inliner.
 # The returned value is still *constant-folded* before emission.
 FUNCTION_CASES = (
+    ("unicode-closed-local", "fnc main():int{val α=40; val 𠮷=2; return α+𠮷;}", "42"),
+    ("unicode-case-local", "fnc main():int{val Φ=40; val φ=2; return Φ+φ;}", "42"),
+    ("unicode-bool-local", "fnc main():int{val bool β=false; val bool α=¬β; if α then return 42; else return 0; fi}", "42"),
+    ("unicode-not-precedence", "fnc main():int{return (false || true && ¬false) ? 42 : 0;}", "42"),
+    ("unicode-helper", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(40,2);}", "42"),
     ("forward-two-calls",
      "define pub fnc main():int{return square(3)+plus(4,5);}"
      " fnc square(x:int):int{return x*x;}"
@@ -43,6 +48,13 @@ FUNCTION_CASES = (
      " fnc main():int{return twice(10)+twice(3);}", "26"),
 )
 FUNCTION_REJECTIONS = (
+    ("unicode-bool-int", "fnc main():int{val bool β=true; return β+1;}", "typed bool"),
+    ("unicode-dead-rhs", "fnc main():int{if false && ¬1 then return 42; else return 0; fi}", "typed bool"),
+    ("unicode-bool-postfix", "fnc main():int{val bool β=true; if β¬ then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-bool-composite", "fnc main():int{val bool β=true; if β ¬eq true then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-duplicate", "fnc main():int{val α=1; val α=2; return α;}", "duplicate"),
+    ("unicode-unsupported-init", "fnc main():int{val α=1+2; return α;}", "unexpected token"),
+    ("unicode-unknown", "fnc main():int{return 未定義;}", "unbound identifier"),
     ("direct-recursion",
      "fnc main():int{return recur(1);}"
      " fnc recur(x:int):int{return recur(x);}", "recursive calls not supported"),
@@ -63,7 +75,7 @@ FUNCTION_REJECTIONS = (
      "fnc main():int{return 1\u00a0;}", "invalid character"),
 )
 REJECTIONS = (
-    ("division", "3/2", "division requires float result lowering"),
+    ("division", "3/2", "FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED"),
     ("overflow_add", "9223372036854775807+1", "i64 add overflow"),
     ("overflow_sub", "-9223372036854775808-1", "i64 sub overflow"),
     ("overflow_mul", "3037000500*3037000500", "i64 mul overflow"),
@@ -131,12 +143,22 @@ def main():
             status, assembly, err = run([str(compiler), "emit-asm", arch, str(source)], cwd=root)
             require(status == 0 and err == "" and
                     assembly.startswith(".text\n.globl oresforge_entry\noresforge_entry:\n") and
-                    assembly.endswith("  ret\n") and len(assembly) <= 1024,
+                    assembly.endswith("  ret\n.section .note.GNU-stack,\"\"," +
+                                      ("@progbits" if arch == "x86_64" else "%progbits") + "\n") and
+                    len(assembly) <= 1024,
                     "incorrect assembly emission in " + label)
             asm.write_text(assembly, encoding="ascii")
             status, out, err = run([cc, "-std=c11", "-Wall", "-Wextra", "-Werror",
                                     str(driver), str(asm), "-o", str(executable)], cwd=root)
             require(status == 0, "assembler/link failed in " + label + ": " + err)
+            # Inspect the linked ELF, not just the source directive.
+            readelf = shutil.which("readelf")
+            require(readelf is not None, "readelf required for non-executable stack proof")
+            status, headers, err = run([readelf, "-W", "-l", str(executable)], cwd=root)
+            stack = [line.split() for line in headers.splitlines()
+                     if line.split() and line.split()[0] == "GNU_STACK"]
+            require(status == 0 and err == "" and len(stack) == 1 and
+                    stack[0][6:-1] == ["RW"], "unexpected executable stack in " + label)
             status, out, err = run([str(executable)], cwd=root)
             require((status, out, err) == (0, expected + "\n", ""),
                     "native/checked-IR divergence in " + label)

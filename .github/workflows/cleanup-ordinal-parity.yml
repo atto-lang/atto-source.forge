@@ -1,0 +1,26 @@
+name: Cleanup capture ordinal parity
+on:
+  pull_request:
+    paths: ['shared/oreslang/runtime/CleanupCaptureMap.hpp','tests/cleanup_capture_map_parity.cpp','.github/workflows/cleanup-ordinal-parity.yml']
+  push:
+    branches: [main]
+    paths: ['shared/oreslang/runtime/CleanupCaptureMap.hpp','tests/cleanup_capture_map_parity.cpp','.github/workflows/cleanup-ordinal-parity.yml']
+permissions:
+  contents: read
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++17 -O2 -Wall -Wextra -Werror -Ishared/oreslang/runtime tests/cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+            "$RUNNER_TEMP/map"
+          done
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared/oreslang/runtime tests/cleanup_capture_map_parity.cpp -o "$RUNNER_TEMP/map"
+          "$RUNNER_TEMP/map"

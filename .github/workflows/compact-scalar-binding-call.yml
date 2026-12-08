@@ -1,0 +1,56 @@
+name: Forge compact scalar binding and call native gate
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.*'
+      - 'tests/compact_*.cpp'
+      - 'verification/compact-*.sh'
+      - 'tests/zorde_compact_inventory.cpp'
+      - 'verification/zorde-compact-original-inventory.sh'
+      - 'CMakeLists.txt'
+      - '.github/workflows/compact-scalar-binding-call.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact combined compiler and compact guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_CXX_COMPILER="$CXX" -DATTO_FORGE_SANITIZERS=ON
+          cmake --build "$RUNNER_TEMP/build" --target oresforge compact_scalar_chain_test compact_binding_sequence_test compact_call_immediate_test callable_identity_lowering_test zorde_compact_inventory --parallel 2
+          for test in compact-scalar-chain compact-binding-sequence compact-call-immediate; do bash "verification/$test.sh" "$RUNNER_TEMP/build"; done
+          ctest --test-dir "$RUNNER_TEMP/build" -R '^(callable_identity_(lowering_test|native_guest)|oresforge_native_stack_floor_v1)$' --no-tests=error --output-on-failure
+      - name: Require original monolithic and all 47 bounded inventory guests
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+          git init "$RUNNER_TEMP/common"
+          git -C "$RUNNER_TEMP/common" -c credential.helper= fetch --depth=1 --no-tags https://github.com/atto-lang/atto-common-source.git b048184087e95beae42383aeff8c12e180635a3d
+          git -C "$RUNNER_TEMP/common" checkout --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/common" rev-parse HEAD)" = b048184087e95beae42383aeff8c12e180635a3d
+          test "$(git -C "$RUNNER_TEMP/common" rev-parse HEAD^{tree})" = c574b047622d031332c67890956dd8c1f3e1b016
+          mkdir -p "$RUNNER_TEMP/guests"
+          (cd "$RUNNER_TEMP/common"; ATTO_GUEST_EMIT_DIR="$RUNNER_TEMP/guests" node tests/zorde-core-guest.mjs)
+          bash verification/zorde-compact-original-inventory.sh "$RUNNER_TEMP/build/zorde_compact_inventory" "$RUNNER_TEMP/guests" | tee "$RUNNER_TEMP/inventory"
+          grep -Fx 'GUEST_SHARDED_INVENTORY profile=compact native=47 denied=0' "$RUNNER_TEMP/inventory"
+          grep -Fx 'GUEST_NATIVE_PASS profile=compact case=positive' "$RUNNER_TEMP/inventory"
+          grep -Fx 'GUEST_NATIVE_PASS profile=compact case=negative-control' "$RUNNER_TEMP/inventory"
+          git diff --exit-code HEAD --

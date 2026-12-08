@@ -8,7 +8,7 @@
 
 # Private CI export authorization policy.
 # Protect all workflow changes from unreviewed same-name GitHub Actions check spoofing.
-# Keep the directory wildcard directly before the final exact policy rules.
+# Keep the workflow wildcard, six protected exact rules, and two exact source-local reviewer rules as the final ordered tail.
 /.github/workflows/ @ORESoftware
 /.github/CODEOWNERS @ORESoftware
 /.github/private-ci-approved-repositories.txt @ORESoftware
@@ -16,3 +16,8 @@
 /.github/private-ci-independent-reviewer.json @ORESoftware
 /.github/private-ci-required-checks.json @ORESoftware
 /.github/workflows/private-ci-policy.yml @ORESoftware
+
+# Source-local trusted Forge runner: ensure non-author independent reviewer is eligible.
+# These exact, last-match rules do not authorize private-source export.
+/.github/workflows/atto-logical-words-source-local-trusted.yml @ORESoftware @the1mills
+/verification/test_atto_source_local_trusted_runner_gate.py @ORESoftware @the1mills

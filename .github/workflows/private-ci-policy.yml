@@ -78,10 +78,41 @@ jobs:
           codeowner_lines=read_regular(".github/CODEOWNERS").splitlines()
           rules=[x.strip() for x in codeowner_lines
                  if x.strip() and not x.lstrip().startswith("#")]
-          if rules[-len(paths):] != [f"{p} {owner}" for p in paths]:
-              raise SystemExit("private CI CODEOWNERS final block mismatch")
-          if len(rules)<=len(paths) or rules[-len(paths)-1] != "/.github/workflows/ @ORESoftware":
-              raise SystemExit("missing workflow directory CODEOWNERS wildcard")
+          # The last two exact source-local reviewer rules are deliberately
+          # permitted; they do not match any protected export policy path.
+          # Require the complete ordered tail, never a substring or wildcard
+          # exception. Any later matching rule could change last-match owners.
+          local_review_rules=[
+              "/.github/workflows/atto-logical-words-source-local-trusted.yml @ORESoftware @the1mills",
+              "/verification/test_atto_source_local_trusted_runner_gate.py @ORESoftware @the1mills",
+          ]
+          protected_tail=["/.github/workflows/ @ORESoftware"] + [
+              f"{p} {owner}" for p in paths
+          ] + local_review_rules
+
+          def valid_codeowner_tail(candidate):
+              return candidate[-len(protected_tail):] == protected_tail
+
+          if not valid_codeowner_tail(rules):
+              raise SystemExit("private CI CODEOWNERS protected tail mismatch")
+
+          # Non-vacuity: preserve wildcard, each exact protected rule, both
+          # independent-reviewer rules, and reject arbitrary later overrides.
+          for i in range(len(protected_tail)):
+              mutated=protected_tail[:i]+protected_tail[i+1:]
+              if valid_codeowner_tail(mutated):
+                  raise SystemExit("CODEOWNERS validator accepted removed rule")
+              mutated=protected_tail.copy()
+              mutated[i]=mutated[i].split(" ")[0]+" @unreviewed"
+              if valid_codeowner_tail(mutated):
+                  raise SystemExit("CODEOWNERS validator accepted changed owner")
+          for extra in ["/.github/workflows/ @unreviewed", "* @unreviewed",
+                        "/.github/private-ci-approved-source-snapshots.txt @unreviewed"]:
+              if valid_codeowner_tail(protected_tail+[extra]):
+                  raise SystemExit("CODEOWNERS validator accepted trailing override")
+          if valid_codeowner_tail(protected_tail[:-2]+local_review_rules[::-1]):
+              raise SystemExit("CODEOWNERS validator accepted reordered exceptions")
+          print("private CI CODEOWNERS tail mutation controls: PASS")
 
           def entries(path):
               active=[]
