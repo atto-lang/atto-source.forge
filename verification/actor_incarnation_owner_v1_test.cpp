@@ -125,7 +125,144 @@ static void simultaneous_owner_failures() {
   }
 }
 
+static void cooperative_turn_cancellation() {
+  const auto baseline=ActorMemoryAggregateBudgetV1::process().reserved();
+  ActorMemoryAggregateBudgetV1 budget(640);
+  ActorIncarnationOwnerV1 actor(9301,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 sibling(9302,budget,256,64,4,2);
+  const auto ref=actor.ref(), peer=sibling.ref();
+  std::optional<OwnerScopeSignalV1::Handle> stale;
+  for(unsigned i=0;i<64;++i) {
+    actor.send(ref,std::array<std::uint8_t,1>{17});
+    require(actor.dispatch_one(ref,[&](auto& ctx,auto){
+      if(stale) require(!stale->cancel(),"old turn signal cancelled successor");
+      require(!ctx.is_cancelled(),"replacement turn initially cancelled");
+      auto h=ctx.heap_alloc(8);
+      ctx.heap_write(h,0,std::array<std::uint8_t,1>{17});
+      auto e=ctx.begin_frames();
+      auto frame=ctx.frame_push(e,8);
+      ctx.frame_write(e,frame,0,std::array<std::uint8_t,1>{29});
+      stale.emplace(ctx.cancellation_handle());
+      std::atomic<unsigned> rejected{0};
+      std::thread signal([&]{
+        require(stale->cancel(),"first signal denied");
+        require(!stale->cancel(),"duplicate signal accepted");
+        try { std::array<std::uint8_t,1> out{};ctx.heap_read(h,0,out); }
+        catch(const std::logic_error&) { ++rejected; }
+      });
+      signal.join();
+      require(rejected==1 && ctx.is_cancelled(),"signal conferred carrier authority");
+      denied([&]{(void)ctx.heap_alloc(1);},"cancelled allocation admitted");
+      denied([&]{(void)ctx.begin_frames();},"cancelled frame root admitted");
+      denied([&]{(void)ctx.frame_push(e,8);},"cancelled nested frame admitted");
+      require(budget.reserved()==640,"cancel prematurely refunded native backing");
+      std::array<std::uint8_t,1> out{};
+      ctx.heap_read(h,0,out);require(out[0]==17,"existing heap changed");
+      ctx.frame_read(e,frame,0,out);require(out[0]==29,"existing frame changed");
+      ctx.frame_pop(e,frame);ctx.finish_frames(e);ctx.heap_drop(h);
+    }),"cancelled turn did not finish cleanup");
+    require(!actor.stopped() && !stale->cancel(),"turn cancellation stopped actor or remained live");
+    sibling.send(peer,std::array<std::uint8_t,1>{43});
+    require(sibling.dispatch_one(peer,[](auto& ctx,auto msg){
+      require(msg[0]==43,"sibling DATA changed");
+      auto h=ctx.heap_alloc(8);ctx.heap_drop(h);
+    }),"sibling failed");
+  }
+  actor.stop();sibling.stop();
+  require(budget.reserved()==0 && ActorMemoryAggregateBudgetV1::process().reserved()==baseline,
+          "cancelled turn leaked credit");
+  std::cout<<"FORGE_COOPERATIVE_TURN_CANCELLATION_PASS cycles=64\n";
+}
+
+static void explicit_lexical_child_cancellation() {
+  ActorMemoryAggregateBudgetV1 budget(640);
+  ActorIncarnationOwnerV1 parent(9401,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 child(9402,budget,256,64,4,2);
+  const auto p=parent.ref(), c=child.ref();
+  for(unsigned i=0;i<64;++i) {
+    parent.send(p,std::array<std::uint8_t,1>{17});
+    child.send(c,std::array<std::uint8_t,1>{29});
+    child.send(c,std::array<std::uint8_t,1>{43});
+    require(parent.dispatch_one(p,[&](auto& outer,auto){
+      auto signal=outer.cancellation_handle();
+      require(child.dispatch_one(c,[&](auto& inner,auto msg){
+        require(msg[0]==29,"child DATA changed");
+        auto h=inner.heap_alloc(8);
+        inner.heap_write(h,0,std::array<std::uint8_t,1>{29});
+        std::thread cancel([&]{require(signal.cancel(),"parent signal denied");});
+        cancel.join();
+        require(inner.is_cancelled(),"ancestor cancellation not inherited");
+        denied([&]{(void)inner.heap_alloc(8);},"cancelled child admitted heap");
+        denied([&]{(void)inner.begin_frames();},"cancelled child admitted frames");
+        std::array<std::uint8_t,1> out{};
+        inner.heap_read(h,0,out);require(out[0]==29,"existing child bytes changed");
+        inner.heap_drop(h);
+      },&outer),"child did not dispatch");
+      denied([&]{child.dispatch_one(c,[](auto&,auto){},&outer);},
+             "cancelled parent dispatched child");
+      require(child.queued()==1,"denied child consumed DATA");
+    }),"parent did not dispatch");
+    require(child.dispatch_one(c,[](auto& inner,auto msg){
+      require(!inner.is_cancelled() && msg[0]==43,"independent dispatch inherited old signal");
+      auto h=inner.heap_alloc(8);inner.heap_drop(h);
+    }),"independent dispatch denied");
+  }
+  parent.stop();child.stop();
+  require(budget.reserved()==0,"nested cancellation leaked backing");
+  std::cout<<"FORGE_LEXICAL_CANCELLATION_PASS cycles=64\n";
+}
+static void child_only_signal_race() {
+  const auto baseline=ActorMemoryAggregateBudgetV1::process().reserved();
+  ActorMemoryAggregateBudgetV1 budget(960);
+  ActorIncarnationOwnerV1 parent(9501,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 child(9502,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 leaf(9503,budget,256,64,4,2);
+  const auto p=parent.ref(), c=child.ref(), l=leaf.ref();
+  for(unsigned i=0;i<64;++i){
+    parent.send(p,std::array<std::uint8_t,1>{17});
+    child.send(c,std::array<std::uint8_t,1>{29});
+    child.send(c,std::array<std::uint8_t,1>{43});
+    leaf.send(l,std::array<std::uint8_t,1>{31});
+    require(parent.dispatch_one(p,[&](auto& outer,auto){
+      std::optional<OwnerScopeSignalV1::Handle> stale;
+      require(child.dispatch_one(c,[&](auto& inner,auto msg){
+        require(msg[0]==29,"child DATA changed");
+        stale.emplace(inner.cancellation_handle());
+        require(leaf.dispatch_one(l,[&](auto& grand,auto leaf_msg){
+          require(leaf_msg[0]==31,"leaf DATA changed");
+          auto h=grand.heap_alloc(8);
+          grand.heap_write(h,0,std::array<std::uint8_t,1>{31});
+          std::atomic<unsigned> ready{0},winners{0};
+          std::atomic<bool> go{false};
+          std::array<std::jthread,4> threads;
+          try {for(auto& t:threads)t=std::jthread([&]{++ready;while(!go.load())std::this_thread::yield();if(stale->cancel())++winners;});}
+          catch(...){go.store(true);throw;}
+          while(ready.load()!=4)std::this_thread::yield();
+          go.store(true);
+          for(auto& t:threads)t.join();
+          require(winners==1 && inner.is_cancelled() && grand.is_cancelled() && !outer.is_cancelled(),"child cancellation race or isolation");
+          denied([&]{(void)grand.heap_alloc(8);},"cancelled leaf admitted storage");
+          std::array<std::uint8_t,1> out{};
+          grand.heap_read(h,0,out);require(out[0]==31,"existing leaf bytes changed");
+          grand.heap_drop(h);
+        },&inner),"leaf dispatch denied");
+        require(budget.reserved()==960,"cancel refunded live owner");
+      },&outer),"child dispatch denied");
+      require(!stale->cancel()&&!outer.is_cancelled(),"retired child signal affected parent");
+      require(child.dispatch_one(c,[&](auto& sibling,auto msg){
+        require(!sibling.is_cancelled() && msg[0]==43,"fresh sibling inherits old signal");
+        auto h=sibling.heap_alloc(8);sibling.heap_drop(h);
+      },&outer),"fresh sibling dispatch denied");
+    }),"parent dispatch denied");
+  }
+  parent.stop();child.stop();leaf.stop();
+  require(budget.reserved()==0 && ActorMemoryAggregateBudgetV1::process().reserved()==baseline,"child signal race leaked backing");
+  std::cout<<"FORGE_CHILD_SIGNAL_RACE_PASS cycles=64 competing_signals=256\n";
+}
 int main() {
+  child_only_signal_race();
+  explicit_lexical_child_cancellation();
+  cooperative_turn_cancellation();
   simultaneous_owner_failures();
   ActorMemoryAggregateBudgetV1 budget(1024);
   const auto initial = ActorMemoryAggregateBudgetV1::process().reserved();
