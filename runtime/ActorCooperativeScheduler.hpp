@@ -367,7 +367,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     [[no_unique_address]] typename Coverage::Bank coverage_bank{};
   };
   const CarrierLifetimeIdentity owner_;
-  const oreslang::runtime::SharedSpaceDispatch dispatch_;
+  oreslang::runtime::SharedSpaceDispatch dispatch_;
   const std::size_t actor_limit_;
   // Must outlive the scheduler; default is the process ledger (charge once).
   ActorMemoryAggregateBudgetV1& aggregate_;
