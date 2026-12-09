@@ -72,6 +72,13 @@ class Parser {
       definition();
     }
     if (!functions_.contains("main")) error("missing main function");
+    // Existing explicit root scalar main export only. Namespaced source and
+    // runtime entry never acquire a fabricated root binding.
+    if (!has_namespace && !runtime_entry_ && export_count_ != 0) {
+      program_.source_export_bindings=resolve_source_exports(
+          {SourceLocalFnc{"main",std::nullopt,false}},
+          {SourceExportRequest{"main","","fnc",SourceExportScope::Public}});
+    }
     if (!runtime_entry_ && !functions_.at("main").parameters.empty())
       error("main must have zero parameters");
     if (runtime_entry_ && functions_.at("main").parameters.size()>4)

@@ -1,4 +1,5 @@
 #pragma once
+#include "compiler/source_exports_v1.hpp"
 #include <cstdint>
 #include <functional>
 #include <span>
@@ -17,6 +18,8 @@ struct Program {
   std::vector<Instruction> instructions;
   // Stage-0 native ABI: up to four signed i64 arguments, in source order.
   std::size_t parameter_count = 0;
+  // Source metadata only, never a linker or runtime-entry grant.
+  std::vector<SourceExportBinding> source_export_bindings = {};
   bool operator==(const Program&) const = default;
 };
 void verify(const Program&);
