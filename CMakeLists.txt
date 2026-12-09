@@ -2194,3 +2194,12 @@ if(BUILD_TESTING)
   add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
   set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
 endif()
+
+# Exact wire-size boundaries through the actual checked CFG exporter API.
+if(BUILD_TESTING)
+  add_executable(oresforge_index_cfg_receipt_boundary verification/index_cfg_receipt_boundary_test.cpp)
+  target_link_libraries(oresforge_index_cfg_receipt_boundary PRIVATE oresforge_core)
+  target_include_directories(oresforge_index_cfg_receipt_boundary PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  add_test(NAME forge_index_cfg_receipt_boundary COMMAND oresforge_index_cfg_receipt_boundary)
+  set_tests_properties(forge_index_cfg_receipt_boundary PROPERTIES TIMEOUT 60 LABELS "host-only;compiler-native")
+endif()
