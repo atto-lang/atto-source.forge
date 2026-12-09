@@ -19,6 +19,18 @@ template<class F> void rejected(F&& f) {
   assert(failed);
 }
 int main() {
+  // An empty scheduler may outlive its creating host thread, but a
+  // replacement carrier must not inherit dispatch authority.
+  {
+    std::unique_ptr<ActorCooperativeScheduler> orphan;
+    std::thread creator([&]{orphan=std::make_unique<ActorCooperativeScheduler>(1);assert(orphan->live_actors()==0);});
+    creator.join();
+    for(unsigned i=0;i<64;++i){
+      std::thread replacement([&]{rejected([&]{orphan->run_one();});rejected([&]{(void)orphan->live_actors();});});
+      replacement.join();
+    }
+    // No actor stacks were created; destruction here retires no stack.
+  }
   // Actual cooperative scheduler + completion pump: alternation, owner
   // rejection, callback-to-mailbox handoff and unwind release.
   {
