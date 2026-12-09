@@ -51,6 +51,22 @@ int main() {
     assert(s.run_one_or_completion(pump,0ms,consume)==Result::Actor);
     assert((trace==std::vector<int>{102,1,103,2,3}));
     assert(s.run_one_or_completion(pump,0ms,consume)==Result::Idle);
+    // A foreign or externally active pump must be denied before an
+    // actor-first decision can mutate the actual runnable queue.
+    s.send(ref,initial);
+    auto pref=pump.reserve();assert(pref);assert(pump.complete(*pref,5));
+    assert(s.run_one_or_completion(pump,0ms,[](auto v){assert(v==5);})==Result::Completion);
+    const auto before=s.queued_turns();assert(before==1);
+    std::unique_ptr<Pump> foreign_pump;
+    std::thread foreign_owner([&]{foreign_pump=std::make_unique<Pump>();});foreign_owner.join();
+    rejected([&]{s.run_one_or_completion(*foreign_pump,0ms,consume);});
+    assert(s.queued_turns()==before);
+    auto external=pump.reserve();assert(external);assert(pump.complete(*external,6));
+    assert(pump.run_one(0ms,[&](auto v){
+      assert(v==6);rejected([&]{s.run_one_or_completion(pump,0ms,consume);});
+      assert(s.queued_turns()==before);
+    })==Pump::Result::ran);
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Actor);
     auto c=pump.reserve();assert(c);
     std::thread foreign([&]{rejected([&]{s.run_one_or_completion(pump,0ms,consume);});});
     foreign.join();
