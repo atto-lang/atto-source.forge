@@ -19,6 +19,51 @@ template<class F> void rejected(F&& f) {
   assert(failed);
 }
 int main() {
+  // Actual cooperative scheduler + completion pump: alternation, owner
+  // rejection, callback-to-mailbox handoff and unwind release.
+  {
+    using Pump=oreslang::runtime::OwnerCompletionPump<2>;
+    using Result=ActorCooperativeScheduler::DispatchResult;
+    using namespace std::chrono_literals;
+    ActorCooperativeScheduler s(1);
+    Pump pump;
+    std::vector<int> trace;
+    const std::array<std::uint8_t,1> initial{1};
+    auto ref=s.spawn(1,128*1024,2048,[&](auto&,auto msg,auto&){
+      assert(msg.size()==1);trace.push_back(msg[0]);
+      rejected([&]{s.run_one_or_completion(pump,0ms,[](auto){});});
+    });
+    s.send(ref,initial);
+    auto a=pump.reserve(),b=pump.reserve();assert(a&&b);
+    std::thread producer([&]{assert(pump.complete(*a,2));assert(pump.complete(*b,3));});
+    producer.join();
+    auto consume=[&](std::uint64_t value){
+      trace.push_back(static_cast<int>(100+value));
+      rejected([&]{s.run_one();});
+      rejected([&]{s.run_one_or_completion(pump,0ms,[](auto){});});
+      const std::array<std::uint8_t,1> msg{static_cast<std::uint8_t>(value)};
+      s.send(ref,msg);
+    };
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Completion);
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Actor);
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Completion);
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Actor);
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Actor);
+    assert((trace==std::vector<int>{102,1,103,2,3}));
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::Idle);
+    auto c=pump.reserve();assert(c);
+    std::thread foreign([&]{rejected([&]{s.run_one_or_completion(pump,0ms,consume);});});
+    foreign.join();
+    std::thread wake([&]{assert(pump.complete(*c,4));});
+    rejected([&]{s.run_one_or_completion(pump,2s,[](auto){throw std::runtime_error("completion fault");});});
+    wake.join();
+    auto d=pump.reserve(),e=pump.reserve();assert(d&&e);
+    assert(pump.cancel(*d));assert(pump.cancel(*e));
+    pump.seal();
+    assert(s.run_one_or_completion(pump,0ms,consume)==Result::PumpDrained);
+    assert(s.live_actors()==1);s.stop_all();
+    assert(s.live_actors()==0);
+  }
   // Native actor stack + heap reservations share the process-wide aggregate
   // ledger already used by ActorIncarnationMemoryV1 on current Forge main.
   auto& process_budget = ActorMemoryAggregateBudgetV1::process();
