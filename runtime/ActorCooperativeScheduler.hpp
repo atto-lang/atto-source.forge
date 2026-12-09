@@ -3,6 +3,7 @@
 // Native trusted-host callbacks only; not a compiled guest actor scheduler.
 // No promise of timer preemption, worker migration, sandboxing or RT allocation.
 #include "runtime/ActorStackDomain.hpp"
+#include "runtime/CarrierLifetimeIdentity.hpp"
 #include "runtime/actor.hpp"
 #include "runtime/CoverageSchedulerLifecycleV1.hpp"
 #include "runtime/OwnerCompletionPump.hpp"
@@ -47,7 +48,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       ActorSchedulingPolicyV1 policy = {},
       coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {},
       ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process())
-      : owner_(std::this_thread::get_id()), actor_limit_(actor_limit),
+      : owner_(), actor_limit_(actor_limit),
         aggregate_(aggregate), coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");
@@ -329,7 +330,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     bool accepting=true, draining=false;
     [[no_unique_address]] typename Coverage::Bank coverage_bank{};
   };
-  const std::thread::id owner_;
+  const CarrierLifetimeIdentity owner_;
   const std::size_t actor_limit_;
   // Must outlive the scheduler; default is the process ledger (charge once).
   ActorMemoryAggregateBudgetV1& aggregate_;
@@ -353,7 +354,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   }
 
   void require_owner() const {
-    if (std::this_thread::get_id() != owner_)
+    if (!owner_.matches_current())
       throw std::logic_error("scheduler carrier thread migration forbidden");
   }
   void require_outside_dispatch() const {
