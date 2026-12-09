@@ -5,6 +5,8 @@
 #include "runtime/ActorStackDomain.hpp"
 #include "runtime/actor.hpp"
 #include "runtime/CoverageSchedulerLifecycleV1.hpp"
+#include "runtime/OwnerCompletionPump.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -200,6 +202,48 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     return false;
   }
 
+  // Explicit trusted-host driver. Alternate nonempty sources; never park
+  // while an actor turn is runnable. Completion callbacks may send mail but
+  // may not recursively dispatch, wait, spawn or publish lifecycle coverage.
+  // A callback exception consumes its completion and releases pump credit.
+  // Pump drain is not actor shutdown or external producer retirement.
+  enum class DispatchResult { Actor, Completion, Idle, PumpDrained };
+  template<std::size_t N, std::uint64_t G, class F>
+  DispatchResult run_one_or_completion(
+      oreslang::runtime::OwnerCompletionPump<N,G>& pump,
+      std::chrono::milliseconds timeout, F&& consume) {
+    require_owner(); require_outside_dispatch();
+    if (timeout.count() < 0) throw std::invalid_argument("negative completion wait");
+    using Pump=oreslang::runtime::OwnerCompletionPump<N,G>;
+    using Result=typename Pump::Result;
+    auto poll = [&](std::chrono::milliseconds delay) {
+      auto result=pump.run_one(delay,[&](std::uint64_t value) {
+        struct Exit { bool& active; ~Exit(){active=false;} };
+        completion_dispatch_active_=true;
+        Exit exit{completion_dispatch_active_};
+        prefer_completion_=false;
+        std::forward<F>(consume)(value);
+      });
+      if(result==Result::foreign || result==Result::busy)
+        throw std::logic_error("completion pump owner or dispatch unavailable");
+      return result;
+    };
+    auto actor_turn = [&] {
+      if (ready_count_==0) return false;
+      prefer_completion_=true;
+      return run_one();
+    };
+    if(!prefer_completion_ && actor_turn()) return DispatchResult::Actor;
+    auto result=poll(std::chrono::milliseconds(0));
+    if(result==Result::ran) return DispatchResult::Completion;
+    if(actor_turn()) return DispatchResult::Actor;
+    if(result==Result::drained) return DispatchResult::PumpDrained;
+    result=poll(timeout);
+    if(result==Result::ran) return DispatchResult::Completion;
+    if(result==Result::drained) return DispatchResult::PumpDrained;
+    return DispatchResult::Idle;
+  }
+
   std::size_t run_ready(std::size_t max_turns) {
     require_owner();
     if (max_turns == 0) throw std::invalid_argument("zero-turn scheduler budget");
@@ -293,6 +337,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   std::uint64_t last_admitted_id_=0;
   std::vector<std::uint64_t> runnable_;
   std::size_t ready_head_ = 0, ready_count_ = 0;
+  bool prefer_completion_=true, completion_dispatch_active_=false;
 
   void retire_actor(typename decltype(live_)::iterator it) {
     Actor& actor = *it->second;
@@ -310,8 +355,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     if (std::this_thread::get_id() != owner_)
       throw std::logic_error("scheduler carrier thread migration forbidden");
   }
-  static void require_outside_dispatch() {
-    if (ActorStackDomain::inside_actor_turn())
+  void require_outside_dispatch() const {
+    if (completion_dispatch_active_ || ActorStackDomain::inside_actor_turn())
       throw std::logic_error("nested actor scheduler dispatch forbidden");
   }
   void ready(Actor& actor) {
