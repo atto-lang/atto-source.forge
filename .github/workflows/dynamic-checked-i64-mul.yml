@@ -1,0 +1,51 @@
+name: Forge dynamic checked multiplication (exact-head native assembly)
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'codegen/**'
+      - 'runtime/**'
+      - 'include/**'
+      - 'tools/**'
+      - 'CMakeLists.txt'
+      - 'tests/dynamic-mul-forge.mjs'
+      - 'tests/dynamic-mul-driver.c'
+      - '.github/workflows/dynamic-checked-i64-mul.yml'
+  merge_group:
+    types: [checks_requested]
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify source and build actual Forge compiler
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/dynamic-mul-forge.mjs)" = 7658b7b13b128e8cbbf69a2989d4c377a2dc6c8a
+          test "$(git hash-object tests/dynamic-mul-driver.c)" = 9a83ba24c216c34eca152dbe946385ae1226c12a
+          cmake -S . -B "$RUNNER_TEMP/forge-mul-build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/forge-mul-build" --target oresforge --parallel 2
+          sha256sum "$RUNNER_TEMP/forge-mul-build/oresforge"
+      - name: Execute actual generated native assembly at runtime boundaries
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          node --version
+          node tests/dynamic-mul-forge.mjs --inventory
+          node tests/dynamic-mul-forge.mjs "$RUNNER_TEMP/forge-mul-build/oresforge" "$PWD/tests/dynamic-mul-driver.c" | tee "$RUNNER_TEMP/forge-mul.log"
+          grep -Fx 'FORGE_DYNAMIC_MUL_PASS cases=338 values=198 overflows=140' "$RUNNER_TEMP/forge-mul.log"
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'
