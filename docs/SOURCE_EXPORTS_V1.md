@@ -1,3 +1,13 @@
+# Current-main reconciliation status (2026-12-09)
+
+PR #101 had diverged from main by 3,988 commits. This merge retains current main's parser, namespace and runtime-entry admission restrictions, and all current IR cooperation hooks and CMake targets. The only newly integrated source metadata is an explicit root ordinary scalar main export already admitted by main; existing namespaced syntax retains its existing behavior without fabricated root metadata. No source export grants a native symbol or runtime entry. The standalone resolver and tenant-owned budget remain host references, not production scheduler integration.
+
+The broader original export parser, implicit pub metadata, alias/group/scoped exports, general source identity and runtime-entry export tests are intentionally deferred rather than overriding current main's narrower admission. Original implementation and tests remain in the first parent 6dfa7aba194ce4e18506711442eaccc746ddf4b6. The original tests/export_semantics_v1.cpp is retained byte-for-byte as a pending broader contract, NOT registered as a passing test. The new restricted compiler test and original two host suites are registered; no exact-head C++ test execution yet. Program equality includes metadata; normal IR validation retains all previous checks. This is partial semantic integration and must remain draft until qualification. No guest parity claim.
+
+The abstract formal/export-admission-reconciliation.smt2 executed locally with Z3 4.13.3.0: 4 UNSAT, 2 SAT; Git blob 523e8c47cf26421c2b2a82ec78c293409589ee10. It models root/non-runtime/explicit/parsed gating only, not actual parser or native execution.
+
+The following original proposal remains a historical target, not a statement of current executable support.
+
 # Forge source exports v1 — reconciled with cooperation v1
 
 This is the compiler half of the **combined** Forge contradiction-reconciliation PR.

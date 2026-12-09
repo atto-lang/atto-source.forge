@@ -22,6 +22,7 @@ struct SourceExportBinding {
   std::string external_name;
   SourceExportScope scope;
   SourceExportOrigin origin;
+  bool operator==(const SourceExportBinding&) const = default;
 };
 struct SourceLocalFnc {
   std::string name;

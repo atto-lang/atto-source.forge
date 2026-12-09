@@ -30,6 +30,20 @@ ALL_CASES = [(suite, name, body) for suite, cases in (
     ("value", CASES), ("domain-v1", DOMAIN_CASES), ("task-v2", TASK_V2))
     for name, body in cases.items()]
 require(len(ALL_CASES) == 35, "incomplete combined admission inventory")
+# Unsupported local-binding probes are deliberately distinct from typed
+# channel semantic proof. Include both directional spellings.
+for operation in ("copy!", "copy!!", "take!", "share!", "borrow!", "borrow! mut"):
+    for direction in ("forward","reverse"):
+        stmt=f"{operation} x >> sink" if direction=="forward" else f"sink << {operation} x"
+        ALL_CASES.append(("channel-local",f"{operation}/{direction}",
+            f"pub fnc main():int{{const x=42; const sink=7; {stmt}; return 42;}}"))
+require(len(ALL_CASES)==47,"incomplete local channel admission inventory")
+for operation in ("copy!", "copy!!", "take!", "share!", "borrow!", "borrow! mut"):
+    for direction in ("forward","reverse"):
+        stmt=f"{operation} x >> sink" if direction=="forward" else f"sink << {operation} x"
+        ALL_CASES.append(("channel-helper",f"{operation}/{direction}",
+            f"fnc send(int x,int sink):int{{{stmt};return 42;}} pub fnc main():int{{return 42;}}"))
+require(len(ALL_CASES)==59,"incomplete channel admission inventory")
 with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
     source = Path(work) / "main.ores"
     shared_dir = Path(__file__).resolve().parents[1] / "contracts/v1/semantics/fixtures"
@@ -70,4 +84,4 @@ with tempfile.TemporaryDirectory(prefix="ores-value-boundaries-") as work:
                         "no implicit CPU fallback" in result.stderr,
                         name, mode, "generic parser failure is not domain rejection", result.stderr)
         print(f"{suite}/{name}: rejected in IR and run modes without output")
-print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb and Task-v2 rejections passed in both modes")
+print(f"{len(ALL_CASES)} combined value, CPU/GPU/nb, Task-v2 and channel-local rejections passed in both modes")
