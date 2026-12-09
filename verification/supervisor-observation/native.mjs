@@ -39,13 +39,29 @@ for(let old=-1;old<5;old++)for(let report=0;report<5;report++) {
     cases.push([old,report,values[i],values[j],want]);
   }
 }
+// Full-u64 scalar ordering expressed as two nonnegative 32-bit limbs.
+// This is not a native u64 type, wire parser, or production supervisor test.
+const signedCases=cases.length;
+const unsignedPredicate="fnc admit_u64(int old, int report, int ph, int pl, int sh, int sl): int {\n  if sh eq 0 then\n    if sl eq 0 then return 0; fi\n  fi\n  if sh > ph then return admit(old, report, 1, 2); fi\n  if sh < ph then return 0; fi\n  if sl > pl then return admit(old, report, 1, 2); fi\n  if sl < pl then return 0; fi\n  return admit(old, report, 1, 1);\n}\n";
+const boundaries=[0n,1n,2n,4294967295n,4294967296n,9007199254740991n,9007199254740992n,9007199254740993n,9223372036854775807n,9223372036854775808n,18446744073709551615n];
+for(let old=-1;old<5;old++)for(let report=0;report<5;report++) {
+  for(const previous of boundaries)for(const sequence of boundaries) {
+    const want=sequence===0n?0:sequence===previous&&old===report&&old>=2?2:
+      sequence>previous&&((old===1&&report>=2)||(old===2&&report>=3))?1:0;
+    cases.push([old,report,previous,sequence,want]);
+  }
+}
 let native=0,guests=0,counts=[0,0,0];
 try {
   for(let i=0;i<cases.length;i+=3) {
     const group=cases.slice(i,i+3);
-    const body=group.map(([old,report,previous,sequence,want])=>
-      'if (admit('+old+','+report+','+previous+','+sequence+') eq '+want+') eq false then return 1; fi').join('\n');
-    writeFileSync(join(root,'guest.atto'),predicate+'pub fnc main(): int {\n'+body+'\nreturn 42;\n}');
+    const unsigned=i>=signedCases;
+    const body=group.map(([old,report,previous,sequence,want])=>{
+      const args=unsigned?[old,report,previous>>32n,previous&4294967295n,sequence>>32n,sequence&4294967295n]:
+        [old,report,previous,sequence];
+      return 'if ('+(unsigned?'admit_u64':'admit')+'('+args.join(',')+') eq '+want+') eq false then return 1; fi';
+    }).join('\n');
+    writeFileSync(join(root,'guest.atto'),predicate+(unsigned?unsignedPredicate:'')+'pub fnc main(): int {\n'+body+'\nreturn 42;\n}');
     const asm=run(compiler,['emit-call-asm','x86_64',join(root,'guest.atto')]);
     assert.ok(asm.trim());
     writeFileSync(join(root,'guest.s'),asm);
@@ -59,5 +75,8 @@ try {
     guests++;
     for(const row of group)counts[row[4]]++;
   }
-  console.log(JSON.stringify({guests,distinctCases:cases.length,nativeComparisons:native,rejected:counts[0],advanced:counts[1],replayed:counts[2]}));
+  assert.equal(signedCases,210);
+  assert.equal(cases.length-signedCases,3630);
+  assert.equal(native,2*cases.length);
+  console.log(JSON.stringify({guests,distinctCases:cases.length,signedCases,unsignedCases:cases.length-signedCases,nativeComparisons:native,rejected:counts[0],advanced:counts[1],replayed:counts[2]}));
 } finally {rmSync(root,{recursive:true,force:true});}
