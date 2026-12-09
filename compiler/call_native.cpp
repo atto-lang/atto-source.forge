@@ -2497,7 +2497,7 @@ static std::string qualified_provider_name(std::string_view package,
   constexpr std::string_view hex="0123456789abcdef";
   for(auto field:{package,version,ns,decl}){
     name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+    for(char raw:field){const auto byte=static_cast<unsigned char>(raw);name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
