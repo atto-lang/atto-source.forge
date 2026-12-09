@@ -5,6 +5,8 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <array>
+#include <memory>
 
 using Frames = oresforge::runtime::ActorFrameStack;
 using Actor = oresforge::runtime::ScalarActor;
@@ -60,5 +62,34 @@ int main() {
     require(exhausted && fuel.done() && fuel.queued() == 0 && fuel.frame_stack().retired());
     require(fuel.try_send(fr, 1) == Actor::Send::Closed);
     std::puts("FORGE_EMITTED_ACTOR_FUEL_PASS");
+    for(unsigned round=0;round<16;++round){
+        std::array<std::unique_ptr<Actor>,3> cohort;
+        for(auto& actor:cohort)actor=std::make_unique<Actor>(7,1,2,oresforge_actor_init,oresforge_actor_handle,3);
+        const std::array refs{cohort[0]->ref(),cohort[1]->ref(),cohort[2]->ref()};
+        for(unsigned i=0;i<3;++i){
+            require(cohort[i]->try_send(refs[(i+1)%3],2)==Actor::Send::Foreign);
+            require(cohort[i]->try_send(refs[i],2)==Actor::Send::Accepted);
+            require(cohort[i]->try_send(refs[i],3)==Actor::Send::Accepted);
+        }
+        std::array<Actor::Result,3> results{};
+        std::array<std::thread,3> threads;
+        for(unsigned i=0;i<3;++i)threads[i]=std::thread([&,i]{results[i]=cohort[i]->run_one();});
+        for(auto& t:threads)t.join();
+        for(auto result:results)require(result.status==Actor::Turn::Executed&&result.value==FIRST);
+        for(unsigned i=0;i<3;++i){
+            unsigned j=(i+round)%3;cohort[j]->stop();
+            require(cohort[j]->try_send(refs[j],1)==Actor::Send::Closed);
+            require(cohort[j]->run_one().value==SECOND);
+            require(cohort[j]->done()&&cohort[j]->queued()==0&&cohort[j]->frame_stack().retired());
+            cohort[j].reset();
+            cohort[j]=std::make_unique<Actor>(7,1,2,oresforge_actor_init,oresforge_actor_handle,2);
+            require(cohort[j]->try_send(refs[j],1)==Actor::Send::Foreign);
+            const auto fresh=cohort[j]->ref();
+            require(cohort[j]->try_send(fresh,1)==Actor::Send::Accepted);
+            require(cohort[j]->run_one().value==PEER_FIRST);
+            cohort[j]->stop();require(cohort[j]->done()&&cohort[j]->frame_stack().retired());
+        }
+    }
+    std::puts("FORGE_COMPILED_COHORT_PASS actors=96 stale=48");
     std::puts("FORGE_STAGE0_NATIVE_GUEST=PASS");
 }

@@ -786,6 +786,16 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
         "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_reassociation.py"
         --compiler "$<TARGET_FILE:oresforge>")
     set_tests_properties(forge_native_checked_reassociation PROPERTIES TIMEOUT 180 LABELS "native;checked-arithmetic")
+    add_test(NAME forge_native_checked_distributivity
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_distributivity.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_distributivity PROPERTIES TIMEOUT 240 LABELS "native;checked-arithmetic")
+    add_test(NAME forge_native_checked_cancellation
+      COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_checked_cancellation.py"
+        --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(forge_native_checked_cancellation PROPERTIES TIMEOUT 180 LABELS "native;checked-arithmetic")
     add_test(NAME forge_index_linked_native_invariance
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_linked_native_invariance.py"
         "$<TARGET_FILE:oresforge>" "${CMAKE_CXX_COMPILER}")
@@ -1858,6 +1868,24 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   endif()
   add_test(NAME forge_c_heap_authority_exhaustion COMMAND forge_c_heap_authority_exhaustion)
   set_tests_properties(forge_c_heap_authority_exhaustion PROPERTIES TIMEOUT 20 LABELS "host-only;actor-isolation")
+
+  # Native scalar heap retirement parity; independent of compiled guest coverage.
+  find_package(Threads REQUIRED)
+  add_executable(forge_c_heap_concurrent_retirement
+    verification/actor_heap_concurrent_retirement.c
+    runtime/arena/ActorOwnedI64Heap.c)
+  target_include_directories(forge_c_heap_concurrent_retirement PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(forge_c_heap_concurrent_retirement PRIVATE c_std_11)
+  target_link_libraries(forge_c_heap_concurrent_retirement PRIVATE Threads::Threads)
+  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -Wall -Wextra -Wpedantic -Werror)
+    if(ATTO_FORGE_SANITIZERS)
+      target_compile_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=all)
+      target_link_options(forge_c_heap_concurrent_retirement PRIVATE -fsanitize=address,undefined)
+    endif()
+  endif()
+  add_test(NAME forge_c_heap_concurrent_retirement COMMAND forge_c_heap_concurrent_retirement)
+  set_tests_properties(forge_c_heap_concurrent_retirement PROPERTIES TIMEOUT 60 LABELS "host-only;actor-isolation")
 endif()
 
 if(BUILD_TESTING)
@@ -1988,6 +2016,22 @@ if(BUILD_TESTING)
   set_tests_properties(oresforge_select_continuation_admission_host PROPERTIES TIMEOUT 60 LABELS "host-only;continuation;allocation")
 endif()
 
+# Native FIFO identity and sampled concurrent history host regressions.
+if(BUILD_TESTING)
+    find_package(Threads REQUIRED)
+    foreach(case IN ITEMS ring_identity concurrent_history)
+        set(target "oresforge-native-fifo-${case}")
+        add_executable(${target} verification/native_channel_${case}_test.cpp)
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+        target_compile_features(${target} PRIVATE cxx_std_20)
+        target_link_libraries(${target} PRIVATE Threads::Threads)
+        target_compile_options(${target} PRIVATE
+            $<$<CXX_COMPILER_ID:GNU,Clang,AppleClang>:-Wall -Wextra -Wpedantic -Werror>)
+        add_test(NAME native_fifo_${case}_host COMMAND ${target})
+        set_tests_properties(native_fifo_${case}_host PROPERTIES TIMEOUT 120 LABELS "host-only;fifo")
+    endforeach()
+endif()
+
 # Selectable channel lifetime and ordering host regressions.
 if(BUILD_TESTING)
     find_package(Threads REQUIRED)
@@ -2096,6 +2140,24 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME native_continuation_transition_replay_test COMMAND native_continuation_transition_replay_test)
   set_tests_properties(native_continuation_transition_replay_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
+  add_executable(research_continuation_trace_test tests/research_continuation_trace_test.cpp)
+  target_include_directories(research_continuation_trace_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(research_continuation_trace_test PRIVATE cxx_std_20)
+  target_link_libraries(research_continuation_trace_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(research_continuation_trace_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME research_continuation_trace_test COMMAND research_continuation_trace_test)
+  set_tests_properties(research_continuation_trace_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;refinement")
+  add_executable(research_continuation_history_test tests/research_continuation_history_test.cpp)
+  target_include_directories(research_continuation_history_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/shared")
+  target_compile_features(research_continuation_history_test PRIVATE cxx_std_20)
+  target_link_libraries(research_continuation_history_test PRIVATE Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(research_continuation_history_test PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME research_continuation_history_test COMMAND research_continuation_history_test)
+  set_tests_properties(research_continuation_history_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;linearizability")
   foreach(target IN ITEMS continuation_lifetime_reference continuation_lifetime_reference_ndebug)
     add_executable(${target} verification/formal/continuation_lifetime_v1.cpp)
     target_compile_features(${target} PRIVATE cxx_std_20)

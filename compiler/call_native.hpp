@@ -17,12 +17,14 @@ namespace oresforge::calls {
 // legacy scalar IR; no misleading claims about the general Oreslang ABI.
 enum class Kind {
   Constant, Parameter, Add, Sub, Mul, Less, LessEqual, Greater,
-  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq
+  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq, ShiftLeft, ShiftLogicalRight, ShiftArithmeticRight
 };
 // Provisional scalar native status ABI. Two INTEGER-class eightbytes on
 // SysV x86-64: value in RAX, error code in RDX. No heap allocation.
 enum class ArithmeticStatus : std::uint64_t {
-  Ok=0, Overflow=65537, DivisionByZero=65538
+  Ok=0, Overflow=65537, DivisionByZero=65538,
+  // Provisional native-call inspection effect; not a cross-backend wire ID.
+  InvalidShiftDistance=65539
 };
 struct ArithmeticResult {
   std::int64_t value;
@@ -94,6 +96,12 @@ ArithmeticResult interpret_result(const Module& program, std::span<const std::in
 ScalarOption interpret_option(const Module& program, std::span<const std::int64_t> args);
 ScalarOutcome interpret_effect(const Module& program, std::span<const std::int64_t> args);
 std::string emit_asm(const Module& program, Arch arch);
+// Explicit trusted-host zero-argument scalar provider. Host authenticates
+// the selected package identity and artifact; this is not package lookup.
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version, std::string_view ns, std::string_view decl, Arch arch);
+// Independently compiled closed consumer, trusted explicit bindings.
+std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch);
 // Opt-in x86-64 main():int artifact. Its only public entry takes
 // (ScalarOutcome* out, uintptr_t trusted_usable_stack_floor), returns 0 on
 // execution or 1 on stack admission denial (out unchanged). Host must supply

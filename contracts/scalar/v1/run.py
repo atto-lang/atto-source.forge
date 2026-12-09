@@ -163,7 +163,7 @@ def snapshot_suite(suite, verified_digest, destination):
 # A backend-prefixed IO/launcher error is NEVER semantic rejection evidence.
 NEGATIVE_DIAGNOSTICS = {
     "forge": {
-        "reject.unknown": r"oresforge: expected integer at byte (?P<offset>[0-9]+)",
+        "reject.unknown": r"oresforge: expected integer at byte (?P<offset>[0-9]+): unbound identifier",
         "reject.division": r"oresforge: FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED: signed i64 quotient requires typed arithmetic error lowering at byte (?P<offset>[0-9]+)",
         "reject.actor": r"oresforge: class/actor methods require typed native lowering at byte (?P<offset>[0-9]+)",
         "reject.async": r"oresforge: ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering at byte (?P<offset>[0-9]+)",

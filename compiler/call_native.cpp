@@ -1,10 +1,13 @@
+#include <set>
 #include "compiler/source_utf8.hpp"
+#include "include/atto/portable_unicode_identifier.hpp"
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -30,7 +33,17 @@ constexpr std::size_t kMaxStackDepth = 128;
 constexpr std::size_t kEntryArgs = 4;
 constexpr std::size_t kInternalArgs = 8;
 constexpr std::size_t kMaxEvalSteps = 200000;
-bool letter(char c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'; }
+using atto::forge::scalar::unicode_at;
+using atto::forge::scalar::portable_name_start;
+using atto::forge::scalar::portable_name_part;
+bool name_start(std::string_view s) {
+  const auto u=unicode_at(s,0);
+  return u.width!=0 && portable_name_start(u.value);
+}
+bool name_part_at(std::string_view s,std::size_t offset) {
+  const auto u=unicode_at(s,offset);
+  return u.width!=0 && portable_name_part(u.value);
+}
 bool digit(char c) { return c >= '0' && c <= '9'; }
 bool space(char c) { return c == ' ' || c == '\r' || c == '\n' || c == '\t' || c == '\v' || c == '\f'; }
 struct Token { std::string_view text; std::size_t offset=0; };
@@ -157,7 +170,9 @@ class Parser {
   Function* current_=nullptr;
   std::string local_name_;
   int local_source_=-1;
-  struct IntBinding { int source; bool writable; };
+  // Boolean bindings use canonical 0/1 storage; source reads reconstruct a
+  // typed predicate, never an implicit Boolean-to-integer conversion.
+  struct IntBinding { int source; bool writable; bool boolean=false; };
   std::map<std::string,IntBinding,std::less<>> int_locals_;
   std::vector<std::pair<std::string,int>> payload_bindings_;
 
@@ -198,8 +213,10 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
-    if (letter(c)) {
-      while (at_<text_.size() && (letter(text_[at_])||digit(text_[at_]))) ++at_;
+    const auto scalar=unicode_at(text_,begin);
+    if (scalar.width && portable_name_start(scalar.value)) {
+      at_=begin+scalar.width;
+      while (name_part_at(text_,at_)) at_+=unicode_at(text_,at_).width;
       const auto word=text_.substr(begin,at_-begin);
       if(word=="return" && at_<text_.size() && text_[at_]=='?') {
         ++at_;
@@ -222,7 +239,7 @@ class Parser {
           word=="share" || word=="pin" || word=="drop" || word=="pipe" ||
           word=="rpipe" || word=="stop" || word=="expand";
       const bool word_neq=text_.substr(at_,3)=="!eq" &&
-          (at_+3==text_.size() || (!letter(text_[at_+3]) && !digit(text_[at_+3])));
+          (at_+3==text_.size() || !name_part_at(text_,at_+3));
       if (bang_keyword && at_<text_.size() && text_[at_]=='!' &&
           text_.substr(at_,2)!="!=" && !word_neq) {
         const auto suffix=word=="copy" && text_.substr(at_,2)=="!!" ? 2u : 1u;
@@ -236,10 +253,12 @@ class Parser {
         else if (word=="take" || word=="move" || word=="copy" || word=="share" || word=="borrow")
           throw std::runtime_error("BANG_KEYWORD_NATIVE_CALL_UNSUPPORTED: typed lowering required at byte "+std::to_string(begin));
       }
+    } else if (scalar.value==0xacu && scalar.width==2) {
+      at_=begin+scalar.width;
     } else if (digit(c)) {
       while (at_<text_.size() && digit(text_[at_])) ++at_;
     } else if (c=='!' && text_.substr(begin,3)=="!eq" &&
-               (begin+3==text_.size() || (!letter(text_[begin+3]) && !digit(text_[begin+3])))) {
+               (begin+3==text_.size() || !name_part_at(text_,begin+3))) {
       at_=begin+3;
     } else if ((c=='<'||c=='>'||c=='='||c=='!') &&
                at_<text_.size() && text_[at_]=='=') {
@@ -255,6 +274,7 @@ class Parser {
       ++at_;
     } else if (std::string_view("()+-*/{}[];:,<>=^?&!.").find(c)==std::string_view::npos && !(matcher_profile_ && c=='|')) {
       at_=begin;
+      token_={{},begin};
       fail("invalid character");
     }
     token_={text_.substr(begin,at_-begin),begin};
@@ -284,7 +304,7 @@ class Parser {
   }
   void expect(std::string_view s) {if(!take(s))fail("unexpected token");}
   std::string identifier() {
-    if (token_.text.empty() || !letter(token_.text[0])) fail("expected identifier");
+    if (!name_start(token_.text)) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
     if(matcher_constants_.contains(std::string(token_.text))) fail("compile-time Pattern cannot escape or be shadowed");
     if (token_.text=="return?" || token_.text=="return?=")
@@ -767,7 +787,10 @@ class Parser {
         fail("ordinary int local requires function-level int callable");
       const bool writable=token_.text=="let";
       next();
-      if(writable) expect("int"); else take("int");
+      const bool boolean=take("bool");
+      if(boolean && (writable || retain_index_names_))
+        fail("typed Boolean local requires immutable executable callable; index and mutable Boolean locals not lowered");
+      if(!boolean) { if(writable) expect("int"); else take("int"); }
       const auto name=identifier();
       if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
          name=="const" || name=="let" || name=="set" || name=="fnc" ||
@@ -779,12 +802,16 @@ class Parser {
         fail("invalid or duplicate immutable int local");
       expect("=");
       flow.expression=expr(d+1);
-      require_integer(flow.expression);
+      if(boolean) {
+        require_boolean(flow.expression);
+        const int one=add(Kind::Constant,1), zero=add(Kind::Constant,0);
+        flow.expression=add(Kind::Ternary,0,{}, {flow.expression,one,zero});
+      } else require_integer(flow.expression);
       expect(";");
       flow.binding=true;
       if(retain_index_names_){flow.binding_name=name;flow.binding_kind=writable?IndexLocalKind::Mutable:IndexLocalKind::Immutable;}
       if(flow_boundary()) fail("immutable local requires terminal continuation");
-      int_locals_.emplace(name,IntBinding{flow.expression,writable});
+      int_locals_.emplace(name,IntBinding{flow.expression,writable,boolean});
       flow.after=parse_flow(flows,d+1,allow_bindings);
       int_locals_.erase(name);
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
@@ -953,6 +980,7 @@ class Parser {
         case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
         case Kind::Add: case Kind::AddChain: case Kind::Sub: case Kind::Mul: case Kind::Div:
         case Kind::IntegerXor: case Kind::IntegerAnd:
+        case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight:
         case Kind::Remainder: case Kind::Modulus: return true;
         case Kind::Call: {
           const auto target=names_.find(operand.name);
@@ -1214,17 +1242,18 @@ class Parser {
   }
   int comparison(std::size_t d) {
     depth(d);
-    int left=sum(d+1);
+    int left=shift(d+1);
     // Bare bang is a prefix operator, never an infix comparison. Keep the
     // established malformed-!eq diagnostic without rejecting !identifier
     // at the start of a valid operand.
+    if (token_.text=="¬") fail("unexpected token: invalid character in infix position");
     if (token_.text=="!") fail("invalid character");
     if (token_.text=="<"||token_.text=="<="||token_.text==">"||
         token_.text==">="||token_.text=="=="||token_.text=="!="||
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {
       const std::string op(token_.text);
       next();
-      const int right=sum(d+1);
+      const int right=shift(d+1);
       const bool equality=op=="eq"||op=="neq"||op=="!eq"||op=="=="||op=="!=";
       if (equality) {
         if (is_boolean(left)!=is_boolean(right)) fail("comparison operand type mismatch");
@@ -1239,6 +1268,31 @@ class Parser {
       else if(op==">=") k=Kind::GreaterEqual;
       else if(op=="!="||op=="neq"||op=="!eq") k=Kind::NotEqual;
       left=add(k,0,{}, {left,right});
+    }
+    return left;
+  }
+  // Only contiguous triple angle tokens or contextual ashr are shifts.
+  int shift(std::size_t d) {
+    depth(d);
+    int left=sum(d+1);
+    for (;;) {
+      Kind kind;
+      if (take("ashr")) kind=Kind::ShiftArithmeticRight;
+      else if (token_.text=="<" || token_.text==">") {
+        const auto op=token_.text;
+        const auto raw=text_.substr(token_.offset,3);
+        if (raw!="<<<" && raw!=">>>") {
+          const auto pair=text_.substr(token_.offset,2);
+          if (pair=="<<" || pair==">>")
+            fail("channel/stream I/O is not a bit shift in the native-call profile");
+          break;
+        }
+        kind=op=="<"?Kind::ShiftLeft:Kind::ShiftLogicalRight;
+        expect(op); expect(op); expect(op);
+      } else break;
+      const int right=sum(d+1);
+      require_integer(left); require_integer(right);
+      left=add(kind,0,{}, {left,right});
     }
     return left;
   }
@@ -1283,7 +1337,7 @@ class Parser {
     depth(d);
     if(token_.text=="spawn")
       fail("E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering");
-    if(take("!")) { const int value=factor(d+1); require_boolean(value); return add(Kind::Not,0,{}, {value}); }
+    if(take("!") || take("¬")) { const int value=factor(d+1); require_boolean(value); return add(Kind::Not,0,{}, {value}); }
     if(take("+")) { const int value=factor(d+1); require_integer(value); return value; }
     if(take("-")) {
       if(token_.text=="9223372036854775808"){
@@ -1311,7 +1365,7 @@ class Parser {
         fail("invalid i64 literal");
       next();return add(Kind::Constant,value);
     }
-    if (!token_.text.empty() && letter(token_.text.front())) {
+    if (name_start(token_.text)) {
       const std::string name=identifier();
       const auto binding=std::find_if(payload_bindings_.rbegin(),payload_bindings_.rend(),
           [&](const auto& entry){return entry.first==name;});
@@ -1335,8 +1389,14 @@ class Parser {
           const bool result=kind==Kind::Trap||kind==Kind::ResultCall||kind==Kind::Ok;
           return add(result?Kind::ResultPayload:Kind::OptionPayload,binding->second);
         }
-        if(const auto local=int_locals_.find(name);local!=int_locals_.end())
-          return add(Kind::IntLocal,local->second.source);
+        if(const auto local=int_locals_.find(name);local!=int_locals_.end()) {
+          const int stored=add(Kind::IntLocal,local->second.source);
+          if(local->second.boolean) {
+            const int one=add(Kind::Constant,1);
+            return add(Kind::Equal,0,{}, {stored,one});
+          }
+          return stored;
+        }
         if(local_source_>=0 && name==local_name_)
           return add(Kind::Local,local_source_);
         auto& params=current_->parameters;
@@ -1355,7 +1415,7 @@ class Parser {
       if (token_.text!=")") {
         do {
           std::string label;
-          if(!token_.text.empty() && letter(token_.text.front())) {
+          if(name_start(token_.text)) {
             const auto separator=peek_next();
             if(separator==":" || separator=="=") {
               label=identifier();
@@ -1432,6 +1492,17 @@ std::int64_t checked(Kind k,std::int64_t a,std::int64_t b) {
       return out;
     case Kind::IntegerXor: return a^b;
     case Kind::IntegerAnd: return a&b;
+    case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: {
+      if(b<0 || b>=64) throw ArithmeticFailure(ArithmeticStatus::InvalidShiftDistance,"invalid i64 shift distance");
+      const auto distance=static_cast<unsigned>(b);
+      const auto bits=static_cast<std::uint64_t>(a);
+      if(distance==0) return a;
+      if(k==Kind::ShiftLeft) return std::bit_cast<std::int64_t>(bits<<distance);
+      auto result=bits>>distance;
+      if(k==Kind::ShiftArithmeticRight && a<0)
+        result|=(~std::uint64_t{0})<<(64-distance);
+      return std::bit_cast<std::int64_t>(result);
+    }
     case Kind::Div:
       if(b==0) throw ArithmeticFailure(ArithmeticStatus::DivisionByZero,"i64 division by zero");
       if(a==std::numeric_limits<std::int64_t>::min() && b==-1)
@@ -1780,6 +1851,16 @@ struct Native {
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
         out<<"  testq %rdx, %rdx\n  jne "<<variant_target<<"\n";
+    } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+      // Evaluate operands once in source order; reject invalid distances
+      // before the hardware's count masking can silently change semantics.
+      emit_node(fn,n.children[0]);
+      emit_node(fn,n.children[1]);
+      out<<"  movq "<<value_slot(n.children[1])<<", %rcx\n"
+         <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::InvalidShiftDistance)<<", %r9d\n"
+         <<"  cmpq $64, %rcx\n  jae "<<effect_target<<"\n"
+         <<"  movq "<<value_slot(n.children[0])<<", %rax\n"
+         <<"  "<<(n.kind==Kind::ShiftLeft?"shlq":n.kind==Kind::ShiftLogicalRight?"shrq":"sarq")<<" %cl, %rax\n";
     } else if(n.kind==Kind::Remainder||n.kind==Kind::Modulus) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -1926,6 +2007,44 @@ struct Native {
     emit_tail();
     return out.str();
   }
+  // Qualified providers expose only this explicit scalar outcome ABI;
+  // no legacy globally visible wrapper can interpose across package objects.
+  std::string build_qualified_consumer(const std::map<std::string,std::string>& imports) {
+    out<<".text\n.globl main\n.type main, @function\nmain:\n"
+       <<"  subq $8, %rsp\n  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  addq $8, %rsp\n"
+       <<"  testq %r9, %r9\n  jne .Lconsumer_failed\n  testq %rdx, %rdx\n  jne .Lconsumer_failed\n  ret\n"
+       <<".Lconsumer_failed:\n  movl $125, %eax\n  ret\n.size main, .-main\n";
+    for(std::size_t i=0;i<program.functions.size();++i) {
+      if(i==static_cast<std::size_t>(program.entry)){emit_function(i);continue;}
+      const auto& name=imports.at(program.functions[i].name);
+      const auto local=symbol(i);
+      // SysV caller stack is 16-byte aligned at call. Initialize all
+      // three outcome words; consume value only when both tag/effect are zero.
+      out<<local<<":\n  subq $40, %rsp\n"
+         <<"  movq $0, 0(%rsp)\n  movq $1, 8(%rsp)\n  movq $1, 16(%rsp)\n"
+         <<"  movq %rsp, %rdi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+         <<"  call "<<name<<"@PLT\n  movq 16(%rsp), %r9\n  testq %r9, %r9\n  jne "<<local<<"_failed\n"
+         <<"  cmpq $0, 8(%rsp)\n  jne "<<local<<"_bad_tag\n"
+         <<"  movq 0(%rsp), %rax\n  xorl %edx, %edx\n  addq $40, %rsp\n  ret\n"
+         <<local<<"_bad_tag:\n  movl $65539, %r9d\n"
+         <<local<<"_failed:\n  xorl %eax, %eax\n  xorl %edx, %edx\n  addq $40, %rsp\n  ret\n";
+    }
+    emit_tail();
+    return out.str();
+  }
+  std::string build_qualified(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %rdi\n"
+       <<"  movq %rsi, %rdi\n  movq %rdx, %rsi\n"
+       <<"  movq %rcx, %rdx\n  movq %r8, %rcx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  movq %rax, 0(%r10)\n  movq %rdx, 8(%r10)\n  movq %r9, 16(%r10)\n  ret\n"
+       <<".size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build() {
     emit_entry();
     for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
@@ -2028,7 +2147,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -2184,6 +2303,14 @@ void verify(const Module& m) {
                        [](const Function& f){return f.name=="Integer";}) ||
            std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
           throw std::runtime_error("Integer remainder intrinsic is shadowed");
+      } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+        if(n.value!=0 || child_bool(0)||child_bool(1))
+          throw std::runtime_error("shift requires two int operands");
+        for(auto child:n.children) {
+          const auto kind=fn.nodes.at(static_cast<std::size_t>(child)).kind;
+          if(option_kind(kind)||result_kind(kind)||kind==Kind::BindResult)
+            throw std::runtime_error("shift requires scalar integer operands");
+        }
       } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
@@ -2355,6 +2482,106 @@ std::string emit_asm(const Module& m,Arch arch) {
   verify(m);
   return Native{m}.build();
 }
+static std::string qualified_provider_name(std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
+  auto ident=[&](std::string_view s){
+    if(s.empty()||s.size()>128||!(alpha(s.front())||s.front()=='_'))return false;
+    return std::all_of(s.begin(),s.end(),[&](char c){return alpha(c)||digit(c)||c=='_';});
+  };
+  if(arch!=Arch::X86_64||!ident(package)||!ident(ns)||!ident(decl)||decl=="main"||
+      version.empty()||version.size()>64||!std::all_of(version.begin(),version.end(),[&](char c){
+        return alpha(c)||digit(c)||c=='.'||c=='-'||c=='+';
+      }))throw std::runtime_error("E_QUALIFIED_PROVIDER: identity or target");
+  std::string name="atto_pkg_v1";
+  constexpr std::string_view hex="0123456789abcdef";
+  for(auto field:{package,version,ns,decl}){
+    name.push_back('_');
+    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+  }
+  // Forge ScalarOutcome has a different calling convention from the
+  // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
+  name+="_forge_outcome0";
+  return name;
+}
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  const auto name=qualified_provider_name(package,version,ns,decl,arch);
+  if(source.size()>4096||source.find('\0')!=std::string_view::npos)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
+  const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
+  constexpr std::string_view tail="; }\n";
+  if(!source.starts_with(header)||!source.ends_with(tail)||source.size()<header.size()+tail.size())
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: exact public zero-argument provider required");
+  const auto expr=source.substr(header.size(),source.size()-header.size()-tail.size());
+  if(expr.empty()||expr.size()>1024||!std::all_of(expr.begin(),expr.end(),[](char c){
+        return digit(c)||std::string_view(" +-*/()").find(c)!=std::string_view::npos;
+      })||expr.find("//")!=std::string_view::npos||expr.find("/*")!=std::string_view::npos||
+      expr.find("*/")!=std::string_view::npos)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: closed integer expression required");
+  const auto m=parse("pub fnc main(): int { return "+std::string(expr)+"; }");
+  verify(m);
+  const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
+     entry.returns_scalar_option||entry.returns_scalar_result)
+    throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
+  return Native{m}.build_qualified(name);
+}
+
+std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
+  auto deny=[](const char* s){throw std::runtime_error(std::string("E_QUALIFIED_CONSUMER: ")+s);};
+  if(arch!=Arch::X86_64||source.size()>4096||bindings.empty()||bindings.size()>8)deny("budget or target");
+  constexpr std::string_view prefix="pub fnc main(): int { return ",suffix="; }\n";
+  if(!source.starts_with(prefix)||!source.ends_with(suffix)||source.size()<prefix.size()+suffix.size())deny("closed main");
+  const auto expr=source.substr(prefix.size(),source.size()-prefix.size()-suffix.size());
+  auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
+  if(expr.empty()||expr.size()>1024||!std::all_of(expr.begin(),expr.end(),[&](char c){
+      return alpha(c)||digit(c)||std::string_view("_ +-*/()").find(c)!=std::string_view::npos;
+    })||expr.find("//")!=std::string_view::npos||expr.find("/*")!=std::string_view::npos||
+    expr.find("*/")!=std::string_view::npos)deny("closed expression");
+  std::map<std::string,std::string> imports;
+  std::set<std::string> identities;
+  for(const auto& binding:bindings){
+    if(binding.size()>600)deny("binding budget");
+    std::vector<std::string_view> parts;
+    std::string_view rest=binding;
+    for(;;){auto pos=rest.find(':');parts.push_back(rest.substr(0,pos));if(pos==std::string_view::npos)break;rest.remove_prefix(pos+1);}
+    if(parts.size()!=5)deny("binding fields");
+    const auto alias=parts[0];
+    if(!alias.starts_with("pkg_")||alias.size()<=4||alias.size()>128||!std::all_of(alias.begin(),alias.end(),[&](char c){
+        return alpha(c)||digit(c)||c=='_';
+      }))deny("alias");
+    const auto name=qualified_provider_name(parts[1],parts[2],parts[3],parts[4],arch);
+    if(!identities.insert(name).second||!imports.emplace(std::string(alias),name).second)deny("duplicate binding");
+  }
+  // Synthetic checker declarations only. The emitter replaces every such
+  // definition with a local adapter calling the actual undefined export.
+  std::string unit(source);
+  for(const auto& [alias,name]:imports)unit+="pub fnc "+alias+"(): int { return 0; }\n";
+  const auto m=parse(unit);verify(m);
+  if(m.functions.size()!=imports.size()+1)deny("declaration inventory");
+  const auto& entry=m.functions.at(static_cast<std::size_t>(m.entry));
+  if(entry.name!="main"||!entry.parameters.empty()||entry.returns_bool||entry.returns_scalar_option||entry.returns_scalar_result)deny("entry ABI");
+  std::set<std::string> used;
+  for(const auto& n:entry.nodes){
+    switch(n.kind){
+      case Kind::Constant:case Kind::Add:case Kind::Sub:case Kind::Mul:case Kind::Div:break;
+      case Kind::Call:{
+        if(!n.children.empty()||!n.trailing_immediates.empty()||!n.actual_labels.empty()||n.callee<0)deny("call shape");
+        const auto& name=m.functions.at(static_cast<std::size_t>(n.callee)).name;
+        if(!imports.contains(name))deny("unbound call");
+        used.insert(name);break;
+      }
+      default:deny("unsupported typed expression");
+    }
+  }
+  if(used.size()!=imports.size())deny("unused binding");
+  for(const auto& f:m.functions)if(f.name!="main"){
+    if(!imports.contains(f.name)||!f.parameters.empty()||f.returns_bool||f.returns_scalar_option||f.returns_scalar_result)deny("signature");
+  }
+  return Native{m}.build_qualified_consumer(imports);
+}
+
 std::string emit_stack_guarded_asm(const Module& m,Arch arch) {
   if(arch!=Arch::X86_64)
     throw std::runtime_error("E_FORGE_STACK_PROFILE: x86_64 only");
