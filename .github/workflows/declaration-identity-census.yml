@@ -1,0 +1,19 @@
+name: Forge declaration identity host census
+on:
+  push:
+    branches: ['test/forge-declaration-identity-20261207']
+  pull_request:
+    paths:
+      - compiler/incremental_declaration_id.hpp
+      - tests/declaration_identity_census.cpp
+      - tests/declaration_identity_census.sh
+      - .github/workflows/declaration-identity-census.yml
+permissions:
+  contents: read
+jobs:
+  census:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash tests/declaration_identity_census.sh
