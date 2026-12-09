@@ -213,6 +213,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       oreslang::runtime::OwnerCompletionPump<N,G>& pump,
       std::chrono::milliseconds timeout, F&& consume) {
     require_owner(); require_outside_dispatch();
+    if (!pump.can_dispatch_here()) throw std::logic_error("completion pump owner or dispatch unavailable");
     if (timeout.count() < 0) throw std::invalid_argument("negative completion wait");
     using Pump=oreslang::runtime::OwnerCompletionPump<N,G>;
     using Result=typename Pump::Result;
