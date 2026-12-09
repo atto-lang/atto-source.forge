@@ -211,7 +211,56 @@ static void explicit_lexical_child_cancellation() {
   require(budget.reserved()==0,"nested cancellation leaked backing");
   std::cout<<"FORGE_LEXICAL_CANCELLATION_PASS cycles=64\n";
 }
+static void child_only_signal_race() {
+  const auto baseline=ActorMemoryAggregateBudgetV1::process().reserved();
+  ActorMemoryAggregateBudgetV1 budget(960);
+  ActorIncarnationOwnerV1 parent(9501,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 child(9502,budget,256,64,4,2);
+  ActorIncarnationOwnerV1 leaf(9503,budget,256,64,4,2);
+  const auto p=parent.ref(), c=child.ref(), l=leaf.ref();
+  for(unsigned i=0;i<64;++i){
+    parent.send(p,std::array<std::uint8_t,1>{17});
+    child.send(c,std::array<std::uint8_t,1>{29});
+    child.send(c,std::array<std::uint8_t,1>{43});
+    leaf.send(l,std::array<std::uint8_t,1>{31});
+    require(parent.dispatch_one(p,[&](auto& outer,auto){
+      std::optional<OwnerScopeSignalV1::Handle> stale;
+      require(child.dispatch_one(c,[&](auto& inner,auto msg){
+        require(msg[0]==29,"child DATA changed");
+        stale.emplace(inner.cancellation_handle());
+        require(leaf.dispatch_one(l,[&](auto& grand,auto leaf_msg){
+          require(leaf_msg[0]==31,"leaf DATA changed");
+          auto h=grand.heap_alloc(8);
+          grand.heap_write(h,0,std::array<std::uint8_t,1>{31});
+          std::atomic<unsigned> ready{0},winners{0};
+          std::atomic<bool> go{false};
+          std::array<std::jthread,4> threads;
+          try {for(auto& t:threads)t=std::jthread([&]{++ready;while(!go.load())std::this_thread::yield();if(stale->cancel())++winners;});}
+          catch(...){go.store(true);throw;}
+          while(ready.load()!=4)std::this_thread::yield();
+          go.store(true);
+          for(auto& t:threads)t.join();
+          require(winners==1 && inner.is_cancelled() && grand.is_cancelled() && !outer.is_cancelled(),"child cancellation race or isolation");
+          denied([&]{(void)grand.heap_alloc(8);},"cancelled leaf admitted storage");
+          std::array<std::uint8_t,1> out{};
+          grand.heap_read(h,0,out);require(out[0]==31,"existing leaf bytes changed");
+          grand.heap_drop(h);
+        },&inner),"leaf dispatch denied");
+        require(budget.reserved()==960,"cancel refunded live owner");
+      },&outer),"child dispatch denied");
+      require(!stale->cancel()&&!outer.is_cancelled(),"retired child signal affected parent");
+      require(child.dispatch_one(c,[&](auto& sibling,auto msg){
+        require(!sibling.is_cancelled() && msg[0]==43,"fresh sibling inherits old signal");
+        auto h=sibling.heap_alloc(8);sibling.heap_drop(h);
+      },&outer),"fresh sibling dispatch denied");
+    }),"parent dispatch denied");
+  }
+  parent.stop();child.stop();leaf.stop();
+  require(budget.reserved()==0 && ActorMemoryAggregateBudgetV1::process().reserved()==baseline,"child signal race leaked backing");
+  std::cout<<"FORGE_CHILD_SIGNAL_RACE_PASS cycles=64 competing_signals=256\n";
+}
 int main() {
+  child_only_signal_race();
   explicit_lexical_child_cancellation();
   cooperative_turn_cancellation();
   simultaneous_owner_failures();
