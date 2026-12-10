@@ -78,6 +78,8 @@ struct Function {
   // Host-only index-root source provenance; never used by guest lowering.
   std::map<int,std::string> index_local_names{};
   std::map<int,IndexLocalKind> index_local_kinds{};
+  // Source visibility retained for explicit closed-world optimization.
+  bool source_public = false;
 };
 struct Module {
   std::vector<Function> functions;
@@ -89,6 +91,8 @@ Module parse_compact_scalar_chains(std::string_view source);
 Module parse_index_root(std::string_view source);
 Module parse_index_cfg_root(std::string_view source);
 void verify(const Module& program);
+// Opt-in scalar-only identity forwarding; does not change ordinary emission.
+std::size_t elide_identity_wrappers(Module& program);
 std::int64_t interpret(const Module& program, std::span<const std::int64_t> args);
 // Only the explicitly typed Result<int,Error> entry may use this API.
 // A nonzero status is an Err payload, not an escaping ordinary throw.
