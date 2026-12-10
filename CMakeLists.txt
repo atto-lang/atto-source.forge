@@ -302,6 +302,14 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(oresforge_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_unit COMMAND oresforge_tests)
+  # Exact-formal named scalar value calls; actual source remains evaluation order.
+  # Source compiler + IR + interpreter (native code emission is checked by
+  # oresforge_native_asm_executable on Linux x86-64/AArch64).
+  add_test(NAME oresforge_named_value_call_guest_42
+    COMMAND oresforge run
+      "${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-scalar-v1/positive/named-value-reordered.atto")
+  set_tests_properties(oresforge_named_value_call_guest_42 PROPERTIES
+    PASS_REGULAR_EXPRESSION "^42\n?$" TIMEOUT 10)
   # Host-only reduction quantum; untrusted guest backedges remain fail-closed.
   add_executable(oresforge_amortized_cooperation
     verification/amortized_cooperation_gate_test.cpp)
@@ -2193,4 +2201,19 @@ if(BUILD_TESTING)
   endif()
   add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
   set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
+endif()
+
+# Bounded host DATA transport codec (no guest lowering).
+add_executable(forge_actor_adt_data_wire_v1_test tests/actor_adt_data_wire_v1_test.cpp)
+target_include_directories(forge_actor_adt_data_wire_v1_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(forge_actor_adt_data_wire_v1_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME forge_actor_adt_data_wire_v1_test COMMAND forge_actor_adt_data_wire_v1_test)
+
+if(BUILD_TESTING)
+  add_executable(oresforge_constructor_rank_test tests/constructor_delegation_rank_test.cpp)
+  target_compile_features(oresforge_constructor_rank_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_constructor_rank_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_constructor_rank_host_only COMMAND oresforge_constructor_rank_test)
 endif()
