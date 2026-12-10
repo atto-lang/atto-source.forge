@@ -42,6 +42,18 @@ class IntegrationManifestGateTests(unittest.TestCase):
             with self.subTest(repo=repo):
                 self.assertEqual(module.verify_bytes(encode(valid_manifest(repo)), repo)['evidence'], 'not-attested')
 
+    def test_migrated_forge_checkout_retains_exact_pinned_identity(self):
+        # Checkout rename is not an authorization to rewrite declaration identity.
+        repo = 'atto-source.forge'
+        value = valid_manifest('oreslang-source.forge')
+        self.assertEqual(module.verify_bytes(encode(value), repo)['repository'],
+                         'ores-truffle-oreslang/oreslang-source.forge')
+        for wrong in ('atto-lang/atto-source.forge', 'other/atto-source.forge',
+                      'atto-lang/atto-source.llvm'):
+            with self.subTest(identity=wrong):
+                value['repository'] = wrong
+                self.assert_reject(encode(value), repo)
+
     def test_real_local_manifest(self):
         root = Path(__file__).resolve().parent.parent
         self.assertEqual(module.verify_bytes((root / '.oreslang/integration.json').read_bytes(), root.name)['role'], 'compiler')
