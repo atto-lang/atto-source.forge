@@ -2201,6 +2201,15 @@ target_include_directories(forge_actor_adt_data_wire_v1_test PRIVATE "${CMAKE_CU
 set_target_properties(forge_actor_adt_data_wire_v1_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 add_test(NAME forge_actor_adt_data_wire_v1_test COMMAND forge_actor_adt_data_wire_v1_test)
 
+if(BUILD_TESTING)
+  add_executable(oresforge_constructor_rank_test tests/constructor_delegation_rank_test.cpp)
+  target_compile_features(oresforge_constructor_rank_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_constructor_rank_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_constructor_rank_host_only COMMAND oresforge_constructor_rank_test)
+endif()
+
 # Exact wire-size boundaries through the actual checked CFG exporter API.
 if(BUILD_TESTING)
   add_executable(oresforge_index_cfg_receipt_boundary verification/index_cfg_receipt_boundary_test.cpp)
