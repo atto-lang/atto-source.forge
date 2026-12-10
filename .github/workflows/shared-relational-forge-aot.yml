@@ -1,0 +1,43 @@
+name: Shared relational Forge native AOT
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'codegen/**'
+      - 'CMakeLists.txt'
+      - 'tests/fixtures/shared-relational-v1/**'
+      - 'tests/shared-relational-forge-aot.mjs'
+      - '.github/workflows/shared-relational-forge-aot.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind exact source and build native compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse 'HEAD^{tree}')"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -S . -B "$RUNNER_TEMP/rel-build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/rel-build" --target oresforge --parallel 2
+      - name: Execute real native relational guests and reject invalid calls
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          node --version
+          "$CC" --version
+          node tests/shared-relational-forge-aot.mjs "$RUNNER_TEMP/rel-build/oresforge"
