@@ -1,0 +1,38 @@
+name: STOP receipt packed epoch bit-vector proof
+on:
+  pull_request:
+    paths:
+      - 'formal/StopReceiptPackedEpoch.smt2'
+      - '.github/workflows/stop-receipt-packed-epoch.yml'
+      - 'verification/stop-receipt-reclaim-cas.cpp'
+  push:
+    branches: [main]
+    paths:
+      - 'formal/StopReceiptPackedEpoch.smt2'
+      - '.github/workflows/stop-receipt-packed-epoch.yml'
+      - 'verification/stop-receipt-reclaim-cas.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - name: Verify exact reference and execute machine-width proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/stop-receipt-reclaim-cas.cpp)" = 137f2ade24184772a854c36d353932c502726c32
+          test "$(git hash-object formal/StopReceiptPackedEpoch.smt2)" = 3083c15203b73d34c5fcf236f8e1afc844fc6ff7
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          z3 -smt2 formal/StopReceiptPackedEpoch.smt2 | tee "$RUNNER_TEMP/epoch.txt"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected.txt"
+          diff -u "$RUNNER_TEMP/expected.txt" "$RUNNER_TEMP/epoch.txt"
