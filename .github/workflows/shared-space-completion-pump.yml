@@ -8,6 +8,7 @@ on:
       - 'runtime/SharedSpaceGate.hpp'
       - 'runtime/SingleSpaceGate.hpp'
       - 'verification/shared_space_completion_pump_test.cpp'
+      - 'verification/formal/shared-space-completion-retirement.smt2'
       - '.github/workflows/shared-space-completion-pump.yml'
 permissions:
   contents: read
@@ -32,3 +33,15 @@ jobs:
           done
           clang++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -Iruntime verification/shared_space_completion_pump_test.cpp -o "$RUNNER_TEMP/pump-san"
           timeout 60 "$RUNNER_TEMP/pump-san"
+      - name: Replay abstract retirement credit obligations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object verification/formal/shared-space-completion-retirement.smt2)" = 15a9d4d78446a33675531019fabfea53fcb60dc0
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60 z3 -smt2 verification/formal/shared-space-completion-retirement.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          git diff --exit-code HEAD --
