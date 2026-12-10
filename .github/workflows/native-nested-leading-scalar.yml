@@ -27,6 +27,6 @@ jobs:
           cmake --build "$RUNNER_TEMP/build" --target forge_scalar scalar_parser_test scalar_emit_test --parallel 2
           ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure -R '^(scalar_parser_test|scalar_emit_test)$' --no-tests=error
           bash tests/native_nested_leading_scalar.sh "$RUNNER_TEMP/build/forge_scalar" | tee "$RUNNER_TEMP/receipt"
-          grep -Fx 'FORGE_NESTED_SCALAR_PASS values=20 traps=16 rejects=4' "$RUNNER_TEMP/receipt"
+          grep -Fx 'FORGE_NESTED_SCALAR_PASS values=40 traps=20 rejects=4' "$RUNNER_TEMP/receipt"
           git diff --exit-code HEAD --
           git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'
