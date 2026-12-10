@@ -19,6 +19,50 @@ template<class F> void rejected(F&& f) {
   assert(failed);
 }
 int main() {
+  // Opt-in common physical gate across two real scheduler views.
+  {
+    using namespace std::chrono_literals;
+    using Pump=oreslang::runtime::OwnerCompletionPump<2>;
+    using Result=ActorCooperativeScheduler::DispatchResult;
+    auto root=oreslang::runtime::SharedSpaceGate::create_root_on_owner();
+    auto& budget=ActorMemoryAggregateBudgetV1::process();
+    ActorCooperativeScheduler first(2,{}, {}, {},budget,root);
+    ActorCooperativeScheduler second(2,{}, {}, {},budget,root);
+    assert(root.participants()==2&&!root.seal());
+    rejected([&]{ActorCooperativeScheduler invalid(0,{}, {}, {},budget,root);});
+    assert(root.participants()==2);
+    unsigned actors=0,completions=0;
+    const std::array<std::uint8_t,1> msg{1};
+    auto ref=second.spawn(1,128*1024,2048,[&](auto&,auto,auto&){++actors;});
+    second.send(ref,msg);
+    rejected([&]{second.retire_shared_space();});
+    assert(!root.seal());
+    Pump p,q;
+    auto t=p.reserve(),u=q.reserve();assert(t&&u);
+    assert(p.complete(*t,7)&&q.complete(*u,8));
+    rejected([&]{second.run_one_or_completion(q,1ms,[](auto){});});
+    assert(second.queued_turns()==1&&actors==0);
+    assert(first.run_one_or_completion(p,0ms,[&](auto v){
+      assert(v==7);++completions;
+      rejected([&]{second.run_one();});
+      rejected([&]{second.run_one_or_completion(q,0ms,[](auto){assert(false);});});
+      rejected([&]{second.stop_all();});
+      rejected([&]{first.retire_shared_space();});
+      assert(second.queued_turns()==1&&second.live_actors()==1&&actors==0);
+    })==Result::Completion);
+    assert(second.run_one_or_completion(q,0ms,[&](auto v){assert(v==8);++completions;})==Result::Completion);
+    assert(second.run_one()&&actors==1&&completions==2);
+    auto f=p.reserve();assert(f&&p.complete(*f,9));
+    rejected([&]{first.run_one_or_completion(p,0ms,[](auto){throw std::runtime_error("shared callback fault");});});
+    second.send(ref,msg);assert(second.run_one()&&actors==2);
+    first.stop_all();second.stop_all();assert(second.live_actors()==0);
+    assert(!root.seal());
+    first.retire_shared_space();assert(root.participants()==1&&!root.seal());
+    rejected([&]{first.spawn(1,128*1024,2048,[](auto&,auto,auto&){});});
+    second.retire_shared_space();assert(root.participants()==0&&root.seal());
+    rejected([&]{first.run_one();});
+    rejected([&]{ActorCooperativeScheduler closed(1,{}, {}, {},budget,root);});
+  }
   // An empty scheduler may outlive its creating host thread, but a
   // replacement carrier must not inherit dispatch authority.
   {
