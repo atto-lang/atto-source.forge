@@ -1,0 +1,28 @@
+name: Cooperative scheduler completion dispatch
+on:
+  pull_request:
+    paths:
+      - 'runtime/ActorCooperativeScheduler.hpp'
+      - 'runtime/OwnerCompletionPump.hpp'
+      - 'verification/actor_cooperative_scheduler_test.cpp'
+      - '.github/workflows/cooperative-completion-dispatch.yml'
+permissions:
+  contents: read
+jobs:
+  scheduler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build and execute exact-head cooperative scheduler regression
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build --target oresforge_cooperative_actor_scheduler --parallel 2
+          ctest --test-dir build -R '^forge_cooperative_actor_scheduler_host_v1$' --no-tests=error --output-on-failure
