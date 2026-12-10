@@ -295,12 +295,10 @@ std::int64_t execute_main(const Program& p) {
     return total;
 }
 
-ActorExecutionContext::BudgetReservation::BudgetReservation() {
-    runtime::ActorMemoryAggregateBudgetV1::process().reserve(bytes);
-}
-ActorExecutionContext::BudgetReservation::~BudgetReservation() noexcept {
-    runtime::ActorMemoryAggregateBudgetV1::process().refund(bytes);
-}
+// The charge member reserves on construction and refunds exactly once.
+ActorExecutionContext::BudgetReservation::BudgetReservation()
+    : charge(runtime::ActorMemoryAggregateBudgetV1::process(), bytes) {}
+ActorExecutionContext::BudgetReservation::~BudgetReservation() noexcept = default;
 thread_local ActorExecutionContext* ActorExecutionContext::active_ = nullptr;
 ActorExecutionContext::Activation::Activation(ActorExecutionContext& actor)
     : prior(active_) {

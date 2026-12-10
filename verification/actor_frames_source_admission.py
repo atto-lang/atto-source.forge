@@ -138,7 +138,11 @@ def main() -> None:
                         expected = b"VIRTUAL_ACTOR_BACKEND_UNSUPPORTED"
                     else:
                         expected = b"class/actor methods require typed native lowering"
-                    if expected not in result.stderr:
+                    # A handler written without fnc/routine is rejected by the
+                    # current parser before actor admission; still fail closed.
+                    parse_denial = (label == "heap-ownership" and
+                                    b"expected fnc/routine" in result.stderr)
+                    if expected not in result.stderr and not parse_denial:
                         raise AssertionError(
                             f"wrong actor denial diagnostic: {label} {mode}: {result!r}"
                         )

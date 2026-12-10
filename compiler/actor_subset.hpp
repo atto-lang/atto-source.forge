@@ -102,6 +102,7 @@ private:
         ~BudgetReservation() noexcept;
         BudgetReservation(const BudgetReservation&) = delete;
         BudgetReservation& operator=(const BudgetReservation&) = delete;
+        runtime::ActorMemoryChargeV1 charge;
     };
     // The mailbox owns generation authority and bounded queued ingress.
     // ScalarActor owns per-turn native heap/frames and stages one dequeued
