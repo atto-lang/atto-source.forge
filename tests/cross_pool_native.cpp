@@ -20,7 +20,7 @@ int main(){
                     if(s>cap[i])fit=false;else expect[i]=static_cast<std::uint64_t>(s);
                 }
                 auto r=l.reserve(req);need(bool(r)==(selected&&fit));
-                if(r){++accepted;if(expect==peer)++zero;need(l.used()==expect);need(!l.reserve({0,0,0}));need(l.used()==expect);need(l.acknowledge_reclaim(*r));need(!l.acknowledge_reclaim(*r));}
+                if(r){++accepted;if(expect==peer)++zero;need(l.used()==expect);need(!l.reserve(L::Request{}));need(l.used()==expect);need(l.acknowledge_reclaim(*r));need(!l.acknowledge_reclaim(*r));}
                 else{++denied;need(l.used()==peer);}
                 need(l.used()==peer);need(l.acknowledge_reclaim(*p));need(l.used()==L::Counts{});++cases;
             }
