@@ -35,6 +35,6 @@ int main(){
  reject([&]{encode("p","namespace","a.",{},"function","f",{});});
  reject([&]{encode("p","namespace",".a",{},"function","f",{});});
  reject([&]{encode("p","namespace","a..b",{},"function","f",{});});
- reject([&]{encode("p","file","a/.atto",{},"function","f",{});});
+ reject([&]{encode("p","file","a//b.atto",{},"function","f",{});});
  check(denied==211);std::cerr<<"FORGE_CENSUS=6720 REJECTED="<<denied<<"\n";
 }
