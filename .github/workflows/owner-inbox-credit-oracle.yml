@@ -1,0 +1,49 @@
+name: Forge owner inbox credit oracle (host only)
+on:
+  pull_request:
+    paths:
+      - 'runtime/OwnerCompletionInbox.hpp'
+      - 'runtime/SingleSpaceGate.hpp'
+      - 'verification/owner_completion_inbox_oracle.cpp'
+      - 'verification/formal/owner-inbox-credit.smt2'
+      - '.github/workflows/owner-inbox-credit-oracle.yml'
+permissions:
+  contents: read
+jobs:
+  credit-oracle:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Exact-source host oracle and abstract credit proof
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object runtime/OwnerCompletionInbox.hpp)" = e8d73e7f8e17f90ab98bcbb71ea10a60bf7ab05e
+          test "$(git hash-object runtime/SingleSpaceGate.hpp)" = 4e490999ec9b67bd31bae406e6767e255d47f0b1
+          test "$(git hash-object verification/owner_completion_inbox_oracle.cpp)" = c502e1ae82b3419082cb6c82d9195dd733ccbac2
+          test "$(git hash-object verification/formal/owner-inbox-credit.smt2)" = c866f9375f71c9300522f9a7e9288b3f928b7a42
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60 z3 verification/formal/owner-inbox-credit.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          c++ -std=c++20 -Wall -Wextra -Werror -O2 -pthread -I. verification/owner_completion_inbox_oracle.cpp -o "$RUNNER_TEMP/inbox-opt"
+          c++ -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -pthread -I. verification/owner_completion_inbox_oracle.cpp -o "$RUNNER_TEMP/inbox-ubsan"
+          expected='scripts=139968 steps=839808 nested=75260 active_denials=5382 throws=18815'
+          for lane in opt ubsan; do
+            actual=$(timeout 60 "$RUNNER_TEMP/inbox-$lane")
+            test "$actual" = "$expected"
+            printf 'FORGE_INBOX_ORACLE_PASS %s %s\n' "$lane" "$actual"
+          done
+          git diff --exit-code HEAD --

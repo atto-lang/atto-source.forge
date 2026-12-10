@@ -3,8 +3,12 @@
 // Native trusted-host callbacks only; not a compiled guest actor scheduler.
 // No promise of timer preemption, worker migration, sandboxing or RT allocation.
 #include "runtime/ActorStackDomain.hpp"
+#include "runtime/CarrierLifetimeIdentity.hpp"
 #include "runtime/actor.hpp"
 #include "runtime/CoverageSchedulerLifecycleV1.hpp"
+#include "runtime/OwnerCompletionPump.hpp"
+#include "runtime/SharedSpaceDispatch.hpp"
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -44,8 +48,9 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       std::size_t actor_limit = 1024,
       ActorSchedulingPolicyV1 policy = {},
       coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {},
-      ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process())
-      : owner_(std::this_thread::get_id()), actor_limit_(actor_limit),
+      ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process(),
+      std::optional<oreslang::runtime::SharedSpaceGate> shared_space = std::nullopt)
+      : owner_(), dispatch_(std::move(shared_space)), actor_limit_(actor_limit),
         aggregate_(aggregate), coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");
@@ -57,6 +62,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
         policy.domain != ActorCarrierDomainV1::TrustedSingleCarrier)
       throw std::invalid_argument("FORGE_ACTOR_ELASTIC_POLICY_UNSUPPORTED");
     runnable_.resize(actor_limit); // no allocation needed during wakeup
+    // Attach only after all constructor validation and allocations succeed.
+    if(dispatch_.bound()) dispatch_.attach_participant();
   }
   BasicActorCooperativeScheduler(const BasicActorCooperativeScheduler&) = delete;
   BasicActorCooperativeScheduler& operator=(const BasicActorCooperativeScheduler&) = delete;
@@ -90,6 +97,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
                  std::optional<std::uint64_t> lifetime_fuel = std::nullopt) {
     require_owner();
     require_outside_dispatch();
+    dispatch_.require_live();
     if (!id || !handler || live_.size() >= actor_limit_ || id <= last_admitted_id_)
       throw std::logic_error("actor scheduler admission denied");
     auto entry = std::make_unique<Actor>(id, stack_bytes, heap_bytes,
@@ -129,6 +137,11 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   bool run_one() {
     require_owner();
     require_outside_dispatch();
+    return dispatch_.run([&]{ return run_one_inside_gate(); });
+  }
+
+ private:
+  bool run_one_inside_gate() {
     while (ready_count_ != 0) {
       const auto id = runnable_[ready_head_];
       runnable_[ready_head_] = 0;
@@ -200,6 +213,60 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     return false;
   }
 
+ public:
+  // Explicit trusted-host driver. Alternate nonempty sources; never park
+  // while an actor turn is runnable. Completion callbacks may send mail but
+  // may not recursively dispatch, wait, spawn or publish lifecycle coverage.
+  // A callback exception consumes its completion and releases pump credit.
+  // Pump drain is not actor shutdown or external producer retirement.
+  enum class DispatchResult { Actor, Completion, Idle, PumpDrained };
+  template<std::size_t N, std::uint64_t G, class F>
+  DispatchResult run_one_or_completion(
+      oreslang::runtime::OwnerCompletionPump<N,G>& pump,
+      std::chrono::milliseconds timeout, F&& consume) {
+    require_owner(); require_outside_dispatch();
+    dispatch_.validate_wait(timeout);
+    return dispatch_.run([&]{ return run_completion_inside_gate(pump,timeout,std::forward<F>(consume)); });
+  }
+
+ private:
+  template<std::size_t N, std::uint64_t G, class F>
+  DispatchResult run_completion_inside_gate(
+      oreslang::runtime::OwnerCompletionPump<N,G>& pump,
+      std::chrono::milliseconds timeout, F&& consume) {
+    if (!pump.can_dispatch_here()) throw std::logic_error("completion pump owner or dispatch unavailable");
+    if (timeout.count() < 0) throw std::invalid_argument("negative completion wait");
+    using Pump=oreslang::runtime::OwnerCompletionPump<N,G>;
+    using Result=typename Pump::Result;
+    auto poll = [&](std::chrono::milliseconds delay) {
+      auto result=pump.run_one(delay,[&](std::uint64_t value) {
+        struct Exit { bool& active; ~Exit(){active=false;} };
+        completion_dispatch_active_=true;
+        Exit exit{completion_dispatch_active_};
+        prefer_completion_=false;
+        std::forward<F>(consume)(value);
+      });
+      if(result==Result::foreign || result==Result::busy)
+        throw std::logic_error("completion pump owner or dispatch unavailable");
+      return result;
+    };
+    auto actor_turn = [&] {
+      if (ready_count_==0) return false;
+      prefer_completion_=true;
+      return run_one_inside_gate();
+    };
+    if(!prefer_completion_ && actor_turn()) return DispatchResult::Actor;
+    auto result=poll(std::chrono::milliseconds(0));
+    if(result==Result::ran) return DispatchResult::Completion;
+    if(actor_turn()) return DispatchResult::Actor;
+    if(result==Result::drained) return DispatchResult::PumpDrained;
+    result=poll(timeout);
+    if(result==Result::ran) return DispatchResult::Completion;
+    if(result==Result::drained) return DispatchResult::PumpDrained;
+    return DispatchResult::Idle;
+  }
+
+ public:
   std::size_t run_ready(std::size_t max_turns) {
     require_owner();
     if (max_turns == 0) throw std::invalid_argument("zero-turn scheduler budget");
@@ -248,6 +315,11 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   void stop_all() {
     require_owner();
     require_outside_dispatch();
+    dispatch_.run([&]{ stop_all_inside_gate(); });
+  }
+
+ private:
+  void stop_all_inside_gate() {
     // No temporary ID allocation during shutdown. Advance before STOP,
     // which may erase an actor that has never started.
     const std::size_t budget = live_.size()*2+1;
@@ -259,11 +331,21 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     // their suspended stacks. Native callbacks remain cooperative/trusted.
     std::exception_ptr first_fault;
     for(std::size_t i=0;i<budget && !live_.empty();++i) {
-      try { if(!run_one()) break; }
+      try { if(!run_one_inside_gate()) break; }
       catch(...) { if(!first_fault) first_fault=std::current_exception(); }
     }
     if (!live_.empty()) throw std::logic_error("actors did not quiesce");
     if(first_fault) std::rethrow_exception(first_fault);
+  }
+
+ public:
+  // Explicit terminal detach; stop_all alone does not forbid future spawn.
+  // External completion pumps are not enrolled by this method.
+  void retire_shared_space() {
+    require_owner(); require_outside_dispatch();
+    if (!live_.empty() || ready_count_ != 0)
+      throw std::logic_error("shared space scheduler not quiescent");
+    dispatch_.retire_participant();
   }
 
   std::size_t live_actors() const { require_owner(); return live_.size(); }
@@ -284,7 +366,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     bool accepting=true, draining=false;
     [[no_unique_address]] typename Coverage::Bank coverage_bank{};
   };
-  const std::thread::id owner_;
+  const CarrierLifetimeIdentity owner_;
+  oreslang::runtime::SharedSpaceDispatch dispatch_;
   const std::size_t actor_limit_;
   // Must outlive the scheduler; default is the process ledger (charge once).
   ActorMemoryAggregateBudgetV1& aggregate_;
@@ -293,6 +376,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   std::uint64_t last_admitted_id_=0;
   std::vector<std::uint64_t> runnable_;
   std::size_t ready_head_ = 0, ready_count_ = 0;
+  bool prefer_completion_=true, completion_dispatch_active_=false;
 
   void retire_actor(typename decltype(live_)::iterator it) {
     Actor& actor = *it->second;
@@ -307,11 +391,11 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   }
 
   void require_owner() const {
-    if (std::this_thread::get_id() != owner_)
+    if (!owner_.matches_current())
       throw std::logic_error("scheduler carrier thread migration forbidden");
   }
-  static void require_outside_dispatch() {
-    if (ActorStackDomain::inside_actor_turn())
+  void require_outside_dispatch() const {
+    if (completion_dispatch_active_ || ActorStackDomain::inside_actor_turn())
       throw std::logic_error("nested actor scheduler dispatch forbidden");
   }
   void ready(Actor& actor) {
