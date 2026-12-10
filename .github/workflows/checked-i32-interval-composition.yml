@@ -1,0 +1,43 @@
+name: Checked i32 interval composition reference
+on:
+  pull_request:
+    paths:
+      - 'verification/checked_i32_interval_reference.cpp'
+      - 'formal/CheckedI32IntervalComposition.smt2'
+      - '.github/workflows/checked-i32-interval-composition.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact reference at both optimization levels
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object verification/checked_i32_interval_reference.cpp)" = 3178e79de83987af018aec66e9f8ba2f49194609
+          for opt in 0 2; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -fsanitize=undefined -fno-sanitize-recover=all verification/checked_i32_interval_reference.cpp -o "$RUNNER_TEMP/interval-$opt"
+            "$RUNNER_TEMP/interval-$opt" | tee "$RUNNER_TEMP/interval-$opt.log"
+            grep -Fx 'I32_INTERVAL_DOMAIN_PASS refinements=186576 joins=110032 compositions=373152 exact_hulls=14352' "$RUNNER_TEMP/interval-$opt.log"
+          done
+      - name: Replay mathematical obligations
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/CheckedI32IntervalComposition.smt2)" = a088f6448d5967b7300cabff522bf9b7dad7d486
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          z3 -version
+          timeout 60s z3 formal/CheckedI32IntervalComposition.smt2 > "$RUNNER_TEMP/composition.log" 2> "$RUNNER_TEMP/composition.err"
+          test ! -s "$RUNNER_TEMP/composition.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat | diff - "$RUNNER_TEMP/composition.log"
+          git diff --exit-code HEAD --
+          echo HOST_REFERENCE_ONLY_NOT_FORGE_GUEST
