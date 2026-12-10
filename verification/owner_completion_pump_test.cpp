@@ -11,7 +11,14 @@ static void check(bool b){if(!b)std::abort();}
 int main(){
     using P=OwnerCompletionPump<1>;using R=P::Result;
     P p,q;auto a=p.reserve();check(a.has_value());check(!p.reserve());
-    check(!q.complete(*a,9));check(!q.cancel(*a));check(p.cancel(*a));
+    // Both pumps have the same live slot/generation: only pump identity
+    // distinguishes the receipts. A foreign operation must not change either.
+    auto foreign_ticket=q.reserve();check(foreign_ticket.has_value());
+    check(!q.complete(*a,9));check(!q.cancel(*a));
+    check(!p.complete(*foreign_ticket,9));check(!p.cancel(*foreign_ticket));
+    check(q.complete(*foreign_ticket,19));
+    check(q.run_one(0ms,[](auto v){check(v==19);})==R::ran);
+    check(p.cancel(*a));
     auto b=p.reserve();check(b.has_value());check(!p.complete(*a,1));check(!p.cancel(*a));
     check(p.complete(*b,42));check(!p.complete(*b,43));check(!p.cancel(*b));
     std::thread foreign([&]{check(p.run_one(0ms,[](auto){check(false);})==R::foreign);});foreign.join();
@@ -22,6 +29,7 @@ int main(){
     check(p.run_one(0ms,[](auto){check(false);})==R::timeout);
     check(p.complete(*d,7));check(p.run_one(0ms,[](auto v){check(v==7);})==R::ran);
     check(p.run_one(0ms,[](auto){check(false);})==R::drained);
+    check(!p.reserve()); // Sealed admission stays closed after capacity returns.
     P cancel;auto e=cancel.reserve();check(e.has_value());cancel.seal();
     std::thread canceler([&]{check(cancel.cancel(*e));});
     check(cancel.run_one(2s,[](auto){check(false);})==R::drained);canceler.join();

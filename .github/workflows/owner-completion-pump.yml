@@ -22,9 +22,11 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          for opt in -O0 -O2; do
+          test "$(git hash-object runtime/OwnerCompletionPump.hpp)" = 0581db729e230cbd1cfea52e5b5433a7b863b571
+          test "$(git hash-object verification/owner_completion_pump_test.cpp)" = 268f57f09395106947502f24d86f16fa3936f22c
+          for opt in -O0 -O2 -O3; do
             g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/owner_completion_pump_test.cpp -o /tmp/atto-pump-gcc
             timeout 40 /tmp/atto-pump-gcc
           done
           clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/owner_completion_pump_test.cpp -o /tmp/atto-pump-clang
-          timeout 40 /tmp/atto-pump-clang
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 40 /tmp/atto-pump-clang
