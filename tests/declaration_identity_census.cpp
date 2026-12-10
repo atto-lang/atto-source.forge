@@ -32,5 +32,9 @@ int main(){
  std::string big(4096,'x');Seq tail(15,big);tail.push_back("x");size_t n=65536-run(tail).size()+1;check(n>0&&n<4096);
  std::string exact(n,'x'),excess(n+1,'x');tail.back()=exact;check(run(tail).size()==65536);tail.back()=excess;reject([&]{run(tail);});
  check(!run(Seq(128,"x")).empty());reject([&]{run(Seq(129,"x"));});
- check(denied==207);std::cerr<<"FORGE_CENSUS=6720 REJECTED="<<denied<<"\n";
+ reject([&]{encode("p","namespace","a.",{},"function","f",{});});
+ reject([&]{encode("p","namespace",".a",{},"function","f",{});});
+ reject([&]{encode("p","namespace","a..b",{},"function","f",{});});
+ reject([&]{encode("p","file","a/.atto",{},"function","f",{});});
+ check(denied==211);std::cerr<<"FORGE_CENSUS=6720 REJECTED="<<denied<<"\n";
 }
