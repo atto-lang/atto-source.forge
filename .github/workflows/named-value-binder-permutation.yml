@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - formal/named-value-binder-permutation.smt2
+      - formal/named-value-binder-step.smt2
       - .github/workflows/named-value-binder-permutation.yml
 permissions:
   contents: read
@@ -23,5 +24,11 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3
           timeout 60 z3 formal/named-value-binder-permutation.smt2 > "$RUNNER_TEMP/actual"
           printf '%s\n' sat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          test "$(git hash-object formal/named-value-binder-step.smt2)" = 77755add3c24c85d2a8ba025661b565da1c7c427
+          timeout 60 z3 formal/named-value-binder-step.smt2 > "$RUNNER_TEMP/actual"
+          printf '%s\n' sat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
           cat "$RUNNER_TEMP/actual"
