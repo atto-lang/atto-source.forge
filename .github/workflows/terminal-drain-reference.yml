@@ -30,3 +30,13 @@ jobs:
           "$RUNNER_TEMP/drain-gcc"
           clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I. actor_terminal_drain_byte_domain.cpp -o "$RUNNER_TEMP/drain-clang"
           "$RUNNER_TEMP/drain-clang"
+      - name: Replay shared abstract prefix induction
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          test "$(git hash-object verification/terminal-drain/terminal-drain-prefix-induction.smt2)" = 45238ce9c2465e1640dfd2c030cd6304a03f7aa1
+          z3 --version
+          z3 -smt2 verification/terminal-drain/terminal-drain-prefix-induction.smt2 | tee "$RUNNER_TEMP/forge-drain-proof.txt"
+          printf 'unsat\nunsat\nunsat\nunsat\nunsat\nunsat\nsat\nsat\nsat\nsat\nsat\n' > "$RUNNER_TEMP/forge-drain-expected.txt"
+          diff -u "$RUNNER_TEMP/forge-drain-expected.txt" "$RUNNER_TEMP/forge-drain-proof.txt"
