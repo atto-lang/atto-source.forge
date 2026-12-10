@@ -25,6 +25,29 @@ static bool portable_identifier(std::string_view s) {
   for(char ch:s)if(!letter(ch)&&!(ch>='0'&&ch<='9'))return false;
   return true;
 }
+// Validate the complete original byte buffer, including discarded comments.
+// Reject non-scalar UTF-8, overlong encodings, raw NUL and a leading BOM.
+static bool portable_source_bytes(std::string_view s) {
+  if(s.starts_with("\xef\xbb\xbf"))return false;
+  for(std::size_t i=0;i<s.size();) {
+    const auto first=static_cast<unsigned char>(s[i++]);
+    if(first==0)return false;
+    if(first<0x80)continue;
+    unsigned n=0, cp=0, minimum=0;
+    if(first>=0xc2&&first<=0xdf){n=1;cp=first&0x1f;minimum=0x80;}
+    else if(first>=0xe0&&first<=0xef){n=2;cp=first&0x0f;minimum=0x800;}
+    else if(first>=0xf0&&first<=0xf4){n=3;cp=first&7;minimum=0x10000;}
+    else return false;
+    if(n>s.size()-i)return false;
+    while(n--){
+      const auto next=static_cast<unsigned char>(s[i++]);
+      if((next&0xc0)!=0x80)return false;
+      cp=(cp<<6)|(next&0x3f);
+    }
+    if(cp<minimum||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))return false;
+  }
+  return true;
+}
 static int json_failure(const char* code,const char* phase,const char* message) {
   std::cerr<<"{\"schemaVersion\":1,\"code\":\""<<code<<"\",\"severity\":\"error\",\"phase\":\""
            <<phase<<"\",\"message\":\""<<message<<"\",\"subject\":null,\"primary\":null,\"related\":[],\"fixes\":[]}\n";
@@ -34,7 +57,7 @@ static int json_check(const fs::path& input) {
   const auto unsupported=[](){return json_failure("ATTO-E-CAPABILITY-UNSUPPORTED","capability","Portable diagnostic mapping unavailable in this scalar profile.");};
   const auto io=[](){return json_failure("ATTO-E-IO","io","Source input unavailable.");};
   const auto file_id=input.filename().string();
-  if(input.extension()!=".atto"||file_id.size()>128||!portable_identifier(input.stem().string()))return io();
+  if(input.extension()!=".atto"||!portable_identifier(input.stem().string()))return io();
   std::error_code ec;
   if(!fs::is_regular_file(input,ec)||ec)return io();
   const auto size=fs::file_size(input,ec);
@@ -44,6 +67,7 @@ static int json_check(const fs::path& input) {
   std::string source(static_cast<std::size_t>(size),'\0');
   if(!source.empty())file.read(source.data(),static_cast<std::streamsize>(size));
   if(!file||file.peek()!=std::char_traits<char>::eof())return io();
+  if(!portable_source_bytes(source))return io();
   // Authenticate the entire closed scalar profile before reporting a name error.
   using atto::forge::scalar::Kind;
   const auto lexed=atto::forge::scalar::tokenize(source);
