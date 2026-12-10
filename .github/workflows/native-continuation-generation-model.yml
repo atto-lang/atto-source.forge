@@ -1,9 +1,9 @@
 name: Native continuation generation reuse bounded refinement
 on:
   pull_request:
-    paths: ['tests/native_continuation_generation_model.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+    paths: ['tests/native_continuation_generation_model.cpp', 'tests/native_continuation_external_lease.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
   push:
-    paths: ['tests/native_continuation_generation_model.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+    paths: ['tests/native_continuation_generation_model.cpp', 'tests/native_continuation_external_lease.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
 permissions:
   contents: read
 jobs:
@@ -29,11 +29,15 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object tests/native_continuation_generation_model.cpp)" = 026ce90e8c5d2e3d904cea86233cabcf64ff6d28
-          test "$(git hash-object shared/oreslang/runtime/NativeSelectContinuationFence.hpp)" = bcebf672c7c7c1bdc2a9dff5b96b51179c7f0ec5
+          test "$(git hash-object shared/oreslang/runtime/NativeSelectContinuationFence.hpp)" = b32c6f198d00cdcb1e40df40cb3829fcc2dc814c
           for mode in optimized sanitized; do
             flags=(-O2)
             if [ "$mode" = sanitized ]; then flags=(-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all); fi
             "$CXX" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -Ishared tests/native_continuation_generation_model.cpp -o "$RUNNER_TEMP/generation"
+            "$CXX" -std=c++20 -pthread -Wall -Wextra -Wpedantic -Werror "${flags[@]}" -Ishared tests/native_continuation_external_lease.cpp -o "$RUNNER_TEMP/external-lease"
+            timeout 120 "$RUNNER_TEMP/external-lease" > "$RUNNER_TEMP/external-$mode.out" 2> "$RUNNER_TEMP/external-$mode.err"
+            test ! -s "$RUNNER_TEMP/external-$mode.err"
+            grep -Fx 'EXTERNAL_LEASE_DIRECTED_PASS cases=5' "$RUNNER_TEMP/external-$mode.out"
             timeout 120 "$RUNNER_TEMP/generation" > "$RUNNER_TEMP/$mode.out" 2> "$RUNNER_TEMP/$mode.err"
             test ! -s "$RUNNER_TEMP/$mode.err"
             cat "$RUNNER_TEMP/$mode.out"
