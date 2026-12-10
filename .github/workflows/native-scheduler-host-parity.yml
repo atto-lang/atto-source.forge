@@ -1,0 +1,33 @@
+name: Native scheduler host parity
+on:
+  pull_request:
+    paths:
+      - 'runtime/SingleSpaceGate.hpp'
+      - 'runtime/CarrierProbePolicy.hpp'
+      - 'runtime/CarrierTopologyPlan.hpp'
+      - 'verification/single_space_gate_test.cpp'
+      - 'verification/carrier_probe_policy_test.cpp'
+      - '.github/workflows/native-scheduler-host-parity.yml'
+permissions:
+  contents: read
+jobs:
+  host-parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute both native tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for t in single_space_gate carrier_probe_policy; do
+            g++ -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime "verification/${t}_test.cpp" -o "/tmp/atto-$t-gcc"
+            timeout 45 "/tmp/atto-$t-gcc"
+            clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime "verification/${t}_test.cpp" -o "/tmp/atto-$t-clang"
+            timeout 45 "/tmp/atto-$t-clang"
+          done
