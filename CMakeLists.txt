@@ -1071,6 +1071,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
 endif()
 add_test(NAME checked_i64_test COMMAND checked_i64_test)
 
+# Match standalone incremental compiler builds: no include/ search path
+# and no transitive includes from oresforge_core.
+add_executable(decimal_header_root_only_test tests/decimal_header_root_only.cpp)
+target_include_directories(decimal_header_root_only_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+target_compile_features(decimal_header_root_only_test PRIVATE cxx_std_20)
+add_test(NAME decimal_header_root_only_test COMMAND decimal_header_root_only_test)
+
 # Execute every case of the shared Java/JS numeric corpus against the real,
 # exact-header Forge C++ primitives. This is HOST-ONLY arithmetic evidence;
 # the separate shared_checked_i64_native_guests test builds actual .atto guests.
@@ -1493,6 +1500,8 @@ if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_test(NAME oresforge_closed_native_default_allocation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_alloc_executable.py" "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_closed_native_default_allocation PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_allocation_native_elision COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/alloc_native_exec.py" --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_allocation_native_elision PROPERTIES TIMEOUT 180)
   endif()
 endif()
 
