@@ -1,0 +1,35 @@
+name: Forge bounded vision native scalar guest
+on:
+  pull_request:
+    paths: ['compiler/**', 'tests/vision_scalar_native.mjs', '.github/workflows/vision-scalar.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build exact compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          cmake -S . -B build-vision -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vision --target oresforge --parallel 2
+      - name: Execute actual compiled guests
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          node tests/vision_scalar_native.mjs build-vision/oresforge | tee "$RUNNER_TEMP/vision.log"
+          grep -Fx 'FORGE_VISION_NATIVE_PASS cases=16 links=32 wrong_oracle=1' "$RUNNER_TEMP/vision.log"
