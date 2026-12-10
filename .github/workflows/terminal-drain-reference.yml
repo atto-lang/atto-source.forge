@@ -1,0 +1,32 @@
+name: Standalone terminal drain reference
+on:
+  pull_request:
+    paths:
+      - 'verification/terminal-drain/**'
+      - '.github/workflows/terminal-drain-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute standalone reference with native and sanitizer builds
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          cd verification/terminal-drain
+          test "$(git hash-object oreslang/runtime/ActorTerminalDrainGate.hpp)" = 463e66de65cc28fa1a36f9d604450f0a5945d4b2
+          test "$(git hash-object actor_terminal_drain_byte_domain.cpp)" = 7beceae557e9200918530b3749094256f59182be
+          g++ -std=c++20 -Wall -Wextra -Werror -pedantic -O2 -I. actor_terminal_drain_byte_domain.cpp -o "$RUNNER_TEMP/drain-gcc"
+          "$RUNNER_TEMP/drain-gcc"
+          clang++ -std=c++20 -Wall -Wextra -Werror -pedantic -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -I. actor_terminal_drain_byte_domain.cpp -o "$RUNNER_TEMP/drain-clang"
+          "$RUNNER_TEMP/drain-clang"
