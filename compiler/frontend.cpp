@@ -43,6 +43,8 @@ struct Expr {
   std::size_t offset = 0;
   std::vector<std::unique_ptr<Expr>> children;
   std::size_t depth = 1;
+  // One exact formal label per source-order operand; empty is positional.
+  std::vector<std::string> argument_labels;
 };
 using ExprPtr = std::unique_ptr<Expr>;
 struct Function {
@@ -977,24 +979,36 @@ class Parser {
       }
       if (!take("(")) return node(Expr::Tag::Parameter,{},0,name,offset);
       std::vector<ExprPtr> args;
-      // Named labels on the single-slot generic profile. Look ahead using
-      // the real lexer, restoring its cursor if this is an ordinary operand.
-      if(generic && tok_.kind==Kind::Word){
-        const auto saved=tok_; const auto saved_at=at_;
-        const auto label=identifier();
-        if(take(":") || take("=")){
-          if(label!=found->second.parameters[0]) error("E_GENERIC_BINDER: unknown value label");
-        }else{tok_=saved; at_=saved_at;}
-      }
+      std::vector<std::string> labels;
+      bool named_seen=false;
       if (tok_.text!=")") {
         do {
+          std::string label;
+          if (tok_.kind==Kind::Word) {
+            // Use the real lexer for lookahead (including bounded comments).
+            const auto saved=tok_; const auto saved_at=at_;
+            const std::string candidate(tok_.text);
+            next();
+            if (take(":") || take("=")) {
+              if (tok_.text=="=") error("Pair or malformed label requires typed lowering");
+              if (generic && candidate!=found->second.parameters[0])
+                error("E_GENERIC_BINDER: unknown value label");
+              label=candidate;
+              named_seen=true;
+            } else { tok_=saved; at_=saved_at; }
+          }
+          if (label.empty() && named_seen)
+            error("positional argument after named argument");
+          labels.push_back(std::move(label));
           args.push_back(expression(depth+1));
           if (args.size()>64) error("too many call arguments");
           if (!take(",")) break;
         } while (true);
       }
       expect(")");
-      return node(Expr::Tag::Call,std::move(args),0,name,offset);
+      auto call=node(Expr::Tag::Call,std::move(args),0,name,offset);
+      call->argument_labels=std::move(labels);
+      return call;
     }
     error("expected integer");
   }
@@ -1003,6 +1017,40 @@ class Parser {
       error("too many instructions");
     const int idx=static_cast<int>(program_.instructions.size());
     program_.instructions.push_back({op,value,a,b}); return idx;
+  }
+  // Formal binding is signature-driven and exact-case. Runtime labels are
+  // never overload selectors, inferred generic arguments or optional values.
+  std::vector<std::size_t> bind_call_arguments(const Expr& call,
+                                               const Function& fn) const {
+    if (call.children.size()!=fn.parameters.size())
+      throw std::runtime_error("function arity mismatch: "+call.name);
+    if (call.argument_labels.size()!=call.children.size())
+      throw std::runtime_error("invalid call label inventory");
+    std::vector<std::size_t> slots;
+    slots.reserve(call.children.size());
+    std::vector<bool> assigned(fn.parameters.size(),false);
+    std::size_t positional_count=0;
+    bool named_seen=false;
+    for (const auto& label : call.argument_labels) {
+      std::size_t slot=0;
+      if (label.empty()) {
+        if (named_seen)
+          throw std::runtime_error("positional argument after named argument");
+        slot=positional_count++;
+      } else {
+        named_seen=true;
+        const auto it=std::find(fn.parameters.begin(),fn.parameters.end(),label);
+        if (it==fn.parameters.end())
+          throw std::runtime_error("unknown named argument: "+label);
+        slot=static_cast<std::size_t>(it-fn.parameters.begin());
+      }
+      if (slot>=assigned.size() || assigned[slot])
+        throw std::runtime_error("duplicate named argument or positional collision: "+call.name);
+      assigned[slot]=true;
+      slots.push_back(slot);
+    }
+    // Arity and duplicate checks guarantee the slots are a permutation.
+    return slots;
   }
   void walk_calls(const Expr& e,const Function& owner,
                   std::vector<std::string>& active,
@@ -1018,8 +1066,7 @@ class Parser {
       if (!found->second.generic_parameter.empty() &&
           std::find(owner.parameters.begin(),owner.parameters.end(),e.name)!=owner.parameters.end())
         throw std::runtime_error("E_GENERIC_BINDER: local shadows generic callable");
-      if (found->second.parameters.size()!=e.children.size())
-        throw std::runtime_error("function arity mismatch: "+e.name);
+      (void)bind_call_arguments(e,found->second);
       validate_calls(e.name,active,complete);
     }
     for (const auto& child:e.children)
@@ -1069,15 +1116,18 @@ class Parser {
         auto found=functions_.find(e.name);
         if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
         const auto& fn=found->second;
-        if (fn.parameters.size()!=e.children.size())
-          throw std::runtime_error("function arity mismatch: "+e.name);
+        const auto slots=bind_call_arguments(e,fn);
         if (std::find(active.begin(),active.end(),e.name)!=active.end())
           throw std::runtime_error("recursive calls not supported: "+e.name);
         if (call_depth>=kMaxCallDepth)
           throw std::runtime_error("function call depth exceeded");
-        std::unordered_map<std::string,int> bound;
+        // Preserve lexical evaluation order independently of formal order.
+        std::vector<int> values(fn.parameters.size(),-1);
         for (std::size_t i=0; i<e.children.size(); ++i)
-          bound.emplace(fn.parameters[i],lower(*e.children[i],env,active,call_depth));
+          values[slots[i]]=lower(*e.children[i],env,active,call_depth);
+        std::unordered_map<std::string,int> bound;
+        for (std::size_t i=0; i<fn.parameters.size(); ++i)
+          bound.emplace(fn.parameters[i],values[i]);
         active.push_back(e.name);
         const int result=lower(*fn.body,bound,active,call_depth+1);
         active.pop_back();
