@@ -26,7 +26,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters compiler/call_native.cpp)" = f33514c3075a2de345c35c5592d84d6ab6ca60a9
+          # The SMT model covers ordinary frames (1..256 nodes, <=8 arguments),
+          # not matcher expansion or extra entry wrappers. Re-pin after reviewing
+          # emit_function and call outgoing-stack formulas, not as a stack-bound certificate.
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 171981ee3735392269b3d22bff90f93611f30c42
           proof=verification/formal/native-frame-budget-v1.smt2
           test "$(git hash-object --no-filters "$proof")" = 32330670d49323f985eaab1291fa6bb4534f7f38
           printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
