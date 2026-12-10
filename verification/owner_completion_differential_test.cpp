@@ -22,7 +22,8 @@ template<std::size_t N> void exercise(std::uint64_t seed,unsigned trial,std::siz
     P p(seed);check(p.can_dispatch_here());
     std::thread foreign([&]{check(!p.can_dispatch_here());});foreign.join();
     std::array<Cell,N> slots{};
-    for(std::size_t i=0;i<N;++i){slots[i].stamp=N-i;slots[i].generation=seed;}
+    for(std::size_t i=0;i<N;++i){slots[i].stamp=i;slots[i].generation=seed;}
+    // Independent FIFO oracle: oldest free-slot stamp is chosen first.
     std::size_t stamp=N;
     std::deque<std::size_t> ready;
     std::vector<std::optional<typename P::Ticket>> tickets;
@@ -38,7 +39,7 @@ template<std::size_t N> void exercise(std::uint64_t seed,unsigned trial,std::siz
         if(op<2){
             std::size_t chosen=N;
             if(!sealed)for(std::size_t i=0;i<N;++i)
-                if(slots[i].phase==0&&slots[i].generation!=UINT64_MAX&&(chosen==N||slots[i].stamp>slots[chosen].stamp))chosen=i;
+                if(slots[i].phase==0&&slots[i].generation!=UINT64_MAX&&(chosen==N||slots[i].stamp<slots[chosen].stamp))chosen=i;
             auto actual=p.reserve();check(actual.has_value()==(chosen!=N));mix(actual.has_value());
             if(chosen!=N){auto& s=slots[chosen];s.phase=1;++s.generation;s.ticket=tickets.size();}
             tickets.push_back(actual);
