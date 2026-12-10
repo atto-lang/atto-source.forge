@@ -41,6 +41,8 @@ struct ActorSchedulingPolicyV1 {
 };
 template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler final {
   using Coverage = coverage_v1::SchedulerLifecycle<CoverageCapacity>;
+  // Default absence is a stable empty value, not a moved temporary optional.
+  static inline const std::optional<oreslang::runtime::SharedSpaceGate> no_shared_space_{};
  public:
   using Handler = std::function<void(ActorStackDomain&, std::span<const std::uint8_t>,
                                      std::uint64_t&)>;
@@ -49,8 +51,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       ActorSchedulingPolicyV1 policy = {},
       coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {},
       ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process(),
-      std::optional<oreslang::runtime::SharedSpaceGate> shared_space = std::nullopt)
-      : owner_(), dispatch_(std::move(shared_space)), actor_limit_(actor_limit),
+      const std::optional<oreslang::runtime::SharedSpaceGate>& shared_space = no_shared_space_)
+      : owner_(), dispatch_(shared_space), actor_limit_(actor_limit),
         aggregate_(aggregate), coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");

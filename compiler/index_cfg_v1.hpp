@@ -1,6 +1,7 @@
 #pragma once
 #include "compiler/call_native.hpp"
 #include "compiler/index_declarations_v1.hpp"
+#include "compiler/index_cfg_receipt_budget_v1.hpp"
 #include <set>
 #include <functional>
 #include <string>
@@ -13,6 +14,7 @@ inline void require(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 inline std::string emit(std::string_view source, std::string_view unit) {
+    require(index_cfg_budget_v1::quoted_key_fits(unit), "CFG output budget");
     require(index_unit_v1::logical_unit(unit), "invalid CFG logical unit");
     require(source.size() <= 1024u*1024u && !source.starts_with("\xef\xbb\xbf") &&
         source.find('\0') == std::string_view::npos, "invalid CFG source");
@@ -192,7 +194,7 @@ inline std::string emit(std::string_view source, std::string_view unit) {
                 out+="{\"id\":\"b"+std::to_string(k)+"\",\"params\":["+join(b.params)+"],\"ops\":["+join(b.ops)+"],\"term\":"+b.term+"}";
             }
             out+="]}";
-            require(out.size()<=1024u*1024u,"CFG output budget");
+            require(out.size()<=index_cfg_budget_v1::limit,"CFG output budget");
             continue;
         }
         require(++total_blocks<=128,"CFG block budget");
@@ -253,10 +255,10 @@ inline std::string emit(std::string_view source, std::string_view unit) {
             ++total_uses<=16384,"invalid CFG return");
         out+="],\"term\":{\"op\":\"return\",\"value\":"+
             std::to_string(values.at(static_cast<std::size_t>(f.result)))+"}}]}";
-        require(out.size()<=1024u*1024u,"CFG output budget");
+        require(out.size()<=index_cfg_budget_v1::limit,"CFG output budget");
     }
     out+="]}\n";
-    require(out.size()<=1024u*1024u,"CFG output budget");
+    require(out.size()<=index_cfg_budget_v1::limit,"CFG output budget");
     return out;
 }
 }
