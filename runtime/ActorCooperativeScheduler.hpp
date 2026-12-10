@@ -62,6 +62,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
         policy.domain != ActorCarrierDomainV1::TrustedSingleCarrier)
       throw std::invalid_argument("FORGE_ACTOR_ELASTIC_POLICY_UNSUPPORTED");
     runnable_.resize(actor_limit); // no allocation needed during wakeup
+    // Attach only after all constructor validation and allocations succeed.
+    if(dispatch_.bound()) dispatch_.attach_participant();
   }
   BasicActorCooperativeScheduler(const BasicActorCooperativeScheduler&) = delete;
   BasicActorCooperativeScheduler& operator=(const BasicActorCooperativeScheduler&) = delete;
@@ -95,6 +97,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
                  std::optional<std::uint64_t> lifetime_fuel = std::nullopt) {
     require_owner();
     require_outside_dispatch();
+    dispatch_.require_live();
     if (!id || !handler || live_.size() >= actor_limit_ || id <= last_admitted_id_)
       throw std::logic_error("actor scheduler admission denied");
     auto entry = std::make_unique<Actor>(id, stack_bytes, heap_bytes,
@@ -336,6 +339,15 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   }
 
  public:
+  // Explicit terminal detach; stop_all alone does not forbid future spawn.
+  // External completion pumps are not enrolled by this method.
+  void retire_shared_space() {
+    require_owner(); require_outside_dispatch();
+    if (!live_.empty() || ready_count_ != 0)
+      throw std::logic_error("shared space scheduler not quiescent");
+    dispatch_.retire_participant();
+  }
+
   std::size_t live_actors() const { require_owner(); return live_.size(); }
   std::size_t queued_turns() const { require_owner(); return ready_count_; }
 
@@ -355,7 +367,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     [[no_unique_address]] typename Coverage::Bank coverage_bank{};
   };
   const CarrierLifetimeIdentity owner_;
-  const oreslang::runtime::SharedSpaceDispatch dispatch_;
+  oreslang::runtime::SharedSpaceDispatch dispatch_;
   const std::size_t actor_limit_;
   // Must outlive the scheduler; default is the process ledger (charge once).
   ActorMemoryAggregateBudgetV1& aggregate_;
