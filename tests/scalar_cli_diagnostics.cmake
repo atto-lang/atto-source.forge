@@ -121,7 +121,7 @@ if(NOT rc EQUAL 0 OR NOT out STREQUAL "" OR NOT err STREQUAL "")
   message(FATAL_ERROR "portable positive rejected: ${rc}")
 endif()
 execute_process(COMMAND "${FORGE}" --diagnostic-format=jsonl --check "${json_invalid}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
-if(NOT rc EQUAL 2 OR NOT out STREQUAL "")
+if(NOT rc EQUAL 1 OR NOT out STREQUAL "")
   message(FATAL_ERROR "portable negative process mismatch")
 endif()
 set(expected "{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name 'nonexistent_symbol'.\",\"subject\":\"nonexistent_symbol\",\"primary\":{\"file\":\"unresolved.atto\",\"startByte\":31,\"endByte\":49},\"related\":[],\"fixes\":[]}\n")
@@ -133,3 +133,24 @@ execute_process(COMMAND "${FORGE}" --diagnostic-format=jsonl --check "${OUT_DIR}
 if(NOT rc EQUAL 2 OR NOT out STREQUAL "" OR NOT err MATCHES "\"code\":\"ATTO-E-IO\"" OR err MATCHES "missing_file")
   message(FATAL_ERROR "portable missing-file control failed")
 endif()
+
+# Repeated name in a multibyte comment must not become the primary span.
+set(json_unicode "${OUT_DIR}/unicode.atto")
+set(unicode_source "pub fnc main(): int { /* nonexistent_symbol é 😀 */ return nonexistent_symbol; }")
+file(WRITE "${json_unicode}" "${unicode_source}")
+string(FIND "${unicode_source}" "nonexistent_symbol" unicode_start REVERSE)
+math(EXPR unicode_end "${unicode_start}+18")
+execute_process(COMMAND "${FORGE}" --diagnostic-format=jsonl --check "${json_unicode}" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+if(NOT rc EQUAL 1 OR NOT out STREQUAL "" OR NOT err MATCHES "\"startByte\":${unicode_start},\"endByte\":${unicode_end}")
+  message(FATAL_ERROR "portable repeated UTF-8 name mismatch")
+endif()
+foreach(source IN ITEMS
+    "pub fnc main(): int { return nonexistent_symbol + 1; }"
+    "pub fnc main(): int { return nonexistent_symbol(); }"
+    "pub fnc main(): int { return nonexistent_symbol; } trailing")
+  file(WRITE "${OUT_DIR}/unsupported.atto" "${source}")
+  execute_process(COMMAND "${FORGE}" --diagnostic-format=jsonl --check "${OUT_DIR}/unsupported.atto" RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  if(NOT rc EQUAL 2 OR NOT out STREQUAL "" OR NOT err MATCHES "ATTO-E-CAPABILITY-UNSUPPORTED")
+    message(FATAL_ERROR "unsupported profile qualified as semantic rejection")
+  endif()
+endforeach()

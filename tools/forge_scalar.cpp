@@ -44,11 +44,20 @@ static int json_check(const fs::path& input) {
   std::string source(static_cast<std::size_t>(size),'\0');
   if(!source.empty())file.read(source.data(),static_cast<std::streamsize>(size));
   if(!file||file.peek()!=std::char_traits<char>::eof())return io();
-  const auto named=atto::forge::recursive::admit(source);
-  if(named.selected){
-    if(!named.stage||!atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings))return unsupported();
-    return 0;
-  }
+  // Authenticate the entire closed scalar profile before reporting a name error.
+  using atto::forge::scalar::Kind;
+  const auto lexed=atto::forge::scalar::tokenize(source);
+  if(!lexed.ok()||lexed.tokens.size()!=13)return unsupported();
+  const auto& tokens=lexed.tokens;
+  const auto word=[&](std::size_t i,std::string_view text){
+    return tokens[i].kind==Kind::name && std::string_view(source).substr(tokens[i].offset,tokens[i].length)==text;
+  };
+  if(!word(0,"pub")||!word(1,"fnc")||!word(2,"main")||
+     tokens[3].kind!=Kind::lparen||tokens[4].kind!=Kind::rparen||
+     tokens[5].kind!=Kind::colon||!word(6,"int")||tokens[7].kind!=Kind::lbrace||
+     !word(8,"return")||(tokens[9].kind!=Kind::name&&tokens[9].kind!=Kind::integer)||
+     tokens[10].kind!=Kind::semicolon||tokens[11].kind!=Kind::rbrace||tokens[12].kind!=Kind::end)
+    return unsupported();
   const auto parsed=atto::forge::scalar::parse_source(source);
   if(parsed.ok()){
     if(!atto::forge::scalar::validate_ast(parsed))return json_failure("ATTO-E-INTERNAL","internal","Scalar AST validation failed.");
@@ -57,12 +66,12 @@ static int json_check(const fs::path& input) {
   const auto start=parsed.error_offset,len=parsed.unresolved_identifier_length;
   if(parsed.error!=atto::forge::scalar::ParseError::unbound_local||len==0||start>source.size()||len>source.size()-start)return unsupported();
   const auto subject=std::string_view(source).substr(start,len);
-  if(!portable_identifier(subject))return unsupported();
+  if(tokens[9].kind!=Kind::name||tokens[9].offset!=start||tokens[9].length!=len||!portable_identifier(subject))return unsupported();
   // Only restricted ASCII identifiers and basename are serialized; no raw exception strings.
   std::cerr<<"{\"schemaVersion\":1,\"code\":\"ATTO-E-NAME-UNRESOLVED\",\"severity\":\"error\",\"phase\":\"resolve\",\"message\":\"Cannot resolve name '"
            <<subject<<"'.\",\"subject\":\""<<subject<<"\",\"primary\":{\"file\":\""<<file_id
            <<"\",\"startByte\":"<<start<<",\"endByte\":"<<start+len<<"},\"related\":[],\"fixes\":[]}\n";
-  return 2;
+  return std::cerr ? 1 : 2;
 }
 
 int main(int argc, char** argv) {
