@@ -260,7 +260,7 @@ int main() {
 
   // Every heap entry point must deny a parked actor, not just heap_read.
   // Give each denial a fresh incarnation because a violation is terminal.
-  for (int operation = 0; operation < 3; ++operation) {
+  for (std::uint64_t operation = 0; operation < 3; ++operation) {
     Mailbox fencedMailbox(9200 + operation);
     const auto fencedRef = fencedMailbox.ref();
     ActorIncarnationMemoryV1 fenced(fencedMailbox, fencedRef, 128, 64, 2, 2);

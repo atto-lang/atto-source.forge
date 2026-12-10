@@ -173,3 +173,8 @@ For restricted scalar parsing, the 24-level nesting budget measures actual paren
 For tooling and CI, `forge_scalar --check path/to/file.atto` performs bounded lexical/AST admission without creating or deleting output files; returns 0 on supported scalar source or 2 with sanitized diagnostics. This is not a full language type checker.
 
 For the restricted integer-only scalar frontend, all expressions have the i64 result type; `infer` return annotations are therefore accepted in the same colon, arrow, block-arrow, and prefix signatures as `int` and lower to the same native i64 implementation. This is not general language-wide type inference: strings, booleans, effects, and noninteger functions remain unsupported.
+
+
+## Closed allocation regression coverage
+
+The restricted `emit-alloc-asm x86_64` profile supports explicit `--opt-escape=off` (heap-backed) and `--opt-escape=safe` (scalarized); automatic mode selects safe only for this closed profile. Linux x86-64 CTest `oresforge_allocation_native_elision` executes both modes across multiple source shapes, checks allocator counts and signed-overflow traps, and rejects unsupported effects in both modes. This supplements the existing default-mode native test; it is not general heap lowering, JIT, allocator-failure equivalence or cross-backend proof.

@@ -302,6 +302,14 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_tests PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(oresforge_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_unit COMMAND oresforge_tests)
+  # Exact-formal named scalar value calls; actual source remains evaluation order.
+  # Source compiler + IR + interpreter (native code emission is checked by
+  # oresforge_native_asm_executable on Linux x86-64/AArch64).
+  add_test(NAME oresforge_named_value_call_guest_42
+    COMMAND oresforge run
+      "${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-scalar-v1/positive/named-value-reordered.atto")
+  set_tests_properties(oresforge_named_value_call_guest_42 PROPERTIES
+    PASS_REGULAR_EXPRESSION "^42\n?$" TIMEOUT 10)
   # Host-only reduction quantum; untrusted guest backedges remain fail-closed.
   add_executable(oresforge_amortized_cooperation
     verification/amortized_cooperation_gate_test.cpp)
@@ -1493,6 +1501,8 @@ if(BUILD_TESTING)
   if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
     add_test(NAME oresforge_closed_native_default_allocation COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/native_alloc_executable.py" "$<TARGET_FILE:oresforge>")
     set_tests_properties(oresforge_closed_native_default_allocation PROPERTIES TIMEOUT 180)
+    add_test(NAME oresforge_allocation_native_elision COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/alloc_native_exec.py" --compiler "$<TARGET_FILE:oresforge>")
+    set_tests_properties(oresforge_allocation_native_elision PROPERTIES TIMEOUT 180)
   endif()
 endif()
 

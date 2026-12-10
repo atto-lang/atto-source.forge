@@ -103,6 +103,21 @@ int main() {
     d = analyze(p, 128);
     need(d[0].storage == Storage::StackCandidate &&
          d[1].storage == Storage::StackCandidate, "mixed alignment exact fit");
+    // Preserve older PR's explicit 64-byte payload and mixed 16-byte slot boundaries.
+    p.allocations[1] = record("q", 64, 64);
+    d = analyze(p, 127);
+    need(d[0].storage == Storage::StackCandidate &&
+         d[1].storage == Storage::PreserveAllocation &&
+         d[1].reason == "stack-budget-or-alignment", "64-byte payload padding charged");
+    d = analyze(p, 128);
+    need(d[1].storage == Storage::StackCandidate, "64-byte payload exact fit");
+    p.allocations[1] = record("q", 16, 16);
+    d = analyze(p, 24);
+    need(d[1].storage == Storage::PreserveAllocation, "16-byte alignment cannot overbook");
+    d = analyze(p, 32);
+    need(d[1].storage == Storage::StackCandidate, "16-byte alignment exact fit");
+    // Restore the 8-byte payload used by the subsequent descending-alignment case.
+    p.allocations[1] = record("q", 8, 64);
     // Reversing the alignments changes required padding.
     p.allocations[0] = record("p", 8, 64);
     p.allocations[1] = record("q", 8, 8);

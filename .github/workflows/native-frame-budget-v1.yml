@@ -26,14 +26,17 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object --no-filters compiler/call_native.cpp)" = f33514c3075a2de345c35c5592d84d6ab6ca60a9
+          # The SMT model covers arithmetic profiles (1..256 and 1..512 nodes,
+          # <=8 arguments), not extra entry wrappers or a real stack bound. Re-pin after reviewing
+          # emit_function and call outgoing-stack formulas, not as a stack-bound certificate.
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 171981ee3735392269b3d22bff90f93611f30c42
           proof=verification/formal/native-frame-budget-v1.smt2
-          test "$(git hash-object --no-filters "$proof")" = 32330670d49323f985eaab1291fa6bb4534f7f38
-          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          test "$(git hash-object --no-filters "$proof")" = eec60e5fd3344ece1c5709512da0e0946acf0fef
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat unsat unsat unsat unsat unsat sat sat sat > "$RUNNER_TEMP/expected"
           z3 --version
           timeout 60s z3 -smt2 "$proof" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
           test ! -s "$RUNNER_TEMP/errors"
           diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
           cat "$RUNNER_TEMP/actual"
-          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=9 sat=5'
+          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=14 sat=8'
           git diff --exit-code HEAD --
