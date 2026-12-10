@@ -44,3 +44,17 @@
 ; outgoing space can undercount an otherwise admissible frame charge.
 (push) (assert domain) (assert (distinct (mod frame-raw 16) 0)) (check-sat) (pop)
 (push) (assert domain) (assert (<= (+ frame 16) remaining)) (assert (> charge remaining)) (check-sat) (pop)
+; Extended arithmetic profile for matcher frames: at most 512 nodes.
+; This remains per-frame accounting, excludes additional entry wrappers and
+; does not certify a real actor stack, graph depth, or host reserve.
+(define-fun matcher-domain () Bool (and (<= 1 n) (<= n 512) (<= 0 argc) (<= argc 8) (<= 0 reserve) (<= reserve total) (<= 0 used) (<= used (- total reserve))))
+(push) (assert matcher-domain) (assert (not (and (> charge 0) (<= charge 4224)))) (check-sat) (pop)
+(push) (assert matcher-domain) (assert admit) (assert (not (and (<= 0 (+ used charge)) (<= (+ used charge) (- total reserve))))) (check-sat) (pop)
+(push) (assert matcher-domain) (assert admit) (assert (distinct (- (+ used charge) charge) used)) (check-sat) (pop)
+(push) (assert matcher-domain) (assert (not (and (= (mod frame 16) 0) (<= frame-raw frame) (< (- frame 16) frame-raw)))) (check-sat) (pop)
+(push) (assert (<= 0 depth)) (assert (<= depth 58)) (assert (> (+ (* depth 4224) 16384) total)) (check-sat) (pop)
+; The larger frame maximum is realizable arithmetically; the older 2176
+; bound and a 59-frame envelope cannot cover the extended domain.
+(push) (assert matcher-domain) (assert (= n 512)) (assert (= argc 8)) (assert (= charge 4224)) (check-sat) (pop)
+(push) (assert matcher-domain) (assert (> charge 2176)) (check-sat) (pop)
+(push) (assert (= depth 59)) (assert (> (+ (* depth 4224) 16384) total)) (check-sat) (pop)
