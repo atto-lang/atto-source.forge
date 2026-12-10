@@ -14,9 +14,14 @@ class SharedSpaceDispatch final {
     const std::optional<SharedSpaceGate> gate_;
     std::optional<SharedSpaceGate::Participant> participant_;
     bool retired_=false;
+    static const std::optional<SharedSpaceGate>& empty_gate() noexcept {
+        static const std::optional<SharedSpaceGate> empty{};
+        return empty;
+    }
 public:
-    explicit SharedSpaceDispatch(std::optional<SharedSpaceGate> gate={})
-        :gate_(std::move(gate)) {
+    SharedSpaceDispatch() : SharedSpaceDispatch(empty_gate()) {}
+    explicit SharedSpaceDispatch(const std::optional<SharedSpaceGate>& gate)
+        :gate_(gate) {
         run([]{}); // reject foreign, busy or sealed root at attachment
     }
     void attach_participant() {
