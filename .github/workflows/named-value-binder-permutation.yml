@@ -1,0 +1,35 @@
+name: Named value binder permutation reference
+on:
+  pull_request:
+    paths:
+      - formal/named-value-binder-permutation.smt2
+      - formal/named-value-binder-step.smt2
+      - .github/workflows/named-value-binder-permutation.yml
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact mathematical reference
+        run: |
+          set -euo pipefail
+          test "$(git hash-object formal/named-value-binder-permutation.smt2)" = 7fd20743a9ee1cd001d5ce597f54374bc1f4d4de
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          python3 - <<'PY'
+          import subprocess
+          def replay(path, expected):
+              p = subprocess.run(["z3", path], text=True, capture_output=True, check=True, timeout=60)
+              assert not p.stderr, p.stderr
+              actual = p.stdout.split()
+              assert actual == expected, (path, actual, expected)
+              print(path, *actual)
+          replay("formal/named-value-binder-permutation.smt2", ["sat","unsat","unsat","unsat","sat","sat"])
+          replay("formal/named-value-binder-step.smt2", ["sat","unsat","unsat","unsat","unsat","unsat","sat","sat","sat"])
+          PY
