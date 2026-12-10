@@ -1,0 +1,28 @@
+name: Forge typed ADT native mailbox
+on:
+  pull_request:
+    paths:
+      - 'runtime/ActorAdtMailboxV1.hpp'
+      - 'runtime/actor.cpp'
+      - 'runtime/actor.hpp'
+      - 'include/atto/NativeActorAdtDataWireV1.hpp'
+      - 'verification/actor_adt_mailbox_v1_test.cpp'
+      - '.github/workflows/actor-adt-mailbox-host-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          git rev-parse HEAD HEAD^{tree}
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Werror -I . -I include runtime/actor.cpp verification/actor_adt_mailbox_v1_test.cpp -o /tmp/adt
+          /tmp/adt
+          clang++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -I . -I include runtime/actor.cpp verification/actor_adt_mailbox_v1_test.cpp -o /tmp/adt-san
+          /tmp/adt-san

@@ -2194,3 +2194,9 @@ if(BUILD_TESTING)
   add_test(NAME native_continuation_races_test COMMAND native_continuation_races_test)
   set_tests_properties(native_continuation_races_test PROPERTIES TIMEOUT 120 LABELS "host-only;continuation;concurrency")
 endif()
+
+# Bounded host DATA transport codec (no guest lowering).
+add_executable(forge_actor_adt_data_wire_v1_test tests/actor_adt_data_wire_v1_test.cpp)
+target_include_directories(forge_actor_adt_data_wire_v1_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+set_target_properties(forge_actor_adt_data_wire_v1_test PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+add_test(NAME forge_actor_adt_data_wire_v1_test COMMAND forge_actor_adt_data_wire_v1_test)
