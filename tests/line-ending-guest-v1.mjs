@@ -8,7 +8,7 @@ assert.equal(corpus.schema,'atto-line-ending-guest-v1');
 assert.equal(corpus.status,'TEST_PLAN_NOT_EXECUTED');
 assert.equal(corpus.cases.length,12);
 assert.equal(new Set(corpus.cases.map(c=>c.id)).size,12);
-const forge=resolve(process.argv[2]??'build/oresforge'),cxx=process.argv[3]??'c++';
+const forge=resolve(process.argv[2]??'build/forge_scalar'),cxx=process.argv[3]??'c++';
 const include=resolve('include'),scratch=mkdtempSync(join(tmpdir(),'atto-forge-line-endings-'));
 function invoke(exe,args){
   const r=spawnSync(exe,args,{encoding:'utf8',timeout:60000,maxBuffer:1048576});
