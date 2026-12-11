@@ -1,5 +1,6 @@
 #include "compiler/persistent_assembly.hpp"
 #include "compiler/scalar_assembly_admission.hpp"
+#include "compiler/cache_scalar_assembly_admission.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/namespace_provider.hpp"
@@ -78,14 +79,14 @@ AssemblyBuild compile_cached_assembly(const fs::path& root,std::string_view sour
   if(token=="import"||token=="include"||token=="namespace"||token=="package"||token=="extern"||token=="external"||token=="use"||token=="ffi")
    throw std::runtime_error("E_CACHE_SOURCE: standalone profile only");
  }
- auto target=digest("linux-x86_64"),config=digest("closed-runtime-assembly-v2"),sources=digest(source),bindings=digest("no imports");
+ auto target=digest("linux-x86_64"),config=digest("closed-runtime-cache-frame-v3"),sources=digest(source),bindings=digest("no imports");
  auto k=encode(Input{"native-asm",scope,"source-unit","main.atto",compiler,toolchain,target,config,sources,bindings,std::nullopt,{}});
  auto name="slot-"+k.substr(0,1);Wipe secret{ledger_admit(scope,record,pin,master)};
  Fd dir(open_root(root));struct stat st{};require(fstat(dir.fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&077)==0);
  if(!cold){auto b=read_slot(dir.fd,name);if(b){Secret actual{};std::copy_n(b->begin()+8,32,actual.begin());auto a=hex(actual);require(a[0]==k[0]);
- auto payload=verify(a,*b,secret.value);if(a==k){audit_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}}}
- auto assembly=emit_runtime_asm(parse_runtime_source(std::string(source)),Arch::X86_64);
- audit_scalar_assembly(assembly);
+ auto payload=verify(a,*b,secret.value);if(a==k){audit_cache_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}}}
+ auto assembly=emit_cache_scalar_asm(parse_runtime_source(std::string(source)));
+ audit_cache_scalar_assembly(assembly);
  Bytes bytes(assembly.begin(),assembly.end());publish(dir.fd,name,seal(k,bytes,secret.value));return {std::move(bytes),false};
 }
 
@@ -134,7 +135,7 @@ AssemblyBuild compile_cached_namespace_provider(const fs::path& root,
   }
  }
  if(!selected||!program)throw std::runtime_error("E_NAMESPACE_SYMBOL: selected provider absent");
- auto target=digest("linux-x86_64"),config=digest("closed-provider-checked-i64-assembly-v2"),
+ auto target=digest("linux-x86_64"),config=digest("closed-provider-cache-frame-v3"),
       selected_hash=digest(selected->source),bindings=digest(std::string(selected->path)+"\n"+std::string(name_space)+"\n"+std::string(symbol)+"\n"+std::to_string(arity));
  const std::array<Dependency,1> deps{{{"provider-inventory",manifest_hash}}};
  auto k=encode(Input{"native-provider-asm-bound-input-v2",scope,"source-unit",selected->path,
@@ -143,10 +144,10 @@ AssemblyBuild compile_cached_namespace_provider(const fs::path& root,
  Fd dir(open_root(root));struct stat st{};require(fstat(dir.fd,&st)==0&&st.st_uid==geteuid()&&(st.st_mode&077)==0);
  if(!cold){auto b=read_slot(dir.fd,slot);if(b){
   Secret actual{};std::copy_n(b->begin()+8,32,actual.begin());auto a=hex(actual);require(a[0]==k[0]);
-  auto payload=verify(a,*b,secret.value);if(a==k){audit_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}
+  auto payload=verify(a,*b,secret.value);if(a==k){audit_cache_scalar_assembly(std::string_view(reinterpret_cast<const char*>(payload.data()),payload.size()));return {std::move(payload),true};}
  }}
- auto assembly=emit_runtime_asm(*program,Arch::X86_64);
- audit_scalar_assembly(assembly);
+ auto assembly=emit_cache_scalar_asm(*program);
+ audit_cache_scalar_assembly(assembly);
  Bytes bytes(assembly.begin(),assembly.end());publish(dir.fd,slot,seal(k,bytes,secret.value));
  return {std::move(bytes),false};
 }

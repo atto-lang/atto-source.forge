@@ -24,6 +24,8 @@ on:
       - 'compiler/persistent_assembly.cpp'
       - 'compiler/scalar_assembly_admission.hpp'
       - 'tests/persistent_namespace_provider.cpp'
+      - 'codegen/native.cpp'
+      - 'codegen/native.hpp'
       - 'tests/persistent_assembly_api.cpp'
       - 'compiler/cache_envelope.hpp'
       - 'compiler/cache_envelope.cpp'
@@ -99,6 +101,10 @@ jobs:
             rc=0; "$work/provider-$lane" || rc=$?
             if [ "$lane" = edit ]; then test "$rc" = 43; else test "$rc" = 42; fi
             echo "FORGE_PROVIDER_NATIVE|$lane|$rc"
+            cc "$work/provider.c" "$work/provider-$lane.s.optimized.s" -o "$work/provider-$lane-optimized"
+            optimized_rc=0; "$work/provider-$lane-optimized" || optimized_rc=$?
+            test "$optimized_rc" = "$rc"
+            echo "FORGE_PROVIDER_LAYOUT_DIFFERENTIAL|$lane|$rc|$optimized_rc"
           done
           cmp "$work/provider-cold.s" "$work/provider-warm.s"
           c++ -std=c++20 -I. -Iinclude compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
