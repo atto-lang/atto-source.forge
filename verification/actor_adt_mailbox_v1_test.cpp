@@ -1,0 +1,46 @@
+#include "runtime/ActorAdtMailboxV1.hpp"
+#include <iostream>
+#include <thread>
+#include <atomic>
+#include <string>
+using oresforge::runtime::ActorAdtMailboxV1;
+using Wire=ActorAdtMailboxV1::Wire;
+using Value=Wire::Value;
+void check(bool ok,const char* why){if(!ok)throw std::logic_error(why);}
+template<class E,class F>void deny(F f){try{f();}catch(const E&){return;}throw std::logic_error("expected rejection");}
+int main(){
+  ActorAdtMailboxV1 a(1,2,30),b(1,2,30);
+  auto ref=a.ref();
+  Value x=Wire::SomeOk{42},y=Wire::SomeOk{-1};
+  check(a.try_send(ref,x),"initial send");x=Wire::None{};
+  check(a.try_send(ref,y),"second send");
+  check(!a.try_send(ref,x),"slot full");
+  deny<std::runtime_error>([&]{(void)a.try_send(b.ref(),x);});
+  check(a.queued()==2,"rejected send altered queue");
+  check(a.receive()==Value{Wire::SomeOk{42}},"owned value");
+  check(a.receive()==y,"FIFO");
+  check(!a.receive(),"empty");
+  Value bad=Wire::SomeErr{std::string(257,'x')};
+  deny<std::invalid_argument>([&]{(void)a.try_send(ref,bad);});
+  check(a.queued()==0,"invalid encoded value published");
+  check(a.try_send(ref,Wire::SomeErr{"é"}),"valid error");
+  a.close();check(a.queued()==0&&!a.receive(),"close discard");
+  deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
+  auto fresh=a.restart();deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
+  check(a.try_send(fresh,x),"restart admission");check(a.receive()==x,"new incarnation delivery");
+  ActorAdtMailboxV1 c(2,1,7);auto cr=c.ref();
+  check(!c.try_send(cr,y),"byte capacity");check(c.try_send(cr,x),"capacity unchanged");
+  check(c.receive()==x,"none distinct from empty queue");
+  ActorAdtMailboxV1 raced(3,128,1920);auto rr=raced.ref();
+  std::atomic<unsigned> admitted{0};
+  std::thread t1([&]{for(int i=0;i<128;++i)if(raced.try_send(rr,Wire::SomeOk{i}))++admitted;});
+  std::thread t2([&]{for(int i=0;i<128;++i)if(raced.try_send(rr,Wire::SomeOk{128+i}))++admitted;});
+  t1.join();t2.join();check(admitted==128&&raced.queued()==128,"concurrent credit accounting");
+  bool seen[256]={};unsigned received=0;
+  while(auto item=raced.receive()){
+    auto n=std::get<Wire::SomeOk>(*item).value;
+    check(n>=0&&n<256&&!seen[n],"duplicate or foreign payload");seen[n]=true;++received;
+  }
+  check(received==128&&raced.queued()==0,"delivery accounting");
+  std::cout<<"FORGE_ADT_NATIVE_MAILBOX_PASS|concurrent_attempts=256|admitted=128|guest=no\n";
+}

@@ -1,0 +1,11 @@
+; Four-slot named-value binding model, not compiler refinement.
+(set-logic QF_LIA)
+(declare-const a Int)(declare-const b Int)(declare-const c Int)(declare-const d Int)(declare-const f Int)
+(define-fun range4 ((x Int)) Bool (and (<= 0 x) (< x 4)))
+(define-fun valid () Bool (and (range4 a) (range4 b) (range4 c) (range4 d) (distinct a b c d)))
+(push)(assert valid)(check-sat)(pop)
+(push)(assert valid)(assert (range4 f))(assert (and (distinct f a) (distinct f b) (distinct f c) (distinct f d)))(check-sat)(pop)
+(push)(assert valid)(assert (or (= a b) (= a c) (= a d) (= b c) (= b d) (= c d)))(check-sat)(pop)
+(push)(assert valid)(assert (= a 0))(assert (= b 1))(assert (or (< c 2) (< d 2)))(check-sat)(pop)
+(push)(assert (and (range4 a) (range4 b) (range4 c) (range4 d) (= a b)))(check-sat)(pop)
+(push)(assert valid)(assert (= a 1))(assert (= b 0))(check-sat)(pop)
