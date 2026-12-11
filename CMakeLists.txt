@@ -1,15 +1,37 @@
 cmake_minimum_required(VERSION 3.20)
-project(OresForge VERSION 0.1.0 LANGUAGES CXX)
+project(OresForge VERSION 0.1.0 LANGUAGES C CXX)
 option(ORESFORGE_FUZZ "Build Clang libFuzzer target" OFF)
 add_library(oresforge_core STATIC compiler/frontend.cpp compiler/ir.cpp compiler/call_native.cpp codegen/native.cpp runtime/actor.cpp runtime/generator_frame.cpp jit/tiered.cpp)
 target_include_directories(oresforge_core PUBLIC . PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_features(oresforge_core PUBLIC cxx_std_20)
+# Actor-private native heap and logical frame stack from Forge #101 + #207.
+# Keep the established current-main compiler, mailbox and tenant targets.
+find_package(Threads REQUIRED)
+add_library(oresforge_actor_arena STATIC runtime/arena/ActorArena.c)
+target_include_directories(oresforge_actor_arena PUBLIC runtime/arena)
+target_compile_features(oresforge_actor_arena PRIVATE c_std_11)
+add_library(oresforge_scalar_actor STATIC
+  runtime/scalar_actor.cpp runtime/arena/ActorOwnedI64Heap.c)
+target_include_directories(oresforge_scalar_actor PUBLIC . runtime/arena)
+target_compile_features(oresforge_scalar_actor PRIVATE c_std_11 PUBLIC cxx_std_20)
+target_link_libraries(oresforge_scalar_actor PUBLIC Threads::Threads)
+# Source-compiled scalar actor slice. Legacy actor syntax remains fail-closed.
+add_library(oresforge_actor_compiler STATIC compiler/actor_subset.cpp)
+target_include_directories(oresforge_actor_compiler PUBLIC .)
+target_compile_features(oresforge_actor_compiler PUBLIC cxx_std_20)
+target_link_libraries(oresforge_actor_compiler PUBLIC oresforge_scalar_actor oresforge_core)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(oresforge_actor_compiler PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+endif()
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(oresforge_actor_arena PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(oresforge_core PRIVATE -Wall -Wextra -Wconversion)
 endif()
 add_executable(oresforge compiler/main.cpp)
 target_compile_definitions(oresforge PRIVATE ATTO_FORGE_BUILD_VERSION="${PROJECT_VERSION}")
-target_link_libraries(oresforge PRIVATE oresforge_core)
+target_link_libraries(oresforge PRIVATE oresforge_core oresforge_actor_compiler)
 # Build-tree compatibility alias: reuse the exact existing binary.
 # Not an install rule, separate compiler, or generic attoc dispatcher.
 add_custom_target(attoc-forge-cli
@@ -210,6 +232,104 @@ if(BUILD_TESTING)
       "${CMAKE_CURRENT_SOURCE_DIR}/contracts/atto-ensemble-v1/canonical-unlowered-try-publish.atto")
   set_tests_properties(forge_topic_publish_alias_no_artifact PROPERTIES TIMEOUT 15)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  # CONTROL-plane ABI is separate from the existing actor offset8+1 codec.
+  # This is a host bit-layout oracle, NOT compiled Atto guest support.
+  add_executable(oresforge_control_ref32_codec_tests tests/control_ref32_codec_v1_test.cpp)
+  target_include_directories(oresforge_control_ref32_codec_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_control_ref32_codec_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_control_ref32_codec_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  endif()
+  add_test(NAME oresforge_control_ref32_codec_host_only COMMAND oresforge_control_ref32_codec_tests)
+  # Native HOST-ONLY actor-private heaps + per-incarnation logical frames.
+  add_executable(oresforge_actor_c_arena_tests verification/actor_arena.cpp)
+  target_link_libraries(oresforge_actor_c_arena_tests PRIVATE oresforge_actor_arena Threads::Threads)
+  target_compile_features(oresforge_actor_c_arena_tests PRIVATE cxx_std_20)
+  add_test(NAME oresforge_actor_arena_persistent_scratch COMMAND oresforge_actor_c_arena_tests)
+  add_executable(oresforge_scalar_actor_tests verification/scalar_actor.cpp)
+  target_link_libraries(oresforge_scalar_actor_tests PRIVATE oresforge_scalar_actor)
+  add_test(NAME oresforge_scalar_actor_heap_and_turns COMMAND oresforge_scalar_actor_tests)
+  add_executable(oresforge_scalar_heap_safety_tests verification/scalar_heap_safety.cpp)
+  target_link_libraries(oresforge_scalar_heap_safety_tests PRIVATE oresforge_scalar_actor)
+  add_test(NAME oresforge_scalar_heap_safety COMMAND oresforge_scalar_heap_safety_tests)
+  # Existing Forge #207 stack and callback tests: byte-identical blob reuse.
+  add_executable(oresforge_scalar_actor_frames_tests
+    verification/scalar_actor_frames.cpp)
+  target_link_libraries(oresforge_scalar_actor_frames_tests PRIVATE oresforge_scalar_actor)
+  target_compile_features(oresforge_scalar_actor_frames_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    # oresforge_actor_frames_tests is defined (with -Werror) by main's block below.
+    foreach(actor_frames_test IN ITEMS oresforge_scalar_actor_frames_tests)
+      target_compile_options(${actor_frames_test} PRIVATE
+        -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+    endforeach()
+  endif()
+  add_test(NAME oresforge_actor_heap_frame_bridge_host
+    COMMAND oresforge_scalar_actor_frames_tests)
+  # Source-compiled .atto scalar actor handler, not AOT machine code.
+  add_executable(oresforge_actor_compiled_source_tests verification/actor_compiled_source.cpp)
+  target_link_libraries(oresforge_actor_compiled_source_tests PRIVATE oresforge_actor_compiler Threads::Threads)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_compiled_source_tests PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_actor_compiled_source_handler COMMAND oresforge_actor_compiled_source_tests)
+  set_tests_properties(forge_actor_compiled_source_handler PROPERTIES TIMEOUT 40 LABELS "source-compiler;actor-handler;no-spawn")
+  add_test(NAME forge_actor_source_spawn_reply
+    COMMAND oresforge run-actor-main
+      "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_main_two_instances.atto")
+  set_tests_properties(forge_actor_source_spawn_reply PROPERTIES
+    PASS_REGULAR_EXPRESSION "^42\n?$" TIMEOUT 20
+    LABELS "source-compiler;actor-spawn-sync-v0")
+  add_test(NAME forge_actor_source_recursive_reply
+    COMMAND oresforge run-actor-main
+      "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_main_recursion.atto")
+  set_tests_properties(forge_actor_source_recursive_reply PROPERTIES
+    PASS_REGULAR_EXPRESSION "^5\n?$" TIMEOUT 20
+    LABELS "source-compiler;actor-spawn-sync-v0")
+  add_test(NAME forge_actor_compiler_cli_fail_closed
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_compiler_cli.py"
+    "$<TARGET_FILE:oresforge>" "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_counter.atto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_countdown.atto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_main_two_instances.atto"
+    "${CMAKE_CURRENT_SOURCE_DIR}/verification/fixtures/actor_main_recursion.atto")
+  set_tests_properties(forge_actor_compiler_cli_fail_closed PROPERTIES TIMEOUT 60 LABELS "source-compiler;actor-denials;no-native-asm")
+  # Mainline mailbox-generation fenced queued actor transport. Native host
+  # pump only; source-level async Future/suspension is not implemented.
+  add_executable(oresforge_actor_queued_delivery_tests
+    verification/actor_queued_delivery.cpp)
+  target_link_libraries(oresforge_actor_queued_delivery_tests PRIVATE
+    oresforge_actor_compiler Threads::Threads)
+  target_compile_features(oresforge_actor_queued_delivery_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_queued_delivery_tests PRIVATE
+      -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME forge_actor_queued_mailbox_incarnation
+    COMMAND oresforge_actor_queued_delivery_tests)
+  set_tests_properties(forge_actor_queued_mailbox_incarnation PROPERTIES
+    TIMEOUT 40 LABELS "source-compiler;actor-mailbox;host-pump;no-async")
+  # Iterative, bounded actor call lowering uses actor-owned frames, not C++ recursion.
+  add_executable(oresforge_actor_stackless_tests verification/actor_stackless.cpp)
+  target_link_libraries(oresforge_actor_stackless_tests PRIVATE oresforge_scalar_actor)
+  target_compile_features(oresforge_actor_stackless_tests PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_actor_stackless_tests PRIVATE -Wall -Wextra -Wpedantic -Werror -UNDEBUG)
+  endif()
+  add_test(NAME oresforge_actor_stackless_host COMMAND oresforge_actor_stackless_tests)
+  set_tests_properties(oresforge_actor_stackless_host PROPERTIES TIMEOUT 40)
+  # Preserve #101's zero-allocation turn instrumentation on supported linkers.
+  if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    foreach(actor_test IN ITEMS
+        oresforge_actor_c_arena_tests oresforge_scalar_actor_tests
+        oresforge_scalar_heap_safety_tests)
+      target_compile_definitions(${actor_test} PRIVATE ORES_ARENA_TEST_ALLOCATIONS=1)
+      target_link_options(${actor_test} PRIVATE
+        -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free)
+    endforeach()
+  endif()
+  set_tests_properties(oresforge_actor_arena_persistent_scratch
+    oresforge_scalar_actor_heap_and_turns oresforge_scalar_heap_safety
+    oresforge_actor_heap_frame_bridge_host PROPERTIES TIMEOUT 40)
   set(ORE_NUMERIC_I64_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated_numeric_i64_cases.hpp")
   add_custom_command(
     OUTPUT "${ORE_NUMERIC_I64_HEADER}"
@@ -747,6 +867,13 @@ if(BUILD_TESTING)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/import_parity_admission.py"
       "$<TARGET_FILE:oresforge>")
   set_tests_properties(source_import_parity_admission PROPERTIES TIMEOUT 60)
+  # Real frontend must NOT publish partial actor IR or assembly until
+  # actor heap/frame lowering is connected to compiled .atto source.
+  add_test(NAME forge_actor_source_admission_fail_closed
+    COMMAND "${Python3_EXECUTABLE}"
+      "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_frames_source_admission.py"
+      "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_actor_source_admission_fail_closed PROPERTIES TIMEOUT 120)
   add_test(NAME scalar_parity_harness_selftest
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/scalar/v1/selftest.py")
   set_tests_properties(scalar_parity_harness_selftest PROPERTIES TIMEOUT 30)
@@ -2216,4 +2343,13 @@ if(BUILD_TESTING)
     target_compile_options(oresforge_constructor_rank_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
   endif()
   add_test(NAME forge_constructor_rank_host_only COMMAND oresforge_constructor_rank_test)
+endif()
+
+# Exact wire-size boundaries through the actual checked CFG exporter API.
+if(BUILD_TESTING)
+  add_executable(oresforge_index_cfg_receipt_boundary verification/index_cfg_receipt_boundary_test.cpp)
+  target_link_libraries(oresforge_index_cfg_receipt_boundary PRIVATE oresforge_core)
+  target_include_directories(oresforge_index_cfg_receipt_boundary PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  add_test(NAME forge_index_cfg_receipt_boundary COMMAND oresforge_index_cfg_receipt_boundary)
+  set_tests_properties(forge_index_cfg_receipt_boundary PROPERTIES TIMEOUT 60 LABELS "host-only;compiler-native")
 endif()

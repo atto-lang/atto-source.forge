@@ -5,6 +5,7 @@ on:
       - 'include/atto/checked_i64.hpp'
       - 'include/atto/checked_atomic_i64_v1.hpp'
       - 'tests/checked_atomic_i64_v1_test.cpp'
+      - 'tests/checked_atomic_i64_mixed_history.cpp'
       - '.github/workflows/checked-atomic-i64-forge-v1.yml'
 permissions:
   contents: read
@@ -33,6 +34,8 @@ jobs:
           test -z "$(git status --porcelain --untracked-files=all)"
           "$CXX" -std=c++20 -O"$OPT" -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -Iinclude tests/checked_atomic_i64_v1_test.cpp -o "$RUNNER_TEMP/atomic-test"
           timeout 60s env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/atomic-test"
+          "$CXX" -std=c++20 -O"$OPT" -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -Iinclude tests/checked_atomic_i64_mixed_history.cpp -o "$RUNNER_TEMP/atomic-mixed"
+          timeout 60s env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/atomic-mixed"
           git diff --exit-code HEAD --
   tsan:
     runs-on: ubuntu-24.04

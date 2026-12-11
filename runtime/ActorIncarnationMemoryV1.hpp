@@ -46,6 +46,7 @@ class ActorMemoryContinuation {
 // A process-wide ledger is always charged, even for a custom runtime budget.
 class ActorMemoryAggregateBudgetV1 final {
   friend class ActorIncarnationMemoryV1;
+  friend class ActorMemoryChargeV1;
   friend class ActorStackDomain;
   const std::size_t limit_;
   mutable std::mutex gate_;
@@ -90,6 +91,22 @@ class ActorMemoryAggregateBudgetV1 final {
 // compiled .atto actor, Cranelift frame layout, or StackOverflow containment.
 // The host must own the object, serialize guest turns and retire it on STOP;
 // mailbox restarts automatically revoke the old capability at the next call.
+// RAII aggregate charge: reserves on construction and refunds exactly its own
+// bytes, once, on destruction. It cannot refund a charge it does not own, which
+// keeps the budget's private reserve/refund invariant for non-incarnation users
+// (e.g. an actor execution context's fixed reservation).
+class ActorMemoryChargeV1 final {
+  ActorMemoryAggregateBudgetV1& budget_;
+  const std::size_t bytes_;
+ public:
+  ActorMemoryChargeV1(ActorMemoryAggregateBudgetV1& budget, std::size_t bytes)
+      : budget_(budget), bytes_(bytes) { budget_.reserve(bytes_); }
+  ~ActorMemoryChargeV1() noexcept { budget_.refund(bytes_); }
+  ActorMemoryChargeV1(const ActorMemoryChargeV1&) = delete;
+  ActorMemoryChargeV1& operator=(const ActorMemoryChargeV1&) = delete;
+};
+
+
 class ActorIncarnationMemoryV1 final {
   struct Slot {
     std::size_t offset = 0;
