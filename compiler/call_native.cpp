@@ -4,6 +4,7 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/wrapper_graph.hpp"
 #include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
@@ -372,6 +373,7 @@ class Parser {
     names_[name]=index;
     module_.functions.push_back({name,{},{}});
     current_=&module_.functions.back();
+    current_->source_public=public_;
     local_name_.clear(); local_source_=-1; payload_bindings_.clear(); int_locals_.clear();
     expect("(");
     if (token_.text!=")") {
@@ -2475,6 +2477,60 @@ ScalarOutcome interpret_effect(const Module& m,std::span<const std::int64_t> arg
   } catch(const ArithmeticFailure& failure) {
     return {0,0,failure.status};
   }
+}
+std::size_t elide_identity_wrappers(Module& m) {
+  verify(m);
+  std::vector<std::vector<std::size_t>> edges(m.functions.size());
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    if(f.returns_bool||f.returns_scalar_result||f.returns_scalar_option||
+       std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})||
+       !f.index_local_names.empty()||!f.index_local_kinds.empty())
+      throw std::runtime_error("E_WRAPPER_PROFILE");
+    // Narrow scalar expression trees only. Exclude local initialization,
+    // conditional handlers, variants, and special execution paths.
+    for(const auto& n:f.nodes) {
+      switch(n.kind) {
+        case Kind::Constant:case Kind::Parameter:case Kind::Add:
+        case Kind::Sub:case Kind::Mul: break;
+        case Kind::Call:
+          if(n.callee==m.entry||!n.trailing_immediates.empty())
+            throw std::runtime_error("E_WRAPPER_PROFILE");
+          edges[i].push_back(static_cast<std::size_t>(n.callee));
+          break;
+        default:throw std::runtime_error("E_WRAPPER_PROFILE");
+      }
+    }
+  }
+  // The native emitter has an observable depth trap at 128. In this
+  // verified <=64-vertex closed DAG neither original nor rewrite hits it.
+  if(!wrapper_graph_v1::admitted(edges))throw std::runtime_error("E_WRAPPER_PROFILE");
+  std::vector<int> targets(m.functions.size(),-1);
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    const auto& n=f.nodes.at(static_cast<std::size_t>(f.result));
+    if(static_cast<int>(i)==m.entry||f.source_public||n.kind!=Kind::Call||
+       !n.actual_labels.empty()||!n.formal_sources.empty()||
+       n.children.size()!=f.parameters.size()||
+       !edges.at(static_cast<std::size_t>(n.callee)).empty())continue;
+    bool identity=true;
+    for(std::size_t j=0;j<n.children.size();++j) {
+      const auto& a=f.nodes.at(static_cast<std::size_t>(n.children[j]));
+      identity &= a.kind==Kind::Parameter && a.value==static_cast<std::int64_t>(j);
+    }
+    if(identity)targets[i]=n.callee;
+  }
+  // Work on a copy; failed post-validation cannot publish a partial rewrite.
+  Module next=m;
+  std::size_t count=0;
+  for(auto& f:next.functions)for(auto& n:f.nodes) {
+    if(n.kind!=Kind::Call||!n.actual_labels.empty()||!n.formal_sources.empty())continue;
+    const int target=targets.at(static_cast<std::size_t>(n.callee));
+    if(target>=0){n.callee=target;n.name=next.functions.at(static_cast<std::size_t>(target)).name;++count;}
+  }
+  verify(next);
+  m=std::move(next);
+  return count;
 }
 std::string emit_asm(const Module& m,Arch arch) {
   if(arch!=Arch::X86_64)

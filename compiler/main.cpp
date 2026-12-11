@@ -259,6 +259,15 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc==4 && std::string(argv[1])=="emit-identity-wrapper-asm-v1") {
+      const auto arch=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::calls::parse(read_file(argv[3]));
+      const auto count=oresforge::calls::elide_identity_wrappers(program);
+      const auto assembly=oresforge::calls::emit_asm(program,arch);
+      std::cout<<assembly;std::cout.flush();
+      std::cerr<<"SCALAR_WRAPPER_ELISION_V1 count="<<count<<"\n";
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-call-asm") {
       const auto arch=oresforge::parse_arch(argv[2]);
       auto program=oresforge::calls::parse(read_file(argv[3]));
