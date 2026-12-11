@@ -22,7 +22,7 @@ jobs:
         run: |
           set -eu
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
-          test "$(git hash-object runtime/OwnerCompletionPump.hpp)" = b8e10785736562b3d584dafd02ac7955b4446383
+          test "$(git hash-object runtime/OwnerCompletionPump.hpp)" = dc76814f0310516dc1e559e6854fdbbec2a09ee9
           test "$(git hash-object verification/owner_completion_pump_test.cpp)" = fb3eb92a9d6dab64df79691d2d87e48d916a2957
           for opt in -O0 -O2 -O3; do
             g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/owner_completion_pump_test.cpp -o /tmp/atto-pump-gcc
