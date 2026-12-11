@@ -1,4 +1,5 @@
 #include "compiler/ClosedMetadataScalarV1.hpp"
+#include "compiler/typed_recovery_native_v1.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/checked_i32_native.hpp"
 #include "compiler/readonly_native.hpp"
@@ -31,6 +32,14 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if(argc>1 && std::string_view(argv[1])=="--typed-overflow-recovery-v1"){
+    if(argc!=3){std::cerr<<"E_TYPED_OVERFLOW_V1: expected one source path\n";return 2;}
+    try{
+      const auto source=read_regular_source(argv[2],16384,"typed recovery source budget");
+      const auto assembly=oresforge::typed_recovery_v1::compile(source);
+      std::cout<<assembly;std::cout.flush();return 0;
+    }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 2;}
+  }
   if(argc>1 && std::string_view(argv[1])=="emit-metadata-scalar-asm-v1"){
     if(argc!=4 || std::string_view(argv[2])!="x86_64"){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
     try{
