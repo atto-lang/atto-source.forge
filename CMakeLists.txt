@@ -2353,3 +2353,8 @@ if(BUILD_TESTING)
   add_test(NAME forge_index_cfg_receipt_boundary COMMAND oresforge_index_cfg_receipt_boundary)
   set_tests_properties(forge_index_cfg_receipt_boundary PROPERTIES TIMEOUT 60 LABELS "host-only;compiler-native")
 endif()
+
+option(ATTO_SQLITE_NATIVE_HOST_V1 "Build pinned SQLite host reference" OFF)
+if(ATTO_SQLITE_NATIVE_HOST_V1)
+  add_subdirectory(runtime/sqlite-host)
+endif()
