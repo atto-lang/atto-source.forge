@@ -12,7 +12,7 @@ int main(){
         for(unsigned mask=0;mask<8;++mask){
             L::Counts peer{};for(unsigned i=0;i<3;++i)peer[i]=(mask&(1u<<i))?cap[i]:0;
             for(unsigned code=0;code<125;++code){
-                L l(cap);auto p=l.reserve({peer[0],peer[1],peer[2]});need(bool(p));
+                L l(cap);need(!l.reserve(L::Request{}));need(l.used()==L::Counts{});auto p=l.reserve({peer[0],peer[1],peer[2]});need(bool(p));need(!l.reserve(L::Request{}));need(l.used()==peer);
                 L::Request req{};L::Counts expect=peer;bool selected=false,fit=true;unsigned x=code;
                 for(unsigned i=0;i<3;++i,x/=5){unsigned d=x%5;if(!d)continue;selected=true;req[i]=vals[d-1];
                     // Independent wide arithmetic, no subtraction-based headroom calculation.
@@ -20,7 +20,7 @@ int main(){
                     if(s>cap[i])fit=false;else expect[i]=static_cast<std::uint64_t>(s);
                 }
                 auto r=l.reserve(req);need(bool(r)==(selected&&fit));
-                if(r){++accepted;if(expect==peer)++zero;need(l.used()==expect);need(!l.reserve({0,0,0}));need(l.used()==expect);need(l.acknowledge_reclaim(*r));need(!l.acknowledge_reclaim(*r));}
+                if(r){++accepted;if(expect==peer)++zero;need(l.used()==expect);need(!l.reserve(L::Request{}));need(l.used()==expect);need(l.acknowledge_reclaim(*r));need(!l.acknowledge_reclaim(*r));}
                 else{++denied;need(l.used()==peer);}
                 need(l.used()==peer);need(l.acknowledge_reclaim(*p));need(l.used()==L::Counts{});++cases;
             }
