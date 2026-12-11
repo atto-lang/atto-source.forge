@@ -3,7 +3,7 @@ on:
   push:
     branches: ['test/forge-declaration-identity-20261207','formal/decl-id-wire-framing-20261208']
   pull_request:
-    paths: ['compiler/incremental_declaration_id.hpp','tests/declaration_identity_census.cpp','tests/declaration_identity_census.sh','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/declaration-identity-census.yml']
+    paths: ['compiler/incremental_declaration_id.hpp','tests/declaration_identity_census.cpp','tests/declaration_identity_unicode_census.cpp','tests/declaration_identity_census.sh','verification/formal/identity-wire-framing.smt2','verification/formal/run-identity-wire-framing.sh','.github/workflows/declaration-identity-census.yml']
 permissions:
   contents: read
 jobs:
@@ -26,6 +26,20 @@ jobs:
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
       - name: Execute real encoder census and negative controls
         run: bash tests/declaration_identity_census.sh
+      - name: Exhaustive Unicode scalar census with GCC and Clang
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          for cxx in g++ clang++; do
+            for mode in strict sanitizer; do
+              flags=(-O2)
+              if [[ "$mode" == sanitizer ]]; then flags=(-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie -no-pie); fi
+              "$cxx" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror "${flags[@]}" -I. tests/declaration_identity_unicode_census.cpp -o "$work/census"
+              "$work/census" | tee "$work/result"
+              grep -Fx 'DECL_ID_UNICODE accepted=1112031 controls=33 invalid_scalars=2048 widths=[95, 1920, 61440, 1048576]' "$work/result"
+            done
+          done
       - name: Install pinned Ubuntu solver and check wire proof
         run: |
           set -euo pipefail
