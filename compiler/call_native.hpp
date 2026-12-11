@@ -102,6 +102,11 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
     std::string_view version, std::string_view ns, std::string_view decl, Arch arch);
 // Independently compiled closed consumer, trusted explicit bindings.
 std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch);
+// Explicit Linux SysV scalar status/out ABI. Trusted valid output pointer,
+// zero-argument integer providers only. Status 0 commits; 1/2/3 fail.
+std::string emit_portable_provider_asm(std::string_view source,std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch);
+std::string emit_portable_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch);
 // Opt-in x86-64 main():int artifact. Its only public entry takes
 // (ScalarOutcome* out, uintptr_t trusted_usable_stack_floor), returns 0 on
 // execution or 1 on stack admission denial (out unchanged). Host must supply

@@ -2009,7 +2009,7 @@ struct Native {
   }
   // Qualified providers expose only this explicit scalar outcome ABI;
   // no legacy globally visible wrapper can interpose across package objects.
-  std::string build_qualified_consumer(const std::map<std::string,std::string>& imports) {
+  std::string build_qualified_consumer(const std::map<std::string,std::string>& imports,bool portable=false) {
     out<<".text\n.globl main\n.type main, @function\nmain:\n"
        <<"  subq $8, %rsp\n  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
        <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  addq $8, %rsp\n"
@@ -2019,6 +2019,18 @@ struct Native {
       if(i==static_cast<std::size_t>(program.entry)){emit_function(i);continue;}
       const auto& name=imports.at(program.functions[i].name);
       const auto local=symbol(i);
+      if(portable){
+        // Shared status/out ABI: only success consumes the i64 output.
+        out<<local<<":\n  subq $24, %rsp\n  movq $0, 0(%rsp)\n"
+           <<"  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  movq %rsp, %r8\n"
+           <<"  call "<<name<<"@PLT\n  testl %eax, %eax\n  jne "<<local<<"_portable_fail\n"
+           <<"  movq 0(%rsp), %rax\n  xorl %edx, %edx\n  xorl %r9d, %r9d\n  addq $24, %rsp\n  ret\n"
+           <<local<<"_portable_fail:\n  movl $65539, %r9d\n  cmpl $1, %eax\n  jne "<<local<<"_portable_not_overflow\n"
+           <<"  movl $65537, %r9d\n  jmp "<<local<<"_portable_error\n"
+           <<local<<"_portable_not_overflow:\n  cmpl $2, %eax\n  jne "<<local<<"_portable_error\n  movl $65538, %r9d\n"
+           <<local<<"_portable_error:\n  xorl %eax, %eax\n  xorl %edx, %edx\n  addq $24, %rsp\n  ret\n";
+        continue;
+      }
       // SysV caller stack is 16-byte aligned at call. Initialize all
       // three outcome words; consume value only when both tag/effect are zero.
       out<<local<<":\n  subq $40, %rsp\n"
@@ -2030,6 +2042,20 @@ struct Native {
          <<local<<"_bad_tag:\n  movl $65539, %r9d\n"
          <<local<<"_failed:\n  xorl %eax, %eax\n  xorl %edx, %edx\n  addq $40, %rsp\n  ret\n";
     }
+    emit_tail();
+    return out.str();
+  }
+  std::string build_portable(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %r8\n"
+       <<"  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  testq %r9, %r9\n  jne .Lportable_effect\n  testq %rdx, %rdx\n  jne .Lportable_invalid\n"
+       <<"  movq %rax, 0(%r10)\n  xorl %eax, %eax\n  ret\n"
+       <<".Lportable_effect:\n  cmpq $65537, %r9\n  je .Lportable_overflow\n  cmpq $65538, %r9\n  je .Lportable_divzero\n"
+       <<".Lportable_invalid:\n  movl $3, %eax\n  ret\n.Lportable_overflow:\n  movl $1, %eax\n  ret\n"
+       <<".Lportable_divzero:\n  movl $2, %eax\n  ret\n.size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
     emit_tail();
     return out.str();
   }
@@ -2483,7 +2509,7 @@ std::string emit_asm(const Module& m,Arch arch) {
   return Native{m}.build();
 }
 static std::string qualified_provider_name(std::string_view package,
-    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch,bool portable=false) {
   auto alpha=[](char c){return (c>='a'&&c<='z')||(c>='A'&&c<='Z');};
   auto ident=[&](std::string_view s){
     if(s.empty()||s.size()>128||!(alpha(s.front())||s.front()=='_'))return false;
@@ -2501,12 +2527,12 @@ static std::string qualified_provider_name(std::string_view package,
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
-  name+="_forge_outcome0";
+  name+=portable?"_portable_i64a0":"_forge_outcome0";
   return name;
 }
-std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
-    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
-  const auto name=qualified_provider_name(package,version,ns,decl,arch);
+static std::string emit_provider_impl(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch,bool portable) {
+  const auto name=qualified_provider_name(package,version,ns,decl,arch,portable);
   if(source.size()>4096||source.find('\0')!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
   const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
@@ -2525,10 +2551,18 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
   if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
      entry.returns_scalar_option||entry.returns_scalar_result)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
-  return Native{m}.build_qualified(name);
+  return portable?Native{m}.build_portable(name):Native{m}.build_qualified(name);
+}
+std::string emit_qualified_provider_asm(std::string_view source,std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,false);
+}
+std::string emit_portable_provider_asm(std::string_view source,std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,true);
 }
 
-std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
+static std::string emit_consumer_impl(std::string_view source,std::span<const std::string> bindings,Arch arch,bool portable) {
   auto deny=[](const char* s){throw std::runtime_error(std::string("E_QUALIFIED_CONSUMER: ")+s);};
   if(arch!=Arch::X86_64||source.size()>4096||bindings.empty()||bindings.size()>8)deny("budget or target");
   constexpr std::string_view prefix="pub fnc main(): int { return ",suffix="; }\n";
@@ -2551,7 +2585,7 @@ std::string emit_qualified_consumer_asm(std::string_view source,std::span<const 
     if(!alias.starts_with("pkg_")||alias.size()<=4||alias.size()>128||!std::all_of(alias.begin(),alias.end(),[&](char c){
         return alpha(c)||digit(c)||c=='_';
       }))deny("alias");
-    const auto name=qualified_provider_name(parts[1],parts[2],parts[3],parts[4],arch);
+    const auto name=qualified_provider_name(parts[1],parts[2],parts[3],parts[4],arch,portable);
     if(!identities.insert(name).second||!imports.emplace(std::string(alias),name).second)deny("duplicate binding");
   }
   // Synthetic checker declarations only. The emitter replaces every such
@@ -2579,7 +2613,13 @@ std::string emit_qualified_consumer_asm(std::string_view source,std::span<const 
   for(const auto& f:m.functions)if(f.name!="main"){
     if(!imports.contains(f.name)||!f.parameters.empty()||f.returns_bool||f.returns_scalar_option||f.returns_scalar_result)deny("signature");
   }
-  return Native{m}.build_qualified_consumer(imports);
+  return Native{m}.build_qualified_consumer(imports,portable);
+}
+std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
+  return emit_consumer_impl(source,bindings,arch,false);
+}
+std::string emit_portable_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
+  return emit_consumer_impl(source,bindings,arch,true);
 }
 
 std::string emit_stack_guarded_asm(const Module& m,Arch arch) {
