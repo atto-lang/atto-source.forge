@@ -5,6 +5,28 @@
 using namespace atto::forge;
 using namespace atto::forge::scalar;
 int main() {
+  for(const auto* expr:{"seq! ()","seq! (1,)","seq! (,1)","seq! (1;2)",
+       "(>)","(> 1,)","seq 1,","seq! ,1","seq ! (1,42)","seq(1,42)",
+       "(1,42)","seq! (1 >> 2,42)"}){
+    if(parse_source(std::string("fnc main():int{return ")+expr+";}").ok())return 1;
+  }
+  std::string sequence_limit="fnc main():int{return seq! (";
+  for(unsigned i=0;i<16;++i)sequence_limit+="1,";
+  sequence_limit+="42);}";
+  if(parse_source(sequence_limit).ok())return 1;
+  auto ordered=parse_source("fnc main():int{return seq! (1,42);}");
+  if(!ordered.ok()||!validate_ast(ordered))return 1;
+  auto& order=ordered.nodes[ordered.root];
+  if(order.op!=Op::sequence)return 1;
+  std::swap(order.left,order.right);
+  if(validate_ast(ordered))return 1;
+
+  assert(parse_source("fnc <int> main(){return 42;}").ok());
+  assert(parse_source("pub fnc <int> main(){return 42;}").ok());
+  for (const auto* bad : {"fnc <> main(){return 42;}", "fnc <int main(){return 42;}",
+      "fnc <Missing> main(){return 42;}", "fnc <void> main(){return 42;}",
+      "fnc <int> main():int{return 42;}", "fnc <int> main()->int{return 42;}",
+      "fnc <int> main(){}"}) assert(!parse_source(bad).ok());
   for (const auto* source : {"fnc main():int{return 1 pipe 2;}",
                              "fnc main():int{return 2 rpipe 1;}",
                              "fnc main():int{return a pipe b rpipe c;}"}) {
@@ -149,6 +171,44 @@ int main() {
     "fnc main():int {const Record r=(42);return 0;}",
     "fnc main():int {const r={};return 0;}"
   }) assert(!parse_source(source).ok());
+  // Closed constexpr capture enters only the checked scalar DAG.
+  for(const auto* source : {
+    "fnc main():int {const a=40;const b=2;const r={:a,:b};return r.a+r.b;}",
+    "fnc main():int {const int a=40;const int b=2;const r=(:,a,b);return r.a+r.b;}",
+    "fnc main():int {const a=42;const r=(:a);return r.a;}",
+    "fnc main():int {const a=42;const r=.{:a};return r.a;}",
+    "fnc main():int {const a=42;const r={x:a};return r.x;}",
+    "fnc main():int {const a=42;const Record r={:a};return r.a;}",
+    "fnc main():int {const r={:};return 42;}",
+    "fnc main():int {const Record r={:};return 42;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,:a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const b=2;const r={:,a,:b};return r.a+r.b;}",
+    "fnc main():int {const a=40;const r={:,a,b:2};return r.a+r.b;}",
+    "fnc main():int {const a=-7;const r={:,a};return r.a+49;}",
+    "fnc main():int {const r=(:);const s=.{};return 42;}"
+  }) {
+    const auto parsed=parse_source(source);
+    assert(parsed.ok() && validate_ast(parsed));
+  }
+  for(const auto* source : {
+    "fnc main():int {const r={:,};return 0;}",
+    "fnc main():int {const r={:,42};return 0;}",
+    "fnc main():int {const r={:,missing};return 0;}",
+    "fnc main():int {const a=42;const r={:,a,:a};return 0;}",
+    "fnc main():int {const a=42;const b=1;const r={:a,b};return 0;}",
+    "fnc main():int {const a=42;const r=.{:,a};return 0;}",
+    "fnc main():int {const Tuple t={:};return 0;}",
+    "fnc main():int {const r={:,x=>42};return 0;}",
+    "fnc main():int {const r=(:,missing);return 0;}",
+    "fnc main():int {const a=42;const r={:a,a:1};return 0;}",
+    "fnc main():int {const a=42;const r={x: :a};return 0;}",
+    "fnc main():int {const r=(:,);return 0;}",
+    "fnc main():int {const r=. {};return 0;}",
+    "fnc main():int {const r=.{x:=42};return 0;}",
+    "fnc main():int {const a=42;const r=(:,a);return r;}",
+    "fnc main():int {val a=42;const r={:a};return r.a;}"
+  }) assert(!parse_source(source).ok());
   for (const auto* call : {"stdio.out.write(\"A\")", "process.stdout.write(\"A\")",
                            "stdio /* inert */ .out.write(\"A\")", "process.stdout /* nested /* ok */ */ .write(\"A\")"}) {
     const auto source = std::string("pub fnc main(): int {") + call + "; return 42;}";
@@ -290,6 +350,19 @@ int main() {
     "fnc main() -> string {return 42;}",
     "int -> main() {return 42;}"
   }) assert(!parse_source(bad_signature).ok());
+  // Public helpers remain closed scalar calls in the executable lane.
+  assert(parse_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}").ok());
+  assert(!parse_source("pub fnc main(int x): int {return x;}").ok());
+  assert(!parse_source("pub fnc pick(int x): int {return x;} pub fnc pick(int y): int {return y;} pub fnc main(): int {return pick(42);}").ok());
+  assert(!parse_source("type Bounded = int where self >= 0 and self <= 42; pub fnc pick(Bounded x): int {return x;} pub fnc main(): int {return pick(42);}").ok());
+  // Value equality is an ordinary guard spelling, not a new strict lane.
+  for (const auto* guard : {"eq", "=="}) {
+    const auto helper = std::string("fnc pick(int x): int {if x ")+guard+
+        " 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}";
+    assert(parse_source(helper).ok());
+  }
+  assert(!parse_source("fnc main(): int {if 1 eq then return 42; else return 0; fi}").ok());
+  assert(!parse_source("fnc main(): int {return 1 eq 1;}").ok());
   auto a = parse_source("pub fnc main(): int { return 4 + 5 * (6 - 1); }");
   assert(a.ok() && a.nodes[a.root].op == Op::add);
   assert(a.nodes.size() == 7);
@@ -324,6 +397,11 @@ int main() {
     "fnc main(): int {return 1;}\nfnc evil():int{return 2;}",
     "fnc main(): int {return @;}"
   }) assert(!parse_source(bad).ok());
+  // Forward references are closed over main's reachable call graph.
+  assert(parse_source("fnc main():int{return a();} fnc a():int{return 42;}").ok());
+  assert(parse_source("fnc main():int{return a();} fnc a():int{return b();} fnc b():int{return 42;}").ok());
+  assert(!parse_source("fnc main():int{return a();} fnc a():int{return 42;} fnc unrelated():int{return 3;}").ok());
+  assert(!parse_source("fnc main():int{return a();} fnc a():int{return b();} fnc b():int{return a();}").ok());
   assert(parse_source("fnc main(): int {return 4_2;}").ok());
   assert(parse_source("fnc main(): int {return -9_223_372_036_854_775_808;}").ok());
   for(auto bad : {"1_","1__2","9_223_372_036_854_775_808"}) {

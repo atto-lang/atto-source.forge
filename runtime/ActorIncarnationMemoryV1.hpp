@@ -47,6 +47,7 @@ class ActorMemoryContinuation {
 class ActorMemoryAggregateBudgetV1 final {
   friend class ActorIncarnationMemoryV1;
   friend class ActorMemoryChargeV1;
+  friend class ActorStackDomain;
   const std::size_t limit_;
   mutable std::mutex gate_;
   std::size_t reserved_ = 0;

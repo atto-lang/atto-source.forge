@@ -7,18 +7,24 @@
 #include <string>
 #include <string_view>
 #include <vector>
+#include <functional>
+#include <map>
+#include <utility>
+#include <stdexcept>
 
 namespace oresforge::calls {
 // Opt-in, deliberately narrow stage-0 callable language. Distinct from the
 // legacy scalar IR; no misleading claims about the general Oreslang ABI.
 enum class Kind {
   Constant, Parameter, Add, Sub, Mul, Less, LessEqual, Greater,
-  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd
+  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq, ShiftLeft, ShiftLogicalRight, ShiftArithmeticRight
 };
 // Provisional scalar native status ABI. Two INTEGER-class eightbytes on
 // SysV x86-64: value in RAX, error code in RDX. No heap allocation.
 enum class ArithmeticStatus : std::uint64_t {
-  Ok=0, Overflow=65537, DivisionByZero=65538
+  Ok=0, Overflow=65537, DivisionByZero=65538,
+  // Provisional native-call inspection effect; not a cross-backend wire ID.
+  InvalidShiftDistance=65539
 };
 struct ArithmeticResult {
   std::int64_t value;
@@ -55,7 +61,10 @@ struct Node {
   // Children are in lexical evaluation order; nonempty map is formal to source.
   std::vector<std::string> actual_labels{};
   std::vector<std::size_t> formal_sources{};
+  // Experimental positional call suffix: integer literal actuals, in lexical order.
+  std::vector<std::int64_t> trailing_immediates{};
 };
+enum class IndexLocalKind { Immutable, Mutable, Set };
 struct Function {
   std::string name;
   std::vector<std::string> parameters;
@@ -64,12 +73,21 @@ struct Function {
   bool returns_scalar_result = false;
   bool returns_scalar_option = false;
   bool returns_bool = false;
+  // Empty is the historical all-int representation; otherwise one type per formal.
+  std::vector<bool> boolean_parameters{};
+  // Host-only index-root source provenance; never used by guest lowering.
+  std::map<int,std::string> index_local_names{};
+  std::map<int,IndexLocalKind> index_local_kinds{};
 };
 struct Module {
   std::vector<Function> functions;
   int entry = -1;
 };
 Module parse(std::string_view source);
+// Experimental compact ordered scalar tree; not selected by ordinary CLI/actor paths.
+Module parse_compact_scalar_chains(std::string_view source);
+Module parse_index_root(std::string_view source);
+Module parse_index_cfg_root(std::string_view source);
 void verify(const Module& program);
 std::int64_t interpret(const Module& program, std::span<const std::int64_t> args);
 // Only the explicitly typed Result<int,Error> entry may use this API.
@@ -78,4 +96,44 @@ ArithmeticResult interpret_result(const Module& program, std::span<const std::in
 ScalarOption interpret_option(const Module& program, std::span<const std::int64_t> args);
 ScalarOutcome interpret_effect(const Module& program, std::span<const std::int64_t> args);
 std::string emit_asm(const Module& program, Arch arch);
+// Explicit trusted-host zero-argument scalar provider. Host authenticates
+// the selected package identity and artifact; this is not package lookup.
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version, std::string_view ns, std::string_view decl, Arch arch);
+// Independently compiled closed consumer, trusted explicit bindings.
+std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch);
+// Opt-in x86-64 main():int artifact. Its only public entry takes
+// (ScalarOutcome* out, uintptr_t trusted_usable_stack_floor), returns 0 on
+// execution or 1 on stack admission denial (out unchanged). Host must supply
+// the real current carrier's floor and reserve; this is not OS isolation.
+std::string emit_stack_guarded_asm(const Module& program, Arch arch);
+// Trusted host-only assembler adapter; must deterministically assemble the
+// supplied exact x86-64 assembly with immutable toolchain/options. No guest
+// authority. All objects must be linked together; no persistent storage.
+// Current checked source to canonical exact assembly partitions (host only).
+std::vector<std::string> plan_linked_partitions(std::string_view source);
+struct ObjectGeneration {
+  std::vector<std::vector<std::uint8_t>> objects;
+  std::size_t compiled=0,reused=0;
+  bool retained=false;
+};
+class LinkedObjectSession {
+  using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
+  using Validator=std::function<void(const ObjectGeneration&)>;
+  Assembler assemble_;
+  ObjectGeneration build_impl(std::string_view source,bool cold,const Validator& validate);
+  bool building_=false;
+  std::map<std::string,std::vector<std::uint8_t>> prior_;
+public:
+  explicit LinkedObjectSession(Assembler assembler):assemble_(std::move(assembler)){
+    if(!assemble_)throw std::invalid_argument("assembler required");
+  }
+  LinkedObjectSession(const LinkedObjectSession&)=delete;
+  LinkedObjectSession& operator=(const LinkedObjectSession&)=delete;
+  ObjectGeneration build(std::string_view source,bool cold=false);
+  // Single-threaded trusted host validation, including linking if required.
+  // Failure preserves the previous generation; no reentrant builds.
+  ObjectGeneration build_checked(std::string_view source,const Validator& validate,bool cold=false);
+};
+std::string emit_actor_conditional_asm(const Module& program, Arch arch);
 }

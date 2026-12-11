@@ -45,8 +45,13 @@ public:
     // actor while keeping sibling heaps and carrier thread operational.
     std::int64_t execute(ActorFrameStack& frames, std::size_t entry,
                          std::int64_t argument) const {
-        if (entry >= functions_.size()) throw std::invalid_argument("unknown actor function");
+        // Authenticate the physical carrier before latching any actor-local
+        // fault. A foreign caller cannot retire an actor by supplying bad IR.
         const auto token = frames.current_turn();
+        if (entry >= functions_.size()) {
+            frames.retire();
+            throw std::invalid_argument("unknown actor function");
+        }
         if (frames.depth(token) != 0) {
             frames.retire();
             throw std::logic_error("scalar frame VM cannot enter a nonempty stack");

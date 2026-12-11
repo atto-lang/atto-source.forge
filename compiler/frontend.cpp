@@ -1,7 +1,10 @@
 #include "compiler/source_utf8.hpp"
+#include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
+#include "compiler/quoted_source_syntax.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
+#include "include/atto/decimal_i64.hpp"
 #include <algorithm>
 #include <charconv>
 #include <memory>
@@ -26,25 +29,28 @@ bool identifier_part_at(std::string_view text, std::size_t offset) {
   auto scalar = atto::forge::scalar::unicode_at(text, offset);
   return scalar.width && atto::forge::scalar::portable_name_part(scalar.value);
 }
-enum class Kind { Word, Number, Punct, End };
+enum class Kind { Word, Number, Quoted, Punct, End };
 struct Token { Kind kind; std::string_view text; std::size_t offset; };
 
 // This stage-0 subset has pure i64 return expressions only. Inlining is
 // semantically equivalent to invoking such a function, but NOT native ABI
 // calls, stack frames, mutable locals, recursion, or dynamic dispatch.
 struct Expr {
-  enum class Tag { Constant, Parameter, Negative, Add, Sub, Mul, Call };
+  enum class Tag { Constant, Parameter, Negative, Add, Sub, Mul, Call, StaticBranch };
   Tag tag;
   std::int64_t value = 0;
   std::string name;
   std::size_t offset = 0;
   std::vector<std::unique_ptr<Expr>> children;
   std::size_t depth = 1;
+  // One exact formal label per source-order operand; empty is positional.
+  std::vector<std::string> argument_labels;
 };
 using ExprPtr = std::unique_ptr<Expr>;
 struct Function {
   std::vector<std::string> parameters;
   ExprPtr body;
+  std::string generic_parameter; // nonempty only for the checked identity slice
 };
 
 class Parser {
@@ -99,6 +105,9 @@ class Parser {
  private:
   std::string_view source_;
   bool runtime_entry_ = false;
+  bool static_bool_ = false;
+  std::unordered_map<std::string,std::int64_t> literal_int_locals_;
+  std::unordered_map<std::string,bool> literal_bool_locals_;
   std::size_t at_=0;
   Token tok_{Kind::End,{},0};
   Program program_;
@@ -165,6 +174,11 @@ class Parser {
     const auto start=at_;
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
     auto c=static_cast<unsigned char>(source_[at_]);
+    if (source_syntax::quote(static_cast<char>(c))) {
+      at_=source_syntax::scan_quoted(source_,start);
+      tok_={Kind::Quoted,source_.substr(start,at_-start),start};
+      return;
+    }
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
                                std::to_string(start));
@@ -181,9 +195,19 @@ class Parser {
         at_ += atto::forge::scalar::unicode_at(source_,at_).width;
       // Unsupported non-ASCII suffixes cannot be hidden by an earlier unknown-name diagnostic.
       if (at_<source_.size() && static_cast<unsigned char>(source_[at_])>=0x80 &&
-          source_.substr(at_,3)!="\xE2\x80\xA2")
-        error("invalid character");
+          source_.substr(at_,3)!="\xE2\x80\xA2" &&
+          !(static_bool_ && source_.substr(at_,2)=="¬"))
+        error(source_.substr(at_,2)=="¬" ? "unexpected token: invalid character" : "invalid character");
       tok_={Kind::Word,source_.substr(start,at_-start),start};
+      if (tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
+        error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering");
+      if (tok_.text=="and" || tok_.text=="or" || tok_.text=="xor")
+        error("reserved logical word; use typed symbolic operators");
+      if (tok_.text=="unsafe") error("UNSAFE_BACKEND_UNSUPPORTED: unsafe requires checked effects and capability lowering");
+      if (tok_.text=="critical")
+        error("E_CRITICAL_UNLOWERED: critical requires scheduler-owned nonsuspending gate lowering");
+      if (tok_.text=="suspends" || tok_.text=="susp" || tok_.text=="suspend")
+        error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering");
       // Require whitespace after the complete contextual bang keyword.
       if ((tok_.text=="trap" || tok_.text=="throw" || tok_.text=="raise" ||
            tok_.text=="panic" || tok_.text=="copy" || tok_.text=="take" || tok_.text=="move" ||
@@ -217,6 +241,7 @@ class Parser {
       // Reject with a stable diagnostic rather than emitting an unrelated
       // scalar result from a source that depends on external modules.
       if (tok_.text=="import") error("source imports require verified module graph lowering");
+      if (tok_.text=="operator") error("user-defined operator overloading is forbidden");
       // Scalar bootstrap lacks nominal enum declarations and compiler-owned
       // prebound virtual method slots. Never attempt arity-only fallback.
       if (tok_.text=="enum") error("nominal enum overloads require compiler-bound dispatch");
@@ -224,6 +249,8 @@ class Parser {
       // silently ignored by unreachable helper inlining.
       if (tok_.text=="match")
         error("MATCH_DEFAULT_BACKEND_UNSUPPORTED: typed match requires pattern CFG, exhaustiveness and checked fallback lowering");
+      if (tok_.text=="ifnot" || tok_.text=="unless")
+        error("IFNOT_UNLESS_BACKEND_UNSUPPORTED: typed Boolean CFG and branch-merge lowering required in scalar lane");
       if (tok_.text=="gen" || tok_.text=="generator")
         error("generator declarations require iterator-frame and continuation lowering");
       // Fail closed on named language features before the scalar grammar
@@ -239,7 +266,7 @@ class Parser {
         error("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge lacks source HTTP actor admission and physical-turn shutdown lowering");
       if ((tok_.text=="class" || tok_.text=="struct") && previousToken=="inverted")
         error("inverted struct/class requires one-level typed SoA and ownership lowering");
-      if (tok_.text=="class" || tok_.text=="actor")
+      if (tok_.text=="class" || tok_.text=="actor" || tok_.text=="isoactor")
         error("class/actor methods require typed native lowering");
       if (tok_.text=="InvertedArray")
         error("inverted collection requires typed owned SoA columns and generation-checked row lowering");
@@ -259,7 +286,10 @@ class Parser {
     if (ascii_digit(c)) {
       ++at_;
       while (at_<source_.size() &&
-        ascii_digit(static_cast<unsigned char>(source_[at_]))) ++at_;
+        (ascii_digit(static_cast<unsigned char>(source_[at_])) || source_[at_]=='_')) ++at_;
+      if (!atto::forge::source_decimal_digits(source_.substr(start,at_-start)))
+        throw std::runtime_error("E_DECIMAL_SEPARATOR: invalid or oversized integer token at byte "+
+                                 std::to_string(start));
       // Forge is a checked i64 bootstrap: do not lex 1.25 or 1e10 as
       // integer tokens followed by unrelated punctuation/identifiers.
       bool unsupported_real = false;
@@ -288,6 +318,12 @@ class Parser {
       at_+=2;
       tok_={Kind::Punct,source_.substr(start,2),start}; return;
     }
+    if (static_bool_ && (source_.substr(at_,2)=="¬" || source_.substr(at_,2)=="&&" || source_.substr(at_,2)=="||")) {
+      at_+=2; tok_={Kind::Punct,source_.substr(start,2),start}; return;
+    }
+    if (static_bool_ && c=='!') {
+      ++at_; tok_={Kind::Punct,source_.substr(start,1),start}; return;
+    }
     // Plain |args| closures are unsupported just like lex/nlex closures.
     if (c=='|')
       throw std::runtime_error("lexical captures require checked closure lowering at byte "+
@@ -300,9 +336,19 @@ class Parser {
     // Canonical AttoLang uses named Integer.rem/mod/pow APIs and a
     // statement-position caret return alias. Integer ^^ requires a
     // checked bitwise IR operation; reject it before artifact emission.
-    if (c=='~')
+    if (c=='~') {
+      // Distinguish retired collection factories from structural matching.
+      const auto rest=source_.substr(at_+1);
+      for (std::string_view kind: {"tuple","map","entry","pair","array","list","vector","record","set"}) {
+        if (!rest.starts_with(kind)) continue;
+        auto after=kind.size();
+        while (after<rest.size() && ascii_space(static_cast<unsigned char>(rest[after]))) ++after;
+        if (after<rest.size() && rest[after]=='(')
+          throw std::runtime_error("TILDE_AGGREGATE_BACKEND_UNSUPPORTED: E_COLLECTION_FACTORY_REMOVED: use Type.of(...) at byte "+std::to_string(start));
+      }
       throw std::runtime_error("TILDE_AGGREGATE_BACKEND_UNSUPPORTED: Map/Record needs typed aggregate AST, ownership and atomic constructor lowering at byte "+
                                std::to_string(start));
+    }
     if (c=='%')
       throw std::runtime_error("legacy % operator is removed; use Integer.rem/mod at byte "+
                                std::to_string(start));
@@ -324,6 +370,8 @@ class Parser {
   }
   std::string identifier() {
     if (tok_.kind!=Kind::Word) error("expected identifier");
+    if (tok_.text=="true" || tok_.text=="false")
+      error("typed bool lowering unavailable; no implicit bool-to-int conversion");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: guard is reserved until checked CFG and ownership lowering");
     std::string name(tok_.text);
@@ -400,12 +448,18 @@ class Parser {
     }
     return true;
   }
+  std::string number_digits() const {
+    const auto digits=atto::forge::source_decimal_digits(tok_.text);
+    if (!digits) throw std::runtime_error("E_DECIMAL_SEPARATOR: invalid integer token at byte "+
+                                          std::to_string(tok_.offset));
+    return *digits;
+  }
   std::int64_t aggregate_integer() {
     const bool negative=take("-");
     if (tok_.kind!=Kind::Number || tok_.text.size()>64)
       error("E_TYPE_INFER_AMBIGUOUS: scalar aggregate requires literal bool or int");
     std::string digits=negative ? "-" : "";
-    digits.append(tok_.text);
+    digits.append(number_digits());
     std::int64_t value=0;
     const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),value);
     if (parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size())
@@ -467,8 +521,9 @@ class Parser {
       expect("[");
       if (tok_.kind!=Kind::Number) error("tuple projection requires constant index");
       std::uint64_t index=0;
-      const auto parsed=std::from_chars(tok_.text.data(),tok_.text.data()+tok_.text.size(),index);
-      if (parsed.ec!=std::errc{} || parsed.ptr!=tok_.text.data()+tok_.text.size())
+      const auto digits=number_digits();
+      const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),index);
+      if (parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size())
         error("invalid tuple index");
       key=std::to_string(index);
       next();
@@ -499,12 +554,87 @@ class Parser {
     if (tok_.text!="main") error("EXPORT_TARGET_UNSUPPORTED: scalar main only");
     expect("main"); expect(";");
   }
+  bool bool_lead() const {
+    return tok_.text=="true" || tok_.text=="false" || tok_.text=="¬" ||
+           tok_.text=="!" || literal_bool_locals_.contains(std::string(tok_.text));
+  }
+  bool static_predicate_ahead() {
+    const auto saved=tok_; const auto saved_at=at_; const bool saved_mode=static_bool_;
+    static_bool_=true;
+    bool found=false;
+    try {
+      for(std::size_t i=0;i<kMaxExpressionDepth && tok_.text=="(";++i) next();
+      found=bool_lead();
+    } catch(...) { tok_=saved; at_=saved_at; static_bool_=saved_mode; throw; }
+    tok_=saved; at_=saved_at; static_bool_=saved_mode;
+    return found;
+  }
+  bool predicate_atom(std::size_t depth) {
+    check_depth(depth);
+    if (++node_count_>kMaxNodes) error("expression AST budget exceeded");
+    if(take("¬") || take("!")) return !predicate_atom(depth+1);
+    if(take("(")) { const bool v=predicate_or(depth+1); expect(")"); return v; }
+    if(take("true")) return true;
+    if(take("false")) return false;
+    if(const auto it=literal_bool_locals_.find(std::string(tok_.text));it!=literal_bool_locals_.end()) {
+      const bool v=it->second; next(); return v;
+    }
+    error("expected typed bool expression");
+  }
+  bool predicate_and(std::size_t depth) {
+    bool v=predicate_atom(depth+1);
+    while(take("&&")) {const bool rhs=predicate_atom(depth+1); v=v&&rhs;}
+    return v;
+  }
+  bool predicate_or(std::size_t depth) {
+    bool v=predicate_and(depth+1);
+    while(take("||")) {const bool rhs=predicate_and(depth+1); v=v||rhs;}
+    if(tok_.text=="¬" || tok_.text=="!") error("unexpected token: invalid character in infix position");
+    return v;
+  }
+  void literal_binding(const Function& fn) {
+    expect("val");
+    static_bool_=true;
+    const bool is_bool=take("bool");
+    if(!is_bool) (void)take("int");
+    const auto name=identifier();
+    if(reserved_aggregate_name(name) || literal_int_locals_.contains(name) ||
+       literal_bool_locals_.contains(name) || aggregate_locals_.contains(name) ||
+       std::find(fn.parameters.begin(),fn.parameters.end(),name)!=fn.parameters.end())
+      error("invalid or duplicate literal local");
+    if(literal_int_locals_.size()+literal_bool_locals_.size()>=64) error("literal local budget exceeded");
+    expect("=");
+    if(is_bool) {
+      const bool v=predicate_or(0);
+      static_bool_=false;
+      expect(";");
+      literal_bool_locals_.emplace(name,v);
+    } else {
+      static_bool_=false;
+      // Only signed integer literals in this closed bootstrap slice.
+      const bool negative=take("-");
+      if(!negative) (void)take("+");
+      if(tok_.kind!=Kind::Number) error("expected integer literal for closed val");
+      const auto digits=(negative?std::string("-"):std::string())+number_digits();
+      std::int64_t v=0;
+      const auto parsed=std::from_chars(digits.data(),digits.data()+digits.size(),v);
+      if(parsed.ec!=std::errc{} || parsed.ptr!=digits.data()+digits.size()) error("invalid i64");
+      next(); expect(";");
+      literal_int_locals_.emplace(name,v);
+    }
+  }
   void definition() {
     bool defined=false, public_=false;
     while (tok_.text=="define" || tok_.text=="pub") {
       if (take("define")) { if (defined) error("duplicate define"); defined=true; }
       else if (take("pub")) { if (public_) error("duplicate pub"); public_=true; }
     }
+    if (tok_.text=="trap") error("Option/Result/trap requires verified tagged-sum lowering");
+    if (tok_.text=="async") error("ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering");
+    if (tok_.text=="shared" || tok_.text=="untrusted" || tok_.text=="tcp" ||
+        tok_.text=="websocket" || tok_.text=="unary" || tok_.text=="stream" ||
+        tok_.text=="transform" || tok_.text=="pipe")
+      error("class/actor methods require typed native lowering");
     if (tok_.text=="state") {
       next();
       if (tok_.text=="container" || tok_.text=="on")
@@ -548,10 +678,34 @@ class Parser {
       error("expected fnc/routine or scalar return-first callable");
     }
     const std::string name=identifier();
+    if (name=="init") error("init lifecycle requires once-only reachable initialization lowering");
     if (name=="int" || name=="fnc" || name=="return")
       error("reserved function name");
-    expect("(");
     Function fn;
+    if (take("<")) {
+      if (prefix || !marked || public_ || name=="main" || name=="init" || functions_.size()>=64)
+        error("E_GENERIC_UNSUPPORTED: private root identity profile required");
+      fn.generic_parameter=identifier();
+      if (fn.generic_parameter==name || fn.generic_parameter=="_" ||
+          fn.generic_parameter.size()>128 || reserved_aggregate_name(fn.generic_parameter))
+        error("E_GENERIC_BINDER: invalid type binder");
+      expect(">"); expect("(");
+      const std::string first=identifier();
+      std::string parameter;
+      if (take(":")) { parameter=first; expect(fn.generic_parameter); }
+      else { if(first!=fn.generic_parameter) error("E_GENERIC_BINDER: expected type parameter"); parameter=identifier(); }
+      if(parameter==name || parameter==fn.generic_parameter || parameter=="_" ||
+         parameter.size()>128 || reserved_aggregate_name(parameter))
+        error("E_GENERIC_BINDER: invalid value binder");
+      fn.parameters.push_back(parameter);
+      expect(")"); if(!take(":")) expect("->"); expect(fn.generic_parameter);
+      expect("{"); expect("return"); expect(parameter); expect(";"); expect("}");
+      fn.body=node(Expr::Tag::Parameter,{},0,parameter);
+      if(functions_.contains(name)) error("duplicate function");
+      functions_.emplace(name,std::move(fn));
+      return;
+    }
+    expect("(");
     if (tok_.text!=")") {
       do {
         if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
@@ -559,11 +713,17 @@ class Parser {
         // Both canonical type-first and legacy name-colon-type scalar
         // parameters use the same checked ABI and duplicate-name rules.
         const bool type_first=take("int");
+        if (type_first && tok_.text=="?")
+          error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         const std::string parameter=identifier();
+        if (tok_.text=="?")
+          error("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
         if (parameter=="int" || parameter=="fnc" || parameter=="return" ||
             std::find(fn.parameters.begin(),fn.parameters.end(),parameter)!=fn.parameters.end())
           error("invalid or duplicate parameter");
         if (!type_first) { expect(":"); expect("int"); }
+        if (tok_.text=="?") error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
+        if (tok_.text=="=") error("E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION: defaults require omittable name-level '?'");
         fn.parameters.push_back(parameter);
         if (fn.parameters.size()>64) error("too many parameters");
         if (!take(",")) break;
@@ -574,6 +734,8 @@ class Parser {
       if (tok_.text==":" || tok_.text=="->") error("duplicate callable result annotation");
     } else {
       if (!take(":")) expect("->");
+      if (tok_.text=="Option" || tok_.text=="Result")
+        error("Option/Result/trap requires verified tagged-sum lowering");
       if (tok_.text=="tuple" || tok_.text=="structural" || tok_.text=="(")
         error("tuple-v2 return requires typed ABI lowering");
       expect("int");
@@ -587,15 +749,73 @@ class Parser {
     expect("{");
     aggregate_types_.clear();
     aggregate_locals_.clear();
+    literal_int_locals_.clear(); literal_bool_locals_.clear();
     while (tok_.text=="const") aggregate_binding(fn);
+    while (tok_.text=="val" && !runtime_entry_ && fn.parameters.empty() && name=="main") literal_binding(fn);
+    if(tok_.text=="int" || tok_.text=="let" || tok_.text=="mut")
+      error("E_LOCALS_UNSUPPORTED: local binding ownership lowering is not implemented in scalar IR");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required");
-    if (!take("^")) expect("return");
-    fn.body=expression(0);
-    if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
-    expect(";"); expect("}");
+    if (tok_.text=="if") {
+      static_bool_=!runtime_entry_ && name=="main" && fn.parameters.empty();
+      expect("if");
+      // Only the closed stage-0 entry has static predicate admission.
+      // Runtime parameter-dependent conditions belong to the typed CFG lane.
+      if(runtime_entry_ || name!="main" || !fn.parameters.empty())
+        error("FORGE_STATIC_CONDITION_ONLY: closed stage-0 main required");
+      bool condition=false;
+      if(static_predicate_ahead()) condition=predicate_or(0);
+      else {
+        auto lhs=factor(1);
+        if(lhs->tag!=Expr::Tag::Constant)
+          error("FORGE_STATIC_CONDITION_ONLY: integer literal required");
+        const bool less=take("<");
+        if(!less) expect(">");
+        auto rhs=factor(1);
+        if(rhs->tag!=Expr::Tag::Constant)
+          error("FORGE_STATIC_CONDITION_ONLY: integer literal required");
+        condition=less?lhs->value<rhs->value:lhs->value>rhs->value;
+      }
+      static_bool_=false;
+      if(!take("then")) expect("do");
+      expect("return");
+      auto yes=expression(0);
+      expect(";");
+      ExprPtr no;
+      if(take("else")){
+        expect("return");
+        no=expression(0);
+        expect(";");
+        expect("fi");
+      }else{
+        expect("fi");
+        expect("return");
+        no=expression(0);
+        expect(";");
+      }
+      std::vector<ExprPtr> arms;
+      arms.push_back(std::move(yes));
+      arms.push_back(std::move(no));
+      // Both children are visited by validate_calls before lowering.
+      fn.body=node(Expr::Tag::StaticBranch,std::move(arms),condition?1:0);
+    }else{
+      if (!take("^")) expect("return");
+      if(!runtime_entry_ && name=="main" && fn.parameters.empty() && tok_.text=="(" && static_predicate_ahead()) {
+        static_bool_=true;
+        const bool condition=predicate_or(0);
+        static_bool_=false;
+        expect("?");
+        std::vector<ExprPtr> arms;
+        arms.push_back(expression(0)); expect(":"); arms.push_back(expression(0));
+        fn.body=node(Expr::Tag::StaticBranch,std::move(arms),condition?1:0);
+      } else fn.body=expression(0);
+      if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
+      expect(";");
+    }
+    expect("}");
     aggregate_types_.clear();
     aggregate_locals_.clear();
+    literal_int_locals_.clear(); literal_bool_locals_.clear();
     if (functions_.contains(name)) error("duplicate function");
     functions_.emplace(name,std::move(fn));
   }
@@ -625,8 +845,55 @@ class Parser {
     }
     return a;
   }
+  // Forge stage-0 has no owning tuple layout yet. Admit only an immediate
+  // projection of a bounded, pure i64-literal tuple, with no runtime tuple allocation.
+  // Canonical Tuple.of(...) only. Tilde is reserved for structural typing.
+  ExprPtr tuple_literal_projection(std::size_t depth) {
+    check_depth(depth);
+    expect("(");
+    std::vector<std::int64_t> values;
+    if (tok_.text!=")") {
+      while (true) {
+        if (values.size()>=32) error("E_TUPLE_ARITY: maximum 32 literal elements");
+        std::string literal;
+        if (tok_.text=="-" || tok_.text=="+") {
+          if (tok_.text=="-") literal="-";
+          next();
+        }
+        if (tok_.kind!=Kind::Number)
+          error("E_TUPLE_LITERAL_ONLY: no effects, loans or dynamic operands");
+        literal+=number_digits();
+        std::int64_t value=0;
+        const auto result=std::from_chars(literal.data(),literal.data()+literal.size(),value);
+        if (result.ec!=std::errc{} || result.ptr!=literal.data()+literal.size())
+          error("E_TUPLE_RANGE: checked signed-i64 literal required");
+        values.push_back(value);
+        next();
+        if (!take(",")) break;
+      }
+    }
+    expect(")");
+    if (!take("["))
+      error("E_TUPLE_ESCAPE_UNSUPPORTED: owning tuple layout not implemented");
+    if (tok_.kind!=Kind::Number)
+      error("E_TUPLE_INDEX: constant nonnegative slot required");
+    unsigned int slot=0;
+    const auto digits=number_digits();
+    const auto idx=std::from_chars(digits.data(),digits.data()+digits.size(),slot);
+    if (idx.ec!=std::errc{} || idx.ptr!=digits.data()+digits.size())
+      error("E_TUPLE_INDEX: constant bounded slot required");
+    next();
+    expect("]");
+    if (slot>=values.size())
+      error("E_TUPLE_BOUNDS: constant projection outside tuple");
+    return node(Expr::Tag::Constant,{},values[slot]);
+  }
   ExprPtr factor(std::size_t depth) {
     check_depth(depth);
+    if (tok_.text=="trap" || tok_.text=="Some" || tok_.text=="None" || tok_.text=="Ok" || tok_.text=="Err")
+      error("Option/Result/trap requires verified tagged-sum lowering");
+    if (tok_.kind==Kind::Quoted)
+      error("STRING_BACKEND_UNSUPPORTED: quoted strings and template interpolation require typed String IR/native lowering");
     if (tok_.text=="spawn")
       error("E_SPAWN_OPTIONS_UNSUPPORTED: actor spawn requires typed initialization, resource admission and runtime lowering");
     if (tok_.text=="rt") {
@@ -651,7 +918,7 @@ class Parser {
       error("runtime ownership operation requires typed lowering in Forge");
     }
     if (take("-")) {
-      if (tok_.kind==Kind::Number && tok_.text=="9223372036854775808") {
+      if (tok_.kind==Kind::Number && number_digits()=="9223372036854775808") {
         next();
         return node(Expr::Tag::Constant,{},std::numeric_limits<std::int64_t>::min());
       }
@@ -665,9 +932,10 @@ class Parser {
     }
     if (tok_.kind==Kind::Number) {
       std::int64_t n=0;
-      const char* begin=tok_.text.data();
-      const auto parsed=std::from_chars(begin,begin+tok_.text.size(),n);
-      if (parsed.ec!=std::errc{} || parsed.ptr!=begin+tok_.text.size())
+      const auto digits=number_digits();
+      const char* begin=digits.data();
+      const auto parsed=std::from_chars(begin,begin+digits.size(),n);
+      if (parsed.ec!=std::errc{} || parsed.ptr!=begin+digits.size())
         error("invalid i64");
       next(); return node(Expr::Tag::Constant,{},n);
     }
@@ -676,24 +944,71 @@ class Parser {
       if (tok_.text=="match" || tok_.text=="switch")
         error("expected integer");
       const std::string name=identifier();
+      if(literal_bool_locals_.contains(name)) error("typed bool cannot be used as int");
+      if(const auto local=literal_int_locals_.find(name);local!=literal_int_locals_.end()) {
+        if(tok_.text=="(") error("literal local is not callable");
+        return node(Expr::Tag::Constant,{},local->second);
+      }
       if (const auto it=aggregate_locals_.find(name); it!=aggregate_locals_.end())
         return aggregate_projection(it->second);
+      if (name=="Tuple" && take(".")) {
+        if (!take("of")) error("E_AGGREGATE_FACTORY_UNSUPPORTED: only Tuple.of projection available");
+        return tuple_literal_projection(depth+1);
+      }
+      if (tok_.text==".") {
+        for (std::string_view collection: {"Map","Entry","Pair","Array","List","Vector","Record","Set"})
+          if (name==collection)
+            error("E_AGGREGATE_FACTORY_UNSUPPORTED: typed ownership and collection IR required");
+      }
       // The Forge scalar interpreter/JIT has no ETS table authority or pg
       // ActorGroup/mailbox integration. Reject explicit namespace access
       // instead of accepting it as an unbound scalar variable.
       if ((name=="ets" || name=="pg") && tok_.text==".")
         error("Forge ETS/pg guest APIs require authenticated isolate, table and mailbox lowering");
+      const auto found=functions_.find(name);
+      const bool generic=found!=functions_.end()&&!found->second.generic_parameter.empty();
+      if(take("<")){
+        if(!generic) error("E_GENERIC_BINDER: expected earlier generic identity");
+        if(tok_.text!="int"){
+          const auto label=identifier();
+          expect("=");
+          if(label!=found->second.generic_parameter) error("E_GENERIC_BINDER: unknown generic name");
+        }
+        expect("int"); expect(">");
+        if(tok_.text!="(") error("E_GENERIC_BINDER: expected call");
+      }
       if (!take("(")) return node(Expr::Tag::Parameter,{},0,name,offset);
       std::vector<ExprPtr> args;
+      std::vector<std::string> labels;
+      bool named_seen=false;
       if (tok_.text!=")") {
         do {
+          std::string label;
+          if (tok_.kind==Kind::Word) {
+            // Use the real lexer for lookahead (including bounded comments).
+            const auto saved=tok_; const auto saved_at=at_;
+            const std::string candidate(tok_.text);
+            next();
+            if (take(":") || take("=")) {
+              if (tok_.text=="=") error("Pair or malformed label requires typed lowering");
+              if (generic && candidate!=found->second.parameters[0])
+                error("E_GENERIC_BINDER: unknown value label");
+              label=candidate;
+              named_seen=true;
+            } else { tok_=saved; at_=saved_at; }
+          }
+          if (label.empty() && named_seen)
+            error("positional argument after named argument");
+          labels.push_back(std::move(label));
           args.push_back(expression(depth+1));
           if (args.size()>64) error("too many call arguments");
           if (!take(",")) break;
         } while (true);
       }
       expect(")");
-      return node(Expr::Tag::Call,std::move(args),0,name);
+      auto call=node(Expr::Tag::Call,std::move(args),0,name,offset);
+      call->argument_labels=std::move(labels);
+      return call;
     }
     error("expected integer");
   }
@@ -703,19 +1018,55 @@ class Parser {
     const int idx=static_cast<int>(program_.instructions.size());
     program_.instructions.push_back({op,value,a,b}); return idx;
   }
+  // Formal binding is signature-driven and exact-case. Runtime labels are
+  // never overload selectors, inferred generic arguments or optional values.
+  std::vector<std::size_t> bind_call_arguments(const Expr& call,
+                                               const Function& fn) const {
+    if (call.children.size()!=fn.parameters.size())
+      throw std::runtime_error("function arity mismatch: "+call.name);
+    if (call.argument_labels.size()!=call.children.size())
+      throw std::runtime_error("invalid call label inventory");
+    std::vector<std::size_t> slots;
+    slots.reserve(call.children.size());
+    std::vector<bool> assigned(fn.parameters.size(),false);
+    std::size_t positional_count=0;
+    bool named_seen=false;
+    for (const auto& label : call.argument_labels) {
+      std::size_t slot=0;
+      if (label.empty()) {
+        if (named_seen)
+          throw std::runtime_error("positional argument after named argument");
+        slot=positional_count++;
+      } else {
+        named_seen=true;
+        const auto it=std::find(fn.parameters.begin(),fn.parameters.end(),label);
+        if (it==fn.parameters.end())
+          throw std::runtime_error("unknown named argument: "+label);
+        slot=static_cast<std::size_t>(it-fn.parameters.begin());
+      }
+      if (slot>=assigned.size() || assigned[slot])
+        throw std::runtime_error("duplicate named argument or positional collision: "+call.name);
+      assigned[slot]=true;
+      slots.push_back(slot);
+    }
+    // Arity and duplicate checks guarantee the slots are a permutation.
+    return slots;
+  }
   void walk_calls(const Expr& e,const Function& owner,
                   std::vector<std::string>& active,
                   std::unordered_set<std::string>& complete) const {
     if (e.tag==Expr::Tag::Parameter &&
         std::find(owner.parameters.begin(),owner.parameters.end(),e.name)==
         owner.parameters.end())
-      throw std::runtime_error("expected integer at byte "+std::to_string(e.offset));
+      throw std::runtime_error("expected integer at byte "+std::to_string(e.offset)+": unbound identifier");
     if (e.tag==Expr::Tag::Call) {
       auto found=functions_.find(e.name);
       if (found==functions_.end())
-        throw std::runtime_error("unknown function: "+e.name);
-      if (found->second.parameters.size()!=e.children.size())
-        throw std::runtime_error("function arity mismatch: "+e.name);
+        throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
+      if (!found->second.generic_parameter.empty() &&
+          std::find(owner.parameters.begin(),owner.parameters.end(),e.name)!=owner.parameters.end())
+        throw std::runtime_error("E_GENERIC_BINDER: local shadows generic callable");
+      (void)bind_call_arguments(e,found->second);
       validate_calls(e.name,active,complete);
     }
     for (const auto& child:e.children)
@@ -740,6 +1091,9 @@ class Parser {
     if (call_depth>kMaxCallDepth)
       throw std::runtime_error("function call depth exceeded");
     switch (e.tag) {
+      case Expr::Tag::StaticBranch:
+        // Both branches validated; only the selected branch is emitted.
+        return lower(*e.children.at(e.value?0:1),env,active,call_depth);
       case Expr::Tag::Constant: return add(Op::Constant,e.value);
       case Expr::Tag::Parameter: {
         auto found=env.find(e.name);
@@ -760,17 +1114,20 @@ class Parser {
       }
       case Expr::Tag::Call: {
         auto found=functions_.find(e.name);
-        if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name);
+        if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
         const auto& fn=found->second;
-        if (fn.parameters.size()!=e.children.size())
-          throw std::runtime_error("function arity mismatch: "+e.name);
+        const auto slots=bind_call_arguments(e,fn);
         if (std::find(active.begin(),active.end(),e.name)!=active.end())
           throw std::runtime_error("recursive calls not supported: "+e.name);
         if (call_depth>=kMaxCallDepth)
           throw std::runtime_error("function call depth exceeded");
-        std::unordered_map<std::string,int> bound;
+        // Preserve lexical evaluation order independently of formal order.
+        std::vector<int> values(fn.parameters.size(),-1);
         for (std::size_t i=0; i<e.children.size(); ++i)
-          bound.emplace(fn.parameters[i],lower(*e.children[i],env,active,call_depth));
+          values[slots[i]]=lower(*e.children[i],env,active,call_depth);
+        std::unordered_map<std::string,int> bound;
+        for (std::size_t i=0; i<fn.parameters.size(); ++i)
+          bound.emplace(fn.parameters[i],values[i]);
         active.push_back(e.name);
         const int result=lower(*fn.body,bound,active,call_depth+1);
         active.pop_back();
@@ -796,11 +1153,22 @@ Program parse_runtime_source(std::string_view source) {
 }
 
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
-  if (!cold && prior_ && prior_->arch==arch && prior_->source==source)
-    return {prior_->assembly,true};
-  auto assembly=emit_runtime_asm(parse_runtime_source(source),arch);
-  Entry next{std::string(source),arch,assembly};
-  prior_=std::move(next);
-  return {std::move(assembly),false};
+  // Only exact source from a successful generation may bypass parsing.
+  const bool exact=!cold && prior_ && prior_->source==source;
+  if (exact && prior_->arch==arch) return {prior_->assembly,true};
+  if (!exact) ++frontend_runs_;
+  auto program=exact ? prior_->program : parse_runtime_source(source);
+  const bool reuse_asm=!cold && prior_ && prior_->arch==arch &&
+      prior_->program==program;
+  auto assembly=reuse_asm ? prior_->assembly : emit_runtime_asm(program,arch);
+  // Account retained payload without overflowing intermediate arithmetic.
+  constexpr std::size_t budget=4u*1024u*1024u;
+  if (source.size()<=budget &&
+      program.instructions.size()<=(budget-source.size())/sizeof(Instruction) &&
+      assembly.size()<=budget-source.size()-program.instructions.size()*sizeof(Instruction)) {
+    Entry next{std::string(source),std::move(program),arch,assembly};
+    prior_=std::move(next);
+  } else prior_.reset();
+  return {std::move(assembly),reuse_asm};
 }
 }

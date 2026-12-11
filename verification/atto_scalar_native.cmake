@@ -42,6 +42,13 @@ if(NOT "${compile_status}" STREQUAL "0" OR
    NOT "${compile_stderr}" STREQUAL "" OR NOT EXISTS "${asm}")
   message(FATAL_ERROR "Forge compiler failed to emit actual native assembly")
 endif()
+execute_process(COMMAND "${FORGE_COMPILER}" emit-asm x86_64 "${POSITIVE}"
+  RESULT_VARIABLE repeat_status OUTPUT_VARIABLE repeat_asm ERROR_VARIABLE repeat_stderr TIMEOUT 15)
+file(READ "${asm}" first_asm)
+if(NOT "${repeat_status}" STREQUAL "0" OR NOT "${repeat_stderr}" STREQUAL "" OR
+   "${first_asm}" STREQUAL "" OR NOT "${first_asm}" STREQUAL "${repeat_asm}")
+  message(FATAL_ERROR "Forge scalar assembly emission is empty or non-deterministic")
+endif()
 file(WRITE "${driver}" "#include <cstdio>\nextern \"C\" long long oresforge_entry(void);\nint main(){ if(std::printf(\"%lld\\n\",oresforge_entry()) < 0) return 1; return std::fflush(stdout)==0 ? 0 : 1; }\n")
 execute_process(COMMAND "${FORGE_CXX}" -x assembler "${asm}" -x c++ "${driver}" -o "${exe}"
   RESULT_VARIABLE link_status OUTPUT_VARIABLE link_stdout

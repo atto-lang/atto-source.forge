@@ -1,0 +1,32 @@
+name: Owner completion pump host qualification
+on:
+  pull_request:
+    paths:
+      - 'runtime/OwnerCompletionPump.hpp'
+      - 'verification/owner_completion_pump_test.cpp'
+      - '.github/workflows/owner-completion-pump.yml'
+permissions:
+  contents: read
+jobs:
+  pump:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head native pump stress
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object runtime/OwnerCompletionPump.hpp)" = b8e10785736562b3d584dafd02ac7955b4446383
+          test "$(git hash-object verification/owner_completion_pump_test.cpp)" = fb3eb92a9d6dab64df79691d2d87e48d916a2957
+          for opt in -O0 -O2 -O3; do
+            g++ -std=c++17 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/owner_completion_pump_test.cpp -o /tmp/atto-pump-gcc
+            timeout 40 /tmp/atto-pump-gcc
+          done
+          clang++ -std=c++17 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/owner_completion_pump_test.cpp -o /tmp/atto-pump-clang
+          ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1 timeout 40 /tmp/atto-pump-clang

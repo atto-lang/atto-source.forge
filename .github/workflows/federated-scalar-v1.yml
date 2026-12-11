@@ -1,0 +1,25 @@
+name: Federated scalar Forge native guest
+on:
+  pull_request:
+    paths: ['include/**','tools/forge_scalar.cpp','tests/federated-scalar-v1.sh','.github/workflows/federated-scalar-v1.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Build actual Forge compiler and execute emitted native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          c++ -std=c++20 -O2 -Wall -Wextra -Werror -pedantic -Iinclude tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          bash tests/federated-scalar-v1.sh "$RUNNER_TEMP/forge_scalar"
+          git diff --exit-code HEAD

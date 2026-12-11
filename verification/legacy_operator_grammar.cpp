@@ -129,6 +129,47 @@ int main() {
            "runtime ownership operation requires typed lowering in Forge");
     reject("pub fnc main(): int { return rt mut borrow foo; }",
            "runtime ownership operation requires typed lowering in Forge");
+    // Preserve typed Boolean conditions and aggregate fields; forbid only
+    // implicit scalar conversion and reserved-name escape.
+    accept("pub fnc main(): int { /* operator true false */ return 7; }");
+    reject("pub fnc operator(a:int):int{return a;} pub fnc main():int{return 7;}",
+           "user-defined operator overloading is forbidden");
+    reject("define operator +(int a,int b):int{return a+b;} pub fnc main():int{return 7;}",
+           "user-defined operator overloading is forbidden");
+    reject("pub fnc main():int{return true;}", "no implicit bool-to-int conversion");
+    reject("pub fnc hidden():int{return false;} pub fnc main():int{return 7;}",
+           "no implicit bool-to-int conversion");
+    reject("fnc true():int{return 1;} fnc main():int{return true();}",
+           "no implicit bool-to-int conversion");
+    reject_callable("fnc operator(a:int):int{return a;} fnc main():int{return 7;}",
+                    "user-defined operator overloading is forbidden");
+    reject_callable("fnc main():int{return true;}", "Boolean is not an int in the Forge callable subset");
+    auto forged_operator=oresforge::calls::parse("fnc main():int{return 42;}");
+    forged_operator.functions[0].name="operator";
+    bool denied=false;
+    try { oresforge::calls::verify(forged_operator); }
+    catch (const std::runtime_error& e) {
+      denied=std::string_view(e.what()).find("reserved callable function name")!=std::string_view::npos;
+    }
+    if (!denied) throw std::runtime_error("forged operator IR accepted");
+    auto forged_unsafe=oresforge::calls::parse("fnc main(n:int):int{return n;}");
+    forged_unsafe.functions[0].parameters[0]="unsafe";
+    denied=false;
+    try { oresforge::calls::verify(forged_unsafe); }
+    catch (const std::runtime_error& e) {
+      denied=std::string_view(e.what()).find("reserved callable parameter name")!=std::string_view::npos;
+    }
+    if (!denied) throw std::runtime_error("forged unsafe IR accepted");
+    for (const auto* word: {"cpu","gpu","quantum","nb"}) {
+      auto forged=oresforge::calls::parse("fnc main(n:int):int{return n;}");
+      forged.functions[0].parameters[0]=word;
+      denied=false;
+      try { oresforge::calls::verify(forged); }
+      catch(const std::runtime_error& e) {
+        denied=std::string_view(e.what()).find("reserved callable parameter name")!=std::string_view::npos;
+      }
+      if(!denied) throw std::runtime_error("forged execution domain IR admitted");
+    }
     std::cout<<"FORGE_LEGACY_OPERATOR_GRAMMAR_PASS\n";
     return 0;
   }catch(const std::exception& e){

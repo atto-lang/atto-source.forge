@@ -15,6 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#include <source_location>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -29,16 +30,19 @@ void reject(const std::function<void()>& fn) {
   try { fn(); } catch (const std::exception&) { caught=true; }
   ensure(caught,"expected rejection");
 }
-void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic) {
+void reject_diagnostic(const std::function<void()>& fn,std::string_view diagnostic,
+                       std::source_location where=std::source_location::current()) {
   try {
     fn();
   } catch (const std::exception& error) {
     if (std::string_view(error.what()).find(diagnostic)==std::string_view::npos)
       throw std::runtime_error("source rejected for wrong reason: "+
-                               std::string(error.what())+" (expected: "+std::string(diagnostic)+")");
+                               std::string(error.what())+" (expected: "+std::string(diagnostic)+") at line "+
+                               std::to_string(where.line()));
     return;
   }
-  throw std::runtime_error("malformed source admitted unexpectedly");
+  throw std::runtime_error("malformed source admitted unexpectedly at line "+
+                           std::to_string(where.line())+" (expected: "+std::string(diagnostic)+")");
 }
 oresforge::Program source(const std::string& expr) {
   return oresforge::parse_source("define pub fnc main() : int { return "+expr+"; }");
@@ -47,6 +51,93 @@ oresforge::Program source(const std::string& expr) {
 int main() {
   try {
     using namespace oresforge;
+    // Actual Forge stage-0 parser -> checked scalar IR -> interpreter:
+    // immediate projections only, never an allocated/escaping Tuple value.
+    ensure(interpret(source("Tuple.of(19,23)[1]"))==23,
+           "Tuple.of scalar projection");
+    ensure(interpret(source("Tuple.of(-9223372036854775808,7)[0]"))==
+           std::numeric_limits<std::int64_t>::min(),
+           "tuple projection preserves signed i64 minimum");
+    ensure(interpret(source("Tuple.of(19,-23)[1]"))==-23,
+           "canonical tuple projection preserves signed negative literal");
+    ensure(interpret(parse_runtime_source(
+           "fnc main():int{return Tuple.of(19,23)[1];}"))==23,
+           "runtime-entry frontend uses the same checked tuple lowering");
+    // Ordinary user-declared Tuple functions cannot be stolen by the
+    // compiler-owned Tuple.of recognition.
+    ensure(interpret(parse_source(
+      "fnc Tuple(x:int):int{return x;} fnc main():int{return Tuple(42);}"))==42,
+      "unqualified user Tuple function remains callable");
+    for (const auto& invalid : {
+      "Tuple.of(11,23)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_TUPLE_ESCAPE_UNSUPPORTED");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[2]", "Tuple.of()[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_BOUNDS");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(x,23)[0]", "Tuple.of(true,2)[0]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_LITERAL_ONLY");
+    }
+    for (const auto& invalid : {
+      "Tuple.of(11,23)[i]", "Tuple.of(11,23)[-1]"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); }, "E_TUPLE_INDEX");
+    }
+    reject_diagnostic([&] {
+      (void)source("Tuple.of(9223372036854775808,3)[0]");
+    }, "E_TUPLE_RANGE");
+    for (const auto& invalid : {
+      "Map.of()", "Entry.of(1,2)", "Pair.of(1,2)", "Array.of(1)",
+      "List.of(1)", "Vector.of(1)", "Record.of()", "Set.of(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(invalid); },
+                        "E_AGGREGATE_FACTORY_UNSUPPORTED");
+    }
+    // The removed constructor aliases all fail at the parser boundary,
+    // not with a generic aggregate unsupported diagnostic.
+    for (const auto& removed : {
+      "~tuple(19,23)[1]", "~tuple()", "~tuple(1,2)[0]+41",
+      "~map()", "~entry(1,2)", "~pair(1,2)", "~array(1)",
+      "~list(1)", "~vector(1)", "~record()", "~set(1)"
+    }) {
+      reject_diagnostic([&] { (void)source(removed); },
+                        "E_COLLECTION_FACTORY_REMOVED");
+    }
+    ensure(interpret(parse_source(
+        "fnc main():int{/* ~map() Map.of() */return 42;}"))==42,
+        "collection words in comments remain inert");
+    // Compile the same literal projection through both native scalar emitters.
+    for (auto arch:{Arch::X86_64,Arch::ARM64}) {
+      ensure(emit_asm(source("Tuple.of(19,23)[1]"),arch)==emit_asm(source("23"),arch),
+             "tuple projection matches constant native AOT emission");
+    }
+    std::string tuple_boundary="Tuple.of(";
+    for (int i=0;i<32;++i) { if(i) tuple_boundary+=","; tuple_boundary+="7"; }
+    ensure(interpret(source(tuple_boundary+")[31]"))==7,"32-element tuple projection");
+    reject_diagnostic([&]{(void)source(tuple_boundary+",8)[32]");},"E_TUPLE_ARITY");
+    // Scalar admission only; the specialized native actor lane is independent.
+    for (std::string_view candidate : {
+        "define actor A as end", "define pub actor A as end",
+        "define shared actor A as end", "define untrusted actor A as end",
+        "define isoactor A as end", "shared actor A {}", "untrusted actor A {}",
+        "isoactor A {}", "define tcp actor A as end", "define websocket actor A as end",
+        "define transform actor A as end", "define pipe actor A as end",
+        "define actor A extends Base as end", "define actor A implements Contract as end"}) {
+      reject_diagnostic([&] { (void)parse_source(candidate); },
+          "class/actor methods require typed native lowering");
+      reject_diagnostic([&] { (void)parse_runtime_source(candidate); },
+          "class/actor methods require typed native lowering");
+    }
+    ensure(interpret(parse_source("fnc main():int{/* isoactor A {} */return 42;}"))==42,
+        "actor hierarchy comment is inert");
+    ensure(interpret(parse_source("fnc main():int{return 42;} // shared actor A {}"))==42,
+        "actor prefix comment is inert");
     // Checked literal aggregate aliases reach the existing scalar IR and
     // native emitter, not a host-language aggregate evaluator.
     const auto named_aggregates=parse_source(
@@ -89,7 +180,8 @@ int main() {
         "ReadLoan","AtomicInt","RwLock","unsafe","persistent"}) {
       const std::string src=std::string("fnc main():int{const Record<infer ")+alias+
           "> r=(a=1);return r.a;}";
-      reject_diagnostic([&] { (void)parse_source(src); }, "E_TYPE_NAME");
+      reject_diagnostic([&] { (void)parse_source(src); },
+          std::string_view(alias)=="unsafe" ? "UNSAFE_BACKEND_UNSUPPORTED" : "E_TYPE_NAME");
     }
     reject_diagnostic([&] { (void)parse_source(
       "fnc main():int{const Record<infer R> select=(a=1);return 0;}"); }, "E_TYPE_NAME");
@@ -580,9 +672,31 @@ int main() {
     auto forged_negation=calls::parse("fnc main():int{return unless true then 42 else 7 fi;}");
     forged_negation.functions[0].nodes[0].kind=calls::Kind::Constant;
     reject_diagnostic([&] { calls::verify(forged_negation); },"condition_not_bool");
-    auto forged_logical=calls::parse("fnc main():int{return true && false ? 42 : 7;}");
-    forged_logical.functions[0].nodes[1].kind=calls::Kind::Constant;
-    reject_diagnostic([&] { calls::verify(forged_logical); },"condition_not_bool");
+    // Neutral left literals may be eliminated during lowering. Use
+    // non-neutral literals so the logical opcode remains, and locate its
+    // actual operands rather than relying on unstable node numbering.
+    for (const auto& logical : {
+        std::pair{std::string("false && true"),calls::Kind::And},
+        std::pair{std::string("true || false"),calls::Kind::Or}}) {
+      const auto original=calls::parse("fnc main():int{return "+logical.first+" ? 42 : 7;}");
+      const auto& nodes=original.functions[0].nodes;
+      std::vector<int> operands;
+      for (const auto& node:nodes)
+        if (node.kind==logical.second) {
+          ensure(operands.empty(),"duplicate logical test opcode");
+          operands=node.children;
+        }
+      ensure(operands.size()==2,"logical mutation must target retained binary opcode");
+      ensure(calls::interpret(original,{})==(logical.second==calls::Kind::And?7:42),
+             "logical positive control");
+      for (const auto operand:operands) {
+        auto forged_logical=original;
+        auto& target=forged_logical.functions[0].nodes.at(static_cast<std::size_t>(operand));
+        ensure(target.kind==calls::Kind::Boolean,"logical mutation must change Boolean operand");
+        target.kind=calls::Kind::Constant;
+        reject_diagnostic([&] { calls::verify(forged_logical); },"condition_not_bool");
+      }
+    }
     auto guard=calls::parse("fnc main(int x):int{guard x>0 {^ 1;} guard x neq 5 else return 2; end return 42;}");
     ensure(calls::interpret(guard,std::array<std::int64_t,1>{0})==1,"guard first failure exits callable");
     ensure(calls::interpret(guard,std::array<std::int64_t,1>{5})==2,"guard second failure exits callable");
@@ -662,6 +776,21 @@ int main() {
            "typed helper preserves inclusive bound");
     ensure(calls::interpret(bool_helper,std::array<std::int64_t,1>{128})==0,
            "typed helper rejects out of range");
+    auto mixed_bool=calls::parse(
+      "fnc choose(bool b,int x):int{return b ? x : 7;}"
+      " fnc main():int{return choose(x:42,b:true);}");
+    ensure(calls::interpret(mixed_bool,std::array<std::int64_t,0>{})==42,
+           "Boolean formal type follows named slot binding");
+    auto wrong_bool_formal=mixed_bool;
+    wrong_bool_formal.functions[0].boolean_parameters[0]=false;
+    reject_diagnostic([&] { calls::verify(wrong_bool_formal); },"callable parameter type mismatch");
+    auto short_formal_inventory=mixed_bool;
+    short_formal_inventory.functions[0].boolean_parameters.pop_back();
+    reject_diagnostic([&] { calls::verify(short_formal_inventory); },"invalid callable formal type inventory");
+    auto wrong_named_type=mixed_bool;
+    for(auto& n:wrong_named_type.functions[1].nodes)
+      if(n.kind==calls::Kind::Boolean) n.kind=calls::Kind::Constant;
+    reject_diagnostic([&] { calls::verify(wrong_named_type); },"int is not a Boolean argument");
     auto wrong_bool_return=bool_helper;
     wrong_bool_return.functions[0].returns_bool=false;
     reject_diagnostic([&] { calls::verify(wrong_bool_return); },"callable int return cannot be Boolean or Result");
@@ -958,7 +1087,9 @@ int main() {
           std::string_view(candidate).find("do match")!=std::string_view::npos
               ? "unexpected token" // rejected at do, before lexing match
               : std::string_view(candidate).find("match 1 over")!=std::string_view::npos
-                  ? "MATCH_DEFAULT_BACKEND_UNSUPPORTED" : "expected");
+                  ? "MATCH_DEFAULT_BACKEND_UNSUPPORTED"
+                  : std::string_view(candidate).starts_with("routine main(structural ")
+                      ? "tuple-v2 parameter requires typed ownership/ABI lowering" : "expected");
     }
     reject_diagnostic([] {
       (void)parse_source("@structural\nfnc main():int{return 1;}");

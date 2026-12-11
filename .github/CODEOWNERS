@@ -8,7 +8,7 @@
 
 # Private CI export authorization policy.
 # Protect all workflow changes from unreviewed same-name GitHub Actions check spoofing.
-# Keep the directory wildcard directly before the final exact policy rules.
+# Keep the workflow wildcard, six protected exact rules, and two exact source-local reviewer rules as the final ordered tail.
 /.github/workflows/ @ORESoftware
 /.github/CODEOWNERS @ORESoftware
 /.github/private-ci-approved-repositories.txt @ORESoftware

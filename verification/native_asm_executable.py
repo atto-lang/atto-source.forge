@@ -27,6 +27,36 @@ CASES = (
 # Entire source programs exercising the PR #95 pure-function inliner.
 # The returned value is still *constant-folded* before emission.
 FUNCTION_CASES = (
+    ("named-reordered",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:2,a:4);}", "42"),
+    ("named-positional-prefix",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(4,b:2);}", "42"),
+    ("named-comment-separated-label",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b /* label gap */ :2,a:4);}", "42"),
+    ("named-nested-call",
+     "fnc inc(int x):int{return x+1;}"
+     " fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:inc(x:1),a:inc(x:3));}", "42"),
+    ("named-upper-case-exact",
+     "fnc pair(int A,int b):int{return A*10+b;}"
+     " fnc main():int{return pair(b:2,A:4);}", "42"),
+    ("named-legacy-formals",
+     "fnc pair(a:int,b:int):int{return a*10+b;}"
+     " fnc main():int{return pair(b:2,a:4);}", "42"),
+    ("named-mixed-separators",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b=2,a:4);}", "42"),
+    ("named-forward-reference",
+     "fnc main():int{return pair(b:2,a:4);}"
+     " fnc pair(int a,int b):int{return a*10+b;}", "42"),
+    ("unicode-closed-local", "fnc main():int{val α=40; val 𠮷=2; return α+𠮷;}", "42"),
+    ("unicode-case-local", "fnc main():int{val Φ=40; val φ=2; return Φ+φ;}", "42"),
+    ("unicode-bool-local", "fnc main():int{val bool β=false; val bool α=¬β; if α then return 42; else return 0; fi}", "42"),
+    ("unicode-not-precedence", "fnc main():int{return (false || true && ¬false) ? 42 : 0;}", "42"),
+    ("unicode-helper", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(40,2);}", "42"),
     ("forward-two-calls",
      "define pub fnc main():int{return square(3)+plus(4,5);}"
      " fnc square(x:int):int{return x*x;}"
@@ -43,6 +73,44 @@ FUNCTION_CASES = (
      " fnc main():int{return twice(10)+twice(3);}", "26"),
 )
 FUNCTION_REJECTIONS = (
+    ("named-duplicate-label",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a:4,a:2);}", "duplicate named argument"),
+    ("named-unknown-label",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(c:4,b:2);}", "unknown named argument: c"),
+    ("named-positional-after-named",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:2,4);}", "positional argument after named argument"),
+    ("named-positional-collision",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(4,a:2);}", "duplicate named argument"),
+    ("named-arity-missing",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:2);}", "function arity mismatch"),
+    ("named-arity-extra",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a:4,b:2,c:0);}", "function arity mismatch"),
+    ("named-case-mismatch",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(A:4,b:2);}", "unknown named argument: A"),
+    ("named-unreachable-invalid-helper",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc unused():int{return pair(z:2,a:4);}"
+     " fnc main():int{return 42;}", "unknown named argument: z"),
+    ("named-pair-not-label",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a:=4,b:2);}", "Pair or malformed label"),
+    ("named-mixed-duplicate",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a=4,a:2);}", "duplicate named argument"),
+    ("unicode-bool-int", "fnc main():int{val bool β=true; return β+1;}", "typed bool"),
+    ("unicode-dead-rhs", "fnc main():int{if false && ¬1 then return 42; else return 0; fi}", "typed bool"),
+    ("unicode-bool-postfix", "fnc main():int{val bool β=true; if β¬ then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-bool-composite", "fnc main():int{val bool β=true; if β ¬eq true then return 42; else return 0; fi}", "unexpected token"),
+    ("unicode-duplicate", "fnc main():int{val α=1; val α=2; return α;}", "duplicate"),
+    ("unicode-unsupported-init", "fnc main():int{val α=1+2; return α;}", "unexpected token"),
+    ("unicode-unknown", "fnc main():int{return 未定義;}", "unbound identifier"),
     ("direct-recursion",
      "fnc main():int{return recur(1);}"
      " fnc recur(x:int):int{return recur(x);}", "recursive calls not supported"),
@@ -128,6 +196,11 @@ def main():
             status, out, err = run([str(compiler), "run", str(source)], cwd=root)
             require((status, out, err) == (0, expected + "\n", ""),
                     "source interpreter mismatch in " + label)
+            if label == "named-reordered":
+                status, ir, err = run([str(compiler), "ir", str(source)], cwd=root)
+                require(status == 0 and err == "" and
+                        ir.startswith("%0 = const.i64 2\n%1 = const.i64 4\n"),
+                        "named arguments were evaluated in formal instead of source order")
             status, assembly, err = run([str(compiler), "emit-asm", arch, str(source)], cwd=root)
             require(status == 0 and err == "" and
                     assembly.startswith(".text\n.globl oresforge_entry\noresforge_entry:\n") and

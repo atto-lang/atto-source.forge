@@ -1,0 +1,66 @@
+name: Closed recursive workspace native verification
+on:
+  pull_request:
+    paths:
+      - 'include/atto/closed_recursive_stage.hpp'
+      - 'include/atto/checked_i64.hpp'
+      - 'tests/closed_recursive_stage_emit.cpp'
+      - 'tests/closed_recursive_pipeline_emit.cpp'
+      - 'tests/closed_recursive_workspace_emit.cpp'
+      - 'tests/closed_recursive_workspace_guest.py'
+      - 'verification/formal/recursive_workspace_capacity.py'
+      - '.github/workflows/closed-recursive-workspace.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object include/atto/closed_recursive_stage.hpp include/atto/checked_i64.hpp tests/closed_recursive_workspace_emit.cpp tests/closed_recursive_workspace_guest.py
+          python3 -O tests/closed_recursive_workspace_guest.py
+  smt:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify named capacity obligations
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          git hash-object verification/formal/recursive_workspace_capacity.py
+          python3 verification/formal/recursive_workspace_capacity.py > /tmp/workspace.smt2
+          z3 /tmp/workspace.smt2 > /tmp/actual
+          for d in $(seq 1 64); do
+            for check in bound child-push self-push child-pop root-pop; do printf '%s-%s\nunsat\n' "$check" "$d"; done
+            printf 'capacity-witness-%s\nsat\n' "$d"
+          done > /tmp/expected
+          diff -u /tmp/expected /tmp/actual
+          echo 'PASS: 384 named capacity checks'

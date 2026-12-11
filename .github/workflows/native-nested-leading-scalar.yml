@@ -1,0 +1,32 @@
+name: Native nested scalar closure qualification
+on:
+  pull_request:
+    paths: ['include/atto/scalar_parser.hpp','include/atto/scalar*','tools/forge_scalar.cpp','tests/native_nested_leading_scalar.sh','CMakeLists.txt','.github/workflows/native-nested-leading-scalar.yml']
+  push:
+    branches: [main]
+    paths: ['include/atto/scalar_parser.hpp','include/atto/scalar*','tools/forge_scalar.cpp','tests/native_nested_leading_scalar.sh','CMakeLists.txt','.github/workflows/native-nested-leading-scalar.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build restricted scalar emitter and execute generated native programs
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/build" --target forge_scalar scalar_parser_test scalar_emit_test --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/build" --output-on-failure -R '^(scalar_parser_test|scalar_emit_test)$' --no-tests=error
+          bash tests/native_nested_leading_scalar.sh "$RUNNER_TEMP/build/forge_scalar" | tee "$RUNNER_TEMP/receipt"
+          grep -Fx 'FORGE_NESTED_SCALAR_PASS values=40 traps=20 rejects=4' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --
+          git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'

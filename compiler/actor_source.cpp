@@ -181,7 +181,7 @@ std::string emit_cxx(std::string_view source) {
               "#include <array>\n#include <cstdint>\n#include <cstring>\n"
               "#include <limits>\n#include <stdexcept>\n"
               "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames) {\n"
-              "  (void)frames;\n"
+              "  frames.admit_bounded_callback(frames.current_turn());\n"
               "  ";
     output << (plan.scope == Parser::Scope::legacy
         ? "ores_actor_i64_heap_field_init_mutable" : "ores_actor_i64_heap_field_init_protected")
@@ -192,6 +192,7 @@ std::string emit_cxx(std::string_view source) {
     output << ");\n}\n"
               "extern \"C\" std::int64_t oresforge_actor_handle(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, std::int64_t msg, oresforge::runtime::ActorFrameStack& frames) {\n"
               "  const auto token = frames.current_turn();\n"
+              "  frames.admit_bounded_callback(token);\n"
               "  const auto frame = frames.push(token, 16);\n"
               "  try {\n"
               "    std::array<std::uint8_t, 8> bytes{};\n"

@@ -1,7 +1,7 @@
 name: Native readonly class ABI exact head
 on:
   pull_request:
-    paths: [compiler/readonly_native.hpp, compiler/main.cpp, .github/workflows/native-readonly-class.yml]
+    paths: [compiler/readonly_native.hpp, compiler/main.cpp, tests/fixtures/canonical-formal-forwarding/**, tests/canonical-formal-forwarding.sh, tests/multi-readonly-forwarding.sh, .github/workflows/native-readonly-class.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -40,6 +40,14 @@ jobs:
           EOF
           build/oresforge emit-readonly-asm x86_64 "$work/guest.atto" > "$work/guest.s"
           build/oresforge emit-readonly-asm arm64 "$work/guest.atto" > "$work/arm.s"
+          grep -Fx '# ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0' "$work/guest.s"
+          grep -Fx '// ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=3 heap_ops=0' "$work/arm.s"
+          sed 's/return forward(p) + get(p);/return get(p) + get(p);/' "$work/guest.atto" > "$work/leaf.atto"
+          build/oresforge emit-readonly-asm x86_64 "$work/leaf.atto" > "$work/leaf.s"
+          grep -Fx '# ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=16 guest_call_depth=2 heap_ops=0' "$work/leaf.s"
+          sed 's/pub let int value = 21;/pub let int value = 21; pub let int extra = 0;/' "$work/guest.atto" > "$work/wide.atto"
+          build/oresforge emit-readonly-asm x86_64 "$work/wide.atto" > "$work/wide.s"
+          grep -Fx '# ATTO_READONLY_RESOURCE_V1 root_objects=1 root_payload_bytes=24 guest_call_depth=3 heap_ops=0' "$work/wide.s"
           grep -F 'movq 8(%rdi), %rax' "$work/guest.s"
           grep -F 'jmp .Lro_0' "$work/guest.s"
           grep -F 'ldr x0, [x0, #8]' "$work/arm.s"
@@ -62,3 +70,11 @@ jobs:
             test ! -s "$work/$name.s"
           done
           sha256sum "$work/guest.s" "$work/arm.o"
+
+      - name: Install AArch64 linker and user-mode emulator
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Execute canonical explicit readonly formal forwarding
+        run: bash tests/canonical-formal-forwarding.sh "$PWD/build/oresforge"
+
+      - name: Execute multi-reader argument mapping guest qualification
+        run: bash tests/multi-readonly-forwarding.sh "$PWD/build/oresforge"

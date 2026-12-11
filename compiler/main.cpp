@@ -1,8 +1,14 @@
+#include "compiler/ClosedMetadataScalarV1.hpp"
 #include "compiler/frontend.hpp"
+#include "compiler/checked_i32_native.hpp"
 #include "compiler/readonly_native.hpp"
+#include "compiler/sequence_native.hpp"
+#include "compiler/growing_array_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/actor_subset.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/index_declarations_v1.hpp"
+#include "compiler/index_cfg_v1.hpp"
 #include "compiler/source_input.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
@@ -17,6 +23,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <sstream>
 namespace {
 std::string read_file(const char* path) {
   return read_regular_source(path, 1024u * 1024u,
@@ -24,14 +31,94 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if(argc>1 && std::string_view(argv[1])=="emit-metadata-scalar-asm-v1"){
+    if(argc!=4 || std::string_view(argv[2])!="x86_64"){std::cerr<<"E_METADATA_CLOSED\n";return 2;}
+    try{
+      const auto source=read_regular_source(argv[3],4096,"metadata source exceeds limit");
+      const auto ordinary=atto::metadata_scalar_v1::lower(source,true);
+      const auto program=oresforge::calls::parse(ordinary);
+      const auto assembly=oresforge::calls::emit_asm(program,oresforge::Arch::X86_64);
+      std::cout.exceptions(std::ios::badbit|std::ios::failbit);
+      std::cout<<assembly;std::cout.flush();return 0;
+    }catch(const std::exception&){std::cerr<<"E_METADATA_CLOSED\n";return 1;}
+  }
+
   try {
     // Report failed publication (e.g. read-only stdout) as compilation failure.
     std::cout.exceptions(std::ios::badbit | std::ios::failbit);
+    for (int i=1;i<argc;++i) {
+      if (std::string_view(argv[i])!="--venv-compiler-facts-v1") continue;
+      if (argc!=2) throw std::runtime_error("--venv-compiler-facts-v1 must be used alone");
+#if defined(__x86_64__) || defined(_M_X64)
+      const char* arch="x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+      const char* arch="aarch64";
+#else
+      const char* arch="unknown";
+#endif
+#if defined(__linux__)
+      const char* os="linux";
+#elif defined(__APPLE__)
+      const char* os="macos";
+#elif defined(_WIN32)
+      const char* os="windows";
+#else
+      const char* os="unknown";
+#endif
+      std::cout<<"atto-compiler-facts-v1\nbackend=forge\nversion="
+#ifdef ATTO_FORGE_BUILD_VERSION
+               <<ATTO_FORGE_BUILD_VERSION
+#else
+               <<"unverified"
+#endif
+               <<"\ncompiler_host_arch="<<arch<<"\ncompiler_host_os="<<os
+               <<"\noutput_family=native-assembly-subset\nsource_commit=unverified\nartifact_sha256=unverified\nruntime_abi=unverified\nmemory_abi=unverified\nmemory_enforcement=unverified\nguest_aot=unverified\nguest_zero_gc=unverified\ncompiler_execution=not-authorized\n";
+      std::cout.flush();
+      return 0;
+    }
     auto optimization = oresforge::cli::parse_optimization_options(argc, argv);
     argc = static_cast<int>(optimization.positional.size());
     argv = optimization.positional.data();
     const bool alloc_asm = argc == 4 && std::string(argv[1]) == "emit-alloc-asm";
     oresforge::cli::enforce_optimization_support(optimization, alloc_asm);
+    if(argc==4 && (std::string_view(argv[1])=="emit-checked-i32-asm-v1" ||
+                   std::string_view(argv[1])=="emit-static-checked-i32-asm-v1")) {
+      if(oresforge::parse_arch(argv[2])!=oresforge::Arch::X86_64)
+        throw std::runtime_error("E_CHECKED_I32_SOURCE: x86_64 only");
+      const auto code=oresforge::checked_i32_native::compile(read_regular_source(argv[3],65536,"checked i32 source exceeds limit"),std::string_view(argv[1])=="emit-static-checked-i32-asm-v1");
+      std::cout<<code;std::cout.flush();return 0;
+    }
+    if(argc==4 && std::string_view(argv[1])=="--index-cfg-v1") {
+      if(!std::string_view(argv[2]).ends_with(".atto"))
+        throw std::runtime_error("CFG requires .atto source");
+      const auto receipt=oresforge::index_cfg::emit(read_file(argv[2]),argv[3]);
+      std::cout<<receipt;
+      std::cout.flush();
+      return 0;
+    }
+    if(argc==4 && std::string_view(argv[1])=="--index-facts-v1") {
+      const auto facts=oresforge::index_facts::emit(read_file(argv[2]),argv[3]);
+      std::cout<<facts;
+      std::cout.flush();
+      return 0;
+    }
+    // Internal host-only projection. The companion host adapter binds the
+    // source digest and logical unit to these compiler-issued declarations.
+    if (argc==3 && std::string(argv[1])=="index-declaration-rows-v1") {
+      const auto source=read_file(argv[2]);
+      const auto program=oresforge::index_facts::checked_declarations(source);
+      std::ostringstream rows;
+      for(const auto& fn:program.functions) {
+        rows<<"F\t"<<fn.name<<'\t'<<fn.parameters.size()<<'\t'
+            <<(fn.returns_bool?"bool":"int")<<'\n';
+        for(const auto& p:fn.parameters) {
+          rows<<"P\t"<<p<<'\n';
+        }
+      }
+      std::cout<<rows.str();
+      std::cout.flush();
+      return 0;
+    }
     if (argc == 3 && std::string(argv[1]) == "ir-alloc") {
       const auto model = oresforge::alloc_experiment::parse(read_file(argv[2]));
       std::cout << oresforge::alloc_experiment::dump_ir(model);
@@ -144,6 +231,25 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc==4 && (std::string(argv[1])=="emit-growing-array-asm-v1" || std::string(argv[1])=="emit-growing-array-host-backed-v1")) {
+      if(!std::string_view(argv[3]).ends_with(".atto"))throw std::runtime_error("E_SEQUENCE_PROFILE: expected .atto");
+      std::cout<<oresforge::growing_array_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]),std::string(argv[1])=="emit-growing-array-host-backed-v1");
+      std::cout.flush();return 0;
+    }
+    // Explicit bounded sequence guest lane; leave existing callable profile unchanged.
+    if (argc==4 && (std::string(argv[1])=="emit-sequence-asm" || std::string(argv[1])=="emit-sequence-heap32-asm-v1")) {
+      std::cout<<oresforge::sequence_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]),std::string(argv[1])=="emit-sequence-heap32-asm-v1");
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-stack-guarded-call-asm-v1") {
+      const auto arch=oresforge::parse_arch(argv[2]);
+      const auto program=oresforge::calls::parse(read_file(argv[3]));
+      const auto assembly=oresforge::calls::emit_stack_guarded_asm(program,arch);
+      std::cout<<assembly;
+      std::cout.flush();
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-call-asm") {
       const auto arch=oresforge::parse_arch(argv[2]);
       auto program=oresforge::calls::parse(read_file(argv[3]));
@@ -179,6 +285,27 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc==4 && std::string(argv[1])=="emit-actor-conditional-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::calls::parse(read_file(argv[3]));
+      std::cout<<oresforge::calls::emit_actor_conditional_asm(program,target);
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-actor-blocks-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::parse_runtime_source(read_file(argv[3]));
+      std::cout<<oresforge::emit_actor_blocks_asm(program,target);
+      std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-actor-leaf-asm") {
+      auto target=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::parse_runtime_source(read_file(argv[3]));
+      std::cout<<oresforge::emit_actor_leaf_asm(program,target);
+      std::cout.flush();
+      return 0;
+    }
     if (argc==4 && std::string(argv[1])=="emit-runtime-asm") {
       auto target=oresforge::parse_arch(argv[2]);
       auto program=oresforge::parse_runtime_source(read_file(argv[3]));
@@ -193,7 +320,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
