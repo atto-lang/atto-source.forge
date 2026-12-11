@@ -5,6 +5,7 @@
 #include "compiler/sequence_native.hpp"
 #include "compiler/growing_array_native.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
+#include "compiler/actor_subset.hpp"
 #include "compiler/call_native.hpp"
 #include "compiler/index_declarations_v1.hpp"
 #include "compiler/index_cfg_v1.hpp"
@@ -163,6 +164,47 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    // Explicit source-compiled actor handler profile, not general spawn/async.
+    if (argc==3 && std::string(argv[1])=="actor-ir") {
+      const auto program=oresforge::actors::compile(read_file(argv[2]));
+      std::cout<<oresforge::actors::dump_ir(program);
+      std::cout.flush();
+      return 0;
+    }
+    // Source-level actor spawn/send/reply bootstrap: bounded synchronous
+    // program profile. Never interpret unsupported actor syntax.
+    if (argc==3 && std::string(argv[1])=="run-actor-main") {
+      const auto program=oresforge::actors::compile(read_file(argv[2]));
+      const auto value=oresforge::actors::execute_main(program);
+      std::cout<<value<<'\n';
+      std::cout.flush();
+      return 0;
+    }
+    if (argc>=4 && std::string(argv[1])=="run-actor") {
+      const auto program=oresforge::actors::compile(read_file(argv[2]));
+      if (program.has_main)
+        throw std::invalid_argument("use run-actor-main for source-level actor main");
+      std::vector<std::int64_t> messages;
+      if (argc>1027) throw std::runtime_error("actor message budget exceeded");
+      messages.reserve(static_cast<std::size_t>(argc-3));
+      for (int i=3;i<argc;++i) {
+        const std::string_view text(argv[i]);
+        std::int64_t value=0;
+        const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+        if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size())
+          throw std::runtime_error("invalid actor i64 message");
+        messages.push_back(value);
+      }
+      oresforge::actors::ActorExecutionContext actor(program,1);
+      std::vector<std::int64_t> outputs;
+      outputs.reserve(messages.size());
+      for (const auto message: messages) outputs.push_back(actor.receive(message));
+      actor.stop();
+      // Do not publish any partial result after an actor turn fault.
+      for (const auto value: outputs) std::cout<<value<<'\n';
+      std::cout.flush();
+      return 0;
+    }
     // A separate stage-0 callable profile: true SysV native calls and lazy
     // runtime branches. Legacy scalar and runtime-entry modes remain intact.
     if (argc>=3 && (std::string(argv[1])=="run-calls" || std::string(argv[1])=="run-result-calls" || std::string(argv[1])=="run-option-calls" || std::string(argv[1])=="run-effect-calls")) {
@@ -278,7 +320,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores>\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
