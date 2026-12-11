@@ -135,7 +135,6 @@ class Compiler {
                 names.push_back(param);
             }while(eat(","));need(")");
         }
-        if(main&&!names.empty())reject("entry arity");
         need(":");need("int");need("{");
         params.clear();slots=0;
         out<<".Lrecover_fn_"<<count<<":\n  pushq %rbp\n  movq %rsp, %rbp\n  subq $32, %rsp\n";

@@ -3,6 +3,7 @@
 set -euo pipefail
 compiler=$(realpath "$1")
 fixtures=$(realpath "$2")
+oracle=$(realpath "$(dirname "$0")/check_typed_recovery_native_v1.py")
 test "$(git -C "$fixtures" rev-parse HEAD)" = 9b092f4281961405e9e1a872f73b35101ca471c8
 test "$(git -C "$fixtures" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb20237f71034b8357
 cd "$fixtures"
@@ -69,7 +70,7 @@ printf 'pub fnc main():int{try{return 9223372036854775808;%s\n' "$handler" > bad
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if wrong is type ArithmeticOverflowError{return 73;}else{throw err;}}finally{}}' > bad-binding.atto
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type Error{return 73;}else{throw err;}}finally{}}' > bad-category.atto
 printf '%s\n' 'pub fnc main():int{try{return 1+2;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw e;}}finally{return 0;}}' > bad-cleanup.atto
-printf 'pub fnc main(int a):int{try{return a+1;%s\n' "$handler" > bad-entry.atto
+printf 'pub fnc main(int a,int b,int c,int d,int e):int{try{return a+1;%s\n' "$handler" > bad-entry.atto
 printf 'pub fnc main():int{try{return 1+2;%s trailing\n' "$handler" > bad-trailing.atto
 printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{return 99;}fi}finally{}}' > bad-unmatched-return.atto
 printf '%s\n' 'pub fnc main():int{try{return 1/0;}catch(e){if e is type ArithmeticOverflowError{return 73;}else{throw other;}}finally{}}' > bad-rethrow-binding.atto
@@ -82,3 +83,15 @@ for source in bad-*.atto; do
     echo "FORGE_TYPED_RECOVERY_NEGATIVE_PASS $source"
 done
 echo "FORGE_SHARED_RECOVERY_NATIVE_PASS calls=$count invalid=11"
+
+# Dynamic profile: actual native shared object and the unchanged source fixture.
+test "$(git hash-object "$fixtures/nested.atto")" = b92d2d68301b6a492fbde9bcd9d902f2b43dc493
+test "$(git hash-object "$fixtures/check_wasm.mjs")" = bf35d54310f5a05f0e175fb7ebc5197c2c6d66a2
+"$compiler" --typed-overflow-recovery-v1 "$fixtures/nested.atto" > nested.s
+"$compiler" --typed-overflow-recovery-v1 "$fixtures/nested.atto" > repeat.s
+cmp nested.s repeat.s
+clang -c nested.s -o nested.o
+test -z "$(nm -u nested.o)"
+clang -shared -fPIC nested.o -o nested.so
+# The independent native oracle uses Python arbitrary-precision integers.
+python3 "$oracle" "$PWD/nested.so"
