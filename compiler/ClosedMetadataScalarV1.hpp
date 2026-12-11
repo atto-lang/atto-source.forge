@@ -229,5 +229,5 @@ public:
         return out;
     }
 };
-inline std::string lower(std::string_view source,bool forge){return Lowerer(source,forge?8u:16u).lower(forge);}
+inline std::string lower(std::string_view source,bool forge){return Lowerer(source,16u).lower(forge);}
 }
