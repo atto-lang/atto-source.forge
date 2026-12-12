@@ -69,11 +69,13 @@ struct Plan {
     const auto start = checked_add(p.offset, *displacement);
     if (!start || *start % p.alignment != 0) return std::nullopt;
     const auto end = checked_add(*start, p.bytes);
-    if (!end || *end > allocation_bytes) return std::nullopt;
+    if (!end || occupied_bytes > allocation_bytes || *end > occupied_bytes) return std::nullopt;
     return start;
   }
 
   std::uint32_t tile_lanes = 1;
+  // End of the last physical segment, excluding allocator trailing padding.
+  std::uint64_t occupied_bytes = 0;
 
  private:
   static std::optional<std::uint64_t> checked_add(
@@ -170,6 +172,7 @@ struct Plan {
     const auto bytes = checked_mul(*stride, rows);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = *bytes;
   } else if (kind == Kind::soa) {
     for (const auto& field : fields) {
       const auto start = align_up(cursor, field.alignment);
@@ -184,6 +187,7 @@ struct Plan {
     const auto bytes = align_up(cursor, plan.allocation_alignment);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = cursor;
   } else {
     for (const auto& field : fields) {
       const auto start = align_up(cursor, field.alignment);
@@ -205,6 +209,7 @@ struct Plan {
     const auto bytes = checked_mul(*stride, tile_count);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = *bytes;
   }
 
   if (plan.allocation_bytes > max_bytes ||
