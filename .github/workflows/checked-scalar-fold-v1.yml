@@ -1,0 +1,28 @@
+name: Checked scalar folding reference
+on:
+  pull_request:
+    paths:
+      - 'compiler/checked_scalar_fold.hpp'
+      - 'compiler/ir.*'
+      - 'tests/checked_scalar_fold_v1.cpp'
+      - '.github/workflows/checked-scalar-fold-v1.yml'
+permissions:
+  contents: read
+jobs:
+  checked-fold:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          for opt in -O0 -O2; do
+            g++ -std=c++20 "$opt" -Wall -Wextra -Wconversion -Werror -I. compiler/ir.cpp tests/checked_scalar_fold_v1.cpp -o "$RUNNER_TEMP/fold"
+            "$RUNNER_TEMP/fold"
+          done
+          g++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all -I. compiler/ir.cpp tests/checked_scalar_fold_v1.cpp -o "$RUNNER_TEMP/fold-san"
+          "$RUNNER_TEMP/fold-san"
