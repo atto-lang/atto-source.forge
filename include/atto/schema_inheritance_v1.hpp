@@ -41,6 +41,7 @@ inline std::map<std::string, Effective> compose(const std::vector<Declaration>& 
   for (const auto& d : declarations) {
     if (!identifier(d.name) || kinds.contains(d.name) || !schemas.emplace(d.name,&d).second)
       throw std::invalid_argument("invalid declaration");
+    if (d.fields.size()>256) throw std::invalid_argument("field budget");
     index(plain_fields(d.fields));
     std::set<std::string> ids;
     for (const auto& f : d.fields) if (!identifier(f.id) || !ids.insert(f.id).second)
