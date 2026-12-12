@@ -20,7 +20,7 @@ void run(const std::vector<FieldSpec>& fields,std::uint64_t n,Kind kind,std::uin
     else if(kind==Kind::soa){for(std::size_t f=0;f<fields.size();++f){pad(fields[f].alignment);for(std::uint64_t r=0;r<n;++r)cell(r,f);}}
     else{for(std::uint64_t t=0;t<(n+lanes-1)/lanes;++t){for(std::size_t f=0;f<fields.size();++f)for(std::uint32_t l=0;l<lanes;++l)cell(t*lanes+l,f);pad(a);}}
     const auto extent=cursor;pad(a);if(cursor!=extent)++padding;
-    require(p->allocation_bytes==cursor&&p->allocation_alignment==a);
+    require(p->allocation_bytes==cursor&&p->occupied_bytes==extent&&p->allocation_alignment==a);
     require(!p->field_offset(0,n)&&!p->field_offset(fields.size(),0));
     if(cursor){
         require(make_plan(fields,n,kind,lanes,cursor,cursor).has_value());
@@ -47,6 +47,12 @@ int main(){
         const auto p=make_plan(shape,5,Kind::aosoa,w);require(bool(p)==expected);
         if(expected)++admitted;else ++denied;
     }
+    auto padded=make_plan({{8,8},{1,1}},1,Kind::soa);
+    require(padded && padded->occupied_bytes==9 && padded->allocation_bytes==16);
+    padded->fields[1].offset=9;
+    require(!padded->field_offset(1,0));
+    padded->occupied_bytes=17;
+    require(!padded->field_offset(0,0));
     require(cases==3900&&admitted==11&&denied==1015);
     std::cout<<"FORGE_LAYOUT_PASS cases="<<cases<<" cells="<<cells<<" quotas="<<quotas<<" trailing_padding="<<padding<<" admitted="<<admitted<<" denied="<<denied<<'\n';
 }
