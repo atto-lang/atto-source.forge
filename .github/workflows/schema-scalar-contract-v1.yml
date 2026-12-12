@@ -5,6 +5,11 @@ on:
       - 'include/atto/schema_scalar_contract_v1.hpp'
       - 'include/atto/schema_inheritance_v1.hpp'
       - 'include/atto/schema_scalar_ir_v1.hpp'
+      - 'include/atto/schema_source_v1.hpp'
+      - 'include/atto/scalar_lexer.hpp'
+      - 'include/atto/portable_unicode_identifier.hpp'
+      - 'contracts/unicode/generated/xid17.hpp'
+      - 'tests/schema_source_v1.cpp'
       - 'tests/schema_inheritance_v1.cpp'
       - 'tests/schema_scalar_*_v1.cpp'
       - 'tests/schema_contract_mutations_v1.py'
@@ -35,7 +40,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           "$CXX" --version
-          for test in schema_scalar_contract_v1 schema_scalar_product_v1 schema_inheritance_v1 schema_scalar_ir_v1; do
+          for test in schema_scalar_contract_v1 schema_scalar_product_v1 schema_inheritance_v1 schema_scalar_ir_v1 schema_source_v1; do
             "$CXX" -std=c++20 "$OPT" -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude "tests/$test.cpp" -o "/tmp/$test"
             "/tmp/$test"
           done
