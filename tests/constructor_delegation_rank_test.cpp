@@ -9,7 +9,7 @@ static std::size_t power(std::size_t base, std::size_t exp) {
 }
 int main() {
     std::size_t graphs=0, vectors=0, valid=0;
-    for (std::size_t n=1;n<=4;++n) {
+    for (std::size_t n=1;n<=5;++n) {
         for (std::size_t graph=0;graph<power(n+1,n);++graph) {
             ++graphs; auto code=graph; std::vector<Edge> edges(n);
             for(auto& e:edges) { auto digit=code%(n+1);code/=n+1;if(digit)e=digit-1; }
@@ -40,7 +40,7 @@ int main() {
             }
         }
     }
-    check(graphs==700 && vectors==161766 && valid==145);
+    check(graphs==8476 && vectors==24461766 && valid==1441);
     for(std::size_t n=1;n<=64;++n) {
         std::vector<Edge> chain(n);
         for(std::size_t i=1;i<n;++i)chain[i]=i-1;
@@ -50,9 +50,13 @@ int main() {
         check(certify(chain,out)==Error::cycle);
         check(out.count==old.count && out.ranks==old.ranks);
     }
-    Certificate out{};
+    Certificate out{}; out.count=77; out.ranks.fill(201);
+    const auto unchanged=out;
     check(certify(std::vector<Edge>(65),out)==Error::size);
+    check(out.count==unchanged.count && out.ranks==unchanged.ranks);
     check(certify(std::vector<Edge>{Edge{1}},out)==Error::edge);
+    check(out.count==unchanged.count && out.ranks==unchanged.ranks);
     check(certify(std::vector<Edge>{},out)==Error::size);
+    check(out.count==unchanged.count && out.ranks==unchanged.ranks);
     std::cout<<"FORGE_CONSTRUCTOR_RANK_PASS graphs="<<graphs<<" vectors="<<vectors<<" valid="<<valid<<" max_rank=63\n";
 }
