@@ -4,6 +4,9 @@ on:
     paths:
       - 'runtime/protocol_session_ledger_v1.hpp'
       - 'tests/protocol_session_ledger_v1_*.cpp'
+      - 'tests/concurrent.inc'
+      - 'tests/protocol_session_ledger_v1_capacity_race.cpp'
+      - 'tests/protocol_session_capacity_identity_matrix.inc'
       - '.github/workflows/par-session-ledger-host-v1.yml'
   workflow_dispatch:
 permissions:
@@ -32,7 +35,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='%H %T'
-          for path in runtime/protocol_session_ledger_v1.hpp tests/protocol_session_ledger_v1_test.cpp tests/protocol_session_ledger_v1_race.cpp; do
+          for path in runtime/protocol_session_ledger_v1.hpp tests/protocol_session_ledger_v1_test.cpp tests/protocol_session_ledger_v1_race.cpp tests/protocol_session_capacity_identity_matrix.inc tests/concurrent.inc tests/protocol_session_ledger_v1_capacity_race.cpp; do
             test "$(git rev-parse "HEAD:$path")" = "$(git hash-object --no-filters "$path")"
           done
       - name: Compile and execute host ledger refinement and races
@@ -41,7 +44,7 @@ jobs:
           FLAGS: ${{ matrix.flags }}
         run: |
           set -euo pipefail
-          for t in test race; do
+          for t in test race capacity_race; do
             "$CXX" -std=c++20 $FLAGS -Wall -Wextra -Wpedantic -Werror -pthread -I . "tests/protocol_session_ledger_v1_${t}.cpp" -o "/tmp/forge-ledger-$t"
             "/tmp/forge-ledger-$t"
           done
