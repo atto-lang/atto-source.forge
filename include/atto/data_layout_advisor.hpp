@@ -76,7 +76,7 @@ struct Decision {
       if (fixed_lanes != 0) return std::nullopt;
       return Decision{Kind::soa, 1, Reason::fixed_contract, false};
     case Contract::fixed_aosoa:
-      if (fixed_lanes < 2 || fixed_lanes > target.max_lanes || !std::has_single_bit(fixed_lanes))
+      if (fixed_lanes > target.max_lanes || !std::has_single_bit(fixed_lanes))
         return std::nullopt;
       return Decision{Kind::aosoa, fixed_lanes, Reason::fixed_contract, false};
     case Contract::infer:
