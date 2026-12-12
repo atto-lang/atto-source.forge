@@ -4,6 +4,7 @@ on:
     paths:
       - 'include/atto/schema_scalar_contract_v1.hpp'
       - 'tests/schema_scalar_*_v1.cpp'
+      - 'tests/schema_contract_mutations_v1.py'
       - '.github/workflows/schema-scalar-contract-v1.yml'
   workflow_dispatch:
 permissions:
@@ -35,3 +36,6 @@ jobs:
             "$CXX" -std=c++20 "$OPT" -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude "tests/$test.cpp" -o "/tmp/$test"
             "/tmp/$test"
           done
+      - name: Detect deliberately weakened checks
+        if: matrix.compiler == 'g++' && matrix.optimization == '-O2'
+        run: python3 tests/schema_contract_mutations_v1.py
