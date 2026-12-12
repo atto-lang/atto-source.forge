@@ -40,14 +40,32 @@ inline Error certify(std::span<const Edge> edges, Certificate& out) {
     for (const auto e : edges) if (e && *e >= n) return Error::edge;
     Certificate candidate{};
     candidate.count = n;
+    // Each vertex transitions unseen -> visiting -> certified once. Reuse
+    // a certified suffix instead of walking it again for each predecessor.
+    enum class Visit : std::uint8_t { unseen, visiting, certified };
+    std::array<Visit, max_constructors> visits{};
+    std::array<std::size_t, max_constructors> path{};
     for (std::size_t start = 0; start < n; ++start) {
         auto current = start;
-        std::size_t distance = 0;
-        while (edges[current]) {
-            if (++distance >= n) return Error::cycle;
+        std::size_t length = 0;
+        while (visits[current] != Visit::certified) {
+            if (visits[current] == Visit::visiting) return Error::cycle;
+            visits[current] = Visit::visiting;
+            if (!edges[current]) {
+                candidate.ranks[current] = 0;
+                visits[current] = Visit::certified;
+                break;
+            }
+            path[length++] = current;
             current = *edges[current];
         }
-        candidate.ranks[start] = static_cast<std::uint8_t>(distance);
+        auto rank = static_cast<unsigned>(candidate.ranks[current]);
+        while (length != 0) {
+            const auto vertex = path[--length];
+            if (++rank >= n) return Error::rank;
+            candidate.ranks[vertex] = static_cast<std::uint8_t>(rank);
+            visits[vertex] = Visit::certified;
+        }
     }
     const auto result = validate(edges, std::span(candidate.ranks).first(n));
     if (result == Error::none) out = candidate;
