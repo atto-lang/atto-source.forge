@@ -40,7 +40,23 @@ int main(){
   const auto fixed_tile = advise(
       shape, AccessProfile{99, 1}, avx2, Contract::fixed_aosoa, 4);
   assert(fixed_tile && fixed_tile->kind == advisor::Kind::aosoa && fixed_tile->lanes == 4);
-  assert(!advise(shape, AccessProfile{}, avx2, Contract::fixed_aosoa, 1));
+  // Explicit AoSoA(1) is a valid ABI layout even when no vectorization is possible.
+  // Only inferred tiling requires at least two lanes.
+  for (std::uint32_t cap = 1; cap <= 256; ++cap) {
+    for (std::uint32_t lanes = 0; lanes <= 1025; ++lanes) {
+      const auto fixed = advise(shape, AccessProfile{99, 1}, Target{0, cap},
+                                Contract::fixed_aosoa, lanes);
+      const bool expected = lanes != 0 && lanes <= cap &&
+                            (lanes & (lanes - 1)) == 0;
+      assert(bool(fixed) == expected);
+      if (fixed) {
+        assert(fixed->kind == advisor::Kind::aosoa && fixed->lanes == lanes);
+        assert(fixed->reason == Reason::fixed_contract && !fixed->profile_used);
+      }
+    }
+    const auto inferred = advise(shape, AccessProfile{1, 99}, Target{4, cap});
+    assert(inferred && inferred->kind == advisor::Kind::soa && inferred->lanes == 1);
+  }
   assert(!advise(shape, AccessProfile{}, avx2, Contract::fixed_soa, 4));
   assert(!advise(Shape{0, 32, 4, 8, 3}, AccessProfile{1, 1}, avx2));
   assert(!advise(Shape{100, 32, 4, 8, 9}, AccessProfile{1, 1}, avx2));
