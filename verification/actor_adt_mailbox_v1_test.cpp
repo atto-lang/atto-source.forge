@@ -28,6 +28,61 @@ int main(){
   deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
   auto fresh=a.restart();deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
   check(a.try_send(fresh,x),"restart admission");check(a.receive()==x,"new incarnation delivery");
+  {
+    using Status=ActorAdtMailboxV1::PollStatus;
+    ActorAdtMailboxV1 typed(7,2,30), foreign(7,2,30);
+    auto old=typed.ref();
+    check(std::get<Status>(typed.poll(old))==Status::OpenEmpty,"open empty");
+    check(typed.try_send(old,Wire::None{}),"typed send");
+    check(std::get<Status>(typed.poll(foreign.ref()))==Status::Stale,"foreign poll");
+    check(typed.queued()==1,"foreign poll changed queue");
+    check(std::get<Value>(typed.poll(old))==Value{Wire::None{}},"typed None");
+    check(typed.try_send(old,Wire::SomeOk{42}),"queued for discard");
+    typed.close();
+    check(std::get<Status>(typed.poll(old))==Status::Closed,"closed");
+    auto next=typed.restart();
+    check(typed.try_send(next,Wire::SomeOk{43}),"new send");
+    check(std::get<Status>(typed.poll(old))==Status::Stale,"stale poll");
+    check(std::get<Value>(typed.poll(next))==Value{Wire::SomeOk{43}},"replacement delivery");
+    check(std::get<Status>(typed.poll(next))==Status::OpenEmpty,"replacement empty");
+  }
+  // Graceful closure must preserve the FIFO, reject admission, and fence restart.
+  {
+    using Status=ActorAdtMailboxV1::PollStatus;
+    ActorAdtMailboxV1 graceful(8,3,33);
+    auto old=graceful.ref();
+    deny<std::logic_error>([&]{(void)graceful.restart_drained();});
+    check(graceful.try_send(old,Wire::SomeOk{17}),"graceful send");
+    check(graceful.try_send(old,Wire::None{}),"graceful None");
+    check(graceful.try_send(old,Wire::SomeErr{"é"}),"graceful error");
+    graceful.close_graceful();graceful.close_graceful();
+    deny<std::runtime_error>([&]{(void)graceful.try_send(old,Wire::None{});});
+    deny<std::logic_error>([&]{(void)graceful.restart_drained();});
+    check(graceful.queued()==3,"close or rejected restart lost DATA");
+    check(std::get<Value>(graceful.poll(old))==Value{Wire::SomeOk{17}},"graceful FIFO");
+    check(std::get<Value>(graceful.poll(old))==Value{Wire::None{}},"graceful None");
+    check(std::get<Value>(graceful.poll(old))==Value{Wire::SomeErr{"é"}},"graceful error");
+    check(std::get<Status>(graceful.poll(old))==Status::Closed,"closed drained");
+    check(graceful.abort()==0,"empty abort");
+    auto next=graceful.restart_drained();
+    check(std::get<Status>(graceful.poll(old))==Status::Stale,"retired generation");
+    check(graceful.try_send(next,Wire::SomeOk{9}),"replacement admission");
+    check(std::get<Value>(graceful.poll(next))==Value{Wire::SomeOk{9}},"replacement DATA");
+  }
+  // Competing aborts must account for each discarded record exactly once.
+  for(int i=0;i<64;++i){
+    ActorAdtMailboxV1 forced(9,2,22);auto old=forced.ref();
+    check(forced.try_send(old,Wire::None{}),"abort None");
+    check(forced.try_send(old,Wire::SomeOk{7}),"abort Ok");
+    forced.close_graceful();
+    std::size_t x=0,y=0;
+    std::thread first([&]{x=forced.abort();}),second([&]{y=forced.abort();});
+    first.join();second.join();
+    check(x+y==2&&forced.queued()==0,"abort conservation");
+    auto next=forced.restart_drained();
+    check(std::get<ActorAdtMailboxV1::PollStatus>(forced.poll(old))==ActorAdtMailboxV1::PollStatus::Stale,"abort old reference");
+    check(forced.try_send(next,Wire::SomeOk{7})&&forced.try_send(next,Wire::None{}),"abort refunds bytes");
+  }
   ActorAdtMailboxV1 c(2,1,7);auto cr=c.ref();
   check(!c.try_send(cr,y),"byte capacity");check(c.try_send(cr,x),"capacity unchanged");
   check(c.receive()==x,"none distinct from empty queue");
