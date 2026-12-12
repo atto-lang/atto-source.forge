@@ -89,21 +89,36 @@ Mailbox::PollOutcome Mailbox::poll(const ActorRef& expected) {
   std::scoped_lock lock(mutex_);
   if (expected.id!=id_ || expected.generation!=generation_ ||
       expected.authority_!=authority_) return PollStatus::Stale;
-  if (closed_) return PollStatus::Closed;
-  if (queue_.empty()) return PollStatus::OpenEmpty;
+  if (queue_.empty()) return closed_ ? PollStatus::Closed : PollStatus::OpenEmpty;
   auto value=std::move(queue_.front());
   queued_bytes_-=value.size();
   queue_.pop_front();
   return value;
 }
-void Mailbox::close() {
+void Mailbox::close_graceful() {
   std::scoped_lock lock(mutex_);
   closed_=true;
+}
+std::size_t Mailbox::abort() {
+  std::scoped_lock lock(mutex_);
+  closed_=true;
+  const auto discarded=queue_.size();
   discard_queued(queue_);
   queued_bytes_=0;
+  return discarded;
+}
+void Mailbox::close() { (void)abort(); }
+ActorRef Mailbox::restart_drained() {
+  std::scoped_lock lock(mutex_);
+  if (!closed_ || !queue_.empty())
+    throw std::logic_error("restart requires closed and drained mailbox");
+  return restart_locked();
 }
 ActorRef Mailbox::restart() {
   std::scoped_lock lock(mutex_);
+  return restart_locked();
+}
+ActorRef Mailbox::restart_locked() {
   if (generation_==std::numeric_limits<std::uint64_t>::max())
     throw std::overflow_error("generation exhausted");
   // Allocate first: allocation failure leaves the old incarnation untouched.
