@@ -34,5 +34,20 @@ int main() {
   for(int i=0;i<256;++i){auto n="f"+std::to_string(i);many+="optional nullable i64 "+n+"; ";many_ids.push_back({n,n});}
   check(!inspect_schema_source(many+"end","u","user",many_ids).empty());
   many+="i64 extra; ";many_ids.push_back({"extra","extra"});reject([&]{inspect_schema_source(many+"end","u","user",many_ids);});
-  std::cout<<checks<<" source checks; 256 ordered profiles through exact repository lexer\n";
+  // Independent finite grammar oracle: only empty, optional, nullable,
+  // and optional-then-nullable sequences are valid, for every scalar kind.
+  unsigned sequences=0, admitted=0;
+  for(const auto* type:{"bool","i64","string","bytes"})for(unsigned len=0;len<=4;++len)for(unsigned bits=0;bits<(1u<<len);++bits){
+    std::string modifiers;
+    for(unsigned i=0;i<len;++i)modifiers+=((bits>>i)&1u)?"nullable ":"optional ";
+    bool expect=len<=1||(len==2&&bits==2);
+    bool actual=false;
+    try{inspect_schema_source("define schema user as "+modifiers+type+" age; end","u","user",{{"a","age"}});actual=true;}catch(const std::invalid_argument&){}
+    check(actual==expect);++sequences;if(actual)++admitted;
+  }
+  check(sequences==124&&admitted==16);
+  const std::string at_limit=source+std::string(16384-source.size(),' ');
+  check(parse(at_limit)==expected);
+  reject([&]{parse(at_limit+" ");});
+  std::cout<<checks<<" source checks; 256 ordered profiles; "<<sequences<<" modifier sequences, "<<admitted<<" admitted\n";
 }
