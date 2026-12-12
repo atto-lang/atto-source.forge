@@ -1594,7 +1594,7 @@ endif()
 add_test(NAME simd_pair_sum_test COMMAND simd_pair_sum_test)
 set_tests_properties(simd_pair_sum_test PROPERTIES TIMEOUT 120)
 
-add_executable(simd_pair_sum_test-scalar tests/simd_pair_sum_test-scalar.cpp)
+add_executable(simd_pair_sum_test-scalar tests/simd_pair_sum_test.cpp)
 target_link_libraries(simd_pair_sum_test-scalar PRIVATE atto_forge_checked_i64 Threads::Threads)
 if(MSVC)
   target_compile_options(simd_pair_sum_test-scalar PRIVATE /fp:strict /UNDEBUG)
