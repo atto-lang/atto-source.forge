@@ -31,7 +31,10 @@ public:
         return Wire::decode(*frame);
     }
     std::size_t queued() const { return mailbox_.queued(); }
+    void close_graceful() { mailbox_.close_graceful(); }
+    std::size_t abort() { return mailbox_.abort(); }
     void close() { mailbox_.close(); }
+    ActorRef restart_drained() { return mailbox_.restart_drained(); }
     ActorRef restart() { return mailbox_.restart(); }
 private:
     Mailbox mailbox_;
