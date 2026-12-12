@@ -1,4 +1,5 @@
 #include "runtime/ActorAdtMailboxV1.hpp"
+#include "actor_mailbox_concurrent_history_v1.hpp"
 #include <iostream>
 #include <thread>
 #include <atomic>
@@ -8,6 +9,41 @@ using Wire=ActorAdtMailboxV1::Wire;
 using Value=Wire::Value;
 void check(bool ok,const char* why){if(!ok)throw std::logic_error(why);}
 template<class E,class F>void deny(F f){try{f();}catch(const E&){return;}throw std::logic_error("expected rejection");}
+namespace history = atto_mailbox_history_v1;
+struct NativeHistoryAdapter {
+  ActorAdtMailboxV1 box{1,2,30};
+  oresforge::runtime::ActorRef expected=box.ref();
+  history::Outcome execute(history::Input in){
+    using history::Kind;using history::Op;
+    switch(in.op){
+    case Op::Send:
+      try{return {box.try_send(expected,Wire::SomeOk{in.value})?Kind::Ok:Kind::Full};}
+      catch(const std::runtime_error& e){if(std::string(e.what())=="closed or stale actor")return {Kind::Closed};throw;}
+    case Op::Poll:{
+      const auto out=box.poll(expected);
+      if(const auto* v=std::get_if<Value>(&out))return {Kind::Message,static_cast<int>(std::get<Wire::SomeOk>(*v).value)};
+      const auto status=std::get<ActorAdtMailboxV1::PollStatus>(out);
+      history::require(status!=ActorAdtMailboxV1::PollStatus::Stale,"unexpected stale reference");
+      return {status==ActorAdtMailboxV1::PollStatus::Closed?Kind::Closed:Kind::Empty};
+    }
+    case Op::Close:box.close_graceful();return {Kind::Ok};
+    case Op::Abort:return {Kind::Discarded,static_cast<int>(box.abort())};
+    }
+    throw std::logic_error("unknown history operation");
+  }
+  history::State drain_state(){
+    history::State s;
+    for(unsigned i=0;i<3;++i){
+      const auto out=execute({history::Op::Poll});
+      if(out.kind==history::Kind::Message){s.queue.push_back(out.value);continue;}
+      history::require(out.kind==history::Kind::Closed||out.kind==history::Kind::Empty,"invalid terminal observation");
+      s.closed=out.kind==history::Kind::Closed;
+      history::require(box.queued()==0,"native residual queue");
+      return s;
+    }
+    throw std::logic_error("native residual queue exceeded capacity");
+  }
+};
 int main(){
   ActorAdtMailboxV1 a(1,2,30),b(1,2,30);
   auto ref=a.ref();
@@ -97,5 +133,6 @@ int main(){
     check(n>=0&&n<256&&!seen[n],"duplicate or foreign payload");seen[n]=true;++received;
   }
   check(received==128&&raced.queued()==0,"delivery accounting");
+  history::run([]{return NativeHistoryAdapter{};});
   std::cout<<"FORGE_ADT_NATIVE_MAILBOX_PASS|concurrent_attempts=256|admitted=128|guest=no\n";
 }
