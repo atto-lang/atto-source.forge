@@ -67,6 +67,8 @@ Build the independent primitive tests with `cmake -S . -B build -DATTO_FORGE_SAN
 
 ## Repository ownership and contribution routing
 
+See [shared standard-library adoption](docs/SHARED_STDLIB_ADOPTION.md) for source ownership, pinned integration and this backend’s rollout.
+
 **Belongs here:** Independent Forge execution backend, native code generation, runtime ABI, actor/scheduler integration, AOT/JIT experiments and backend conformance receipts.
 
 **Belongs elsewhere:** Other backends' source and canonical language definitions belong in atto-source.* and atto-spec; common contracts belong in atto-common-source.
