@@ -50,6 +50,22 @@ int main() {
         check(certify(chain,out)==Error::cycle);
         check(out.count==old.count && out.ranks==old.ranks);
     }
+    // Traverse a reverse-index chain before any suffix is cached, then a
+    // long shared-tail family. Check the cycle failure publication boundary.
+    {
+        std::vector<Edge> reverse(64);
+        for (std::size_t i=0;i<63;++i) reverse[i]=i+1;
+        Certificate out{};
+        check(certify(reverse,out)==Error::none);
+        for(std::size_t i=0;i<64;++i) check(out.ranks[i]==63-i);
+        for(std::size_t i=0;i<32;++i) reverse[i]=32;
+        check(certify(reverse,out)==Error::none);
+        for(std::size_t i=0;i<32;++i) check(out.ranks[i]==32);
+        const auto previous=out;
+        reverse[63]=32;
+        check(certify(reverse,out)==Error::cycle);
+        check(out.count==previous.count && out.ranks==previous.ranks);
+    }
     Certificate out{}; out.count=77; out.ranks.fill(201);
     const auto unchanged=out;
     check(certify(std::vector<Edge>(65),out)==Error::size);
