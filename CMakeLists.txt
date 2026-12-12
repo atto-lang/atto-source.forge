@@ -1607,6 +1607,13 @@ else()
 endif()
 add_test(NAME simd_pair_sum_test-scalar COMMAND simd_pair_sum_test-scalar)
 set_tests_properties(simd_pair_sum_test-scalar PROPERTIES TIMEOUT 120)
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang|AppleClang" AND UNIX)
+    add_test(NAME fixed_tree_strict_fp_compile
+        COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/strict_fp_compile.sh"
+            "${CMAKE_CXX_COMPILER}" "${CMAKE_CURRENT_SOURCE_DIR}/include" "atto/simd_pair_sum.hpp")
+    set_tests_properties(fixed_tree_strict_fp_compile PROPERTIES TIMEOUT 60)
+endif()
 target_compile_definitions(simd_pair_sum_test-scalar PRIVATE ATTO_PAIR_SUM_SCALAR_ONLY)
 
 add_executable(pointer_local_typed_test tests/pointer_local_typed.cpp)
