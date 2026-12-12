@@ -32,6 +32,25 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if (argc>1 && std::string_view(argv[1])=="--permission-check=runtime") {
+    if (argc!=4 || std::string_view(argv[2])!="--check" ||
+        std::string_view(argv[3]).starts_with("-") ||
+        !std::string_view(argv[3]).ends_with(".atto")) {
+      std::cerr<<"E_ARGS: check transport requires exactly one .atto input\n";
+      return 2;
+    }
+    try {
+      // Existing stage-0 check semantics: evaluate bounded, pure, closed
+      // constant IR to check arithmetic; no runtime or actor entry, no output.
+      const auto program=oresforge::parse_source(read_file(argv[3]));
+      (void)oresforge::interpret(program);
+      return 0;
+    } catch (const std::exception& e) {
+      // Legacy errors do not distinguish unsupported from semantic rejection.
+      std::cerr<<"oresforge: "<<e.what()<<'\n';
+      return 2;
+    }
+  }
   if(argc>1 && std::string_view(argv[1])=="--typed-overflow-recovery-v1"){
     if(argc!=3){std::cerr<<"E_TYPED_OVERFLOW_V1: expected one source path\n";return 2;}
     try{
