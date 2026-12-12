@@ -28,6 +28,24 @@ int main(){
   deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
   auto fresh=a.restart();deny<std::runtime_error>([&]{(void)a.try_send(ref,x);});
   check(a.try_send(fresh,x),"restart admission");check(a.receive()==x,"new incarnation delivery");
+  {
+    using Status=ActorAdtMailboxV1::PollStatus;
+    ActorAdtMailboxV1 typed(7,2,30), foreign(7,2,30);
+    auto old=typed.ref();
+    check(std::get<Status>(typed.poll(old))==Status::OpenEmpty,"open empty");
+    check(typed.try_send(old,Wire::None{}),"typed send");
+    check(std::get<Status>(typed.poll(foreign.ref()))==Status::Stale,"foreign poll");
+    check(typed.queued()==1,"foreign poll changed queue");
+    check(std::get<Value>(typed.poll(old))==Value{Wire::None{}},"typed None");
+    check(typed.try_send(old,Wire::SomeOk{42}),"queued for discard");
+    typed.close();
+    check(std::get<Status>(typed.poll(old))==Status::Closed,"closed");
+    auto next=typed.restart();
+    check(typed.try_send(next,Wire::SomeOk{43}),"new send");
+    check(std::get<Status>(typed.poll(old))==Status::Stale,"stale poll");
+    check(std::get<Value>(typed.poll(next))==Value{Wire::SomeOk{43}},"replacement delivery");
+    check(std::get<Status>(typed.poll(next))==Status::OpenEmpty,"replacement empty");
+  }
   ActorAdtMailboxV1 c(2,1,7);auto cr=c.ref();
   check(!c.try_send(cr,y),"byte capacity");check(c.try_send(cr,x),"capacity unchanged");
   check(c.receive()==x,"none distinct from empty queue");

@@ -7,6 +7,7 @@
 #include <memory>
 #include <span>
 #include <vector>
+#include <variant>
 #include <utility>
 #include "runtime/TenantIsolationAdmission.hpp"
 namespace oresforge::runtime {
@@ -44,6 +45,10 @@ class Mailbox {
   // This is a host-native admission primitive, not guest Result lowering.
   [[nodiscard]] bool try_send(ActorRef,std::span<const std::uint8_t>);
   void send(ActorRef,std::span<const std::uint8_t>);
+  enum class PollStatus { OpenEmpty, Closed, Stale };
+  using PollOutcome = std::variant<std::vector<std::uint8_t>, PollStatus>;
+  // Host-only, generation-pinned dequeue. Not a processing receipt.
+  [[nodiscard]] PollOutcome poll(const ActorRef& expected);
   std::optional<std::vector<std::uint8_t>> receive();
   void close();
   ActorRef restart();

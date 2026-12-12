@@ -85,6 +85,17 @@ std::optional<std::vector<std::uint8_t>> Mailbox::receive() {
   queue_.pop_front();
   return value;
 }
+Mailbox::PollOutcome Mailbox::poll(const ActorRef& expected) {
+  std::scoped_lock lock(mutex_);
+  if (expected.id!=id_ || expected.generation!=generation_ ||
+      expected.authority_!=authority_) return PollStatus::Stale;
+  if (closed_) return PollStatus::Closed;
+  if (queue_.empty()) return PollStatus::OpenEmpty;
+  auto value=std::move(queue_.front());
+  queued_bytes_-=value.size();
+  queue_.pop_front();
+  return value;
+}
 void Mailbox::close() {
   std::scoped_lock lock(mutex_);
   closed_=true;

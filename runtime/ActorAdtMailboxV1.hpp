@@ -18,6 +18,13 @@ public:
         auto frame=Wire::encode(value);
         return mailbox_.try_send(dest,frame);
     }
+    using PollStatus = Mailbox::PollStatus;
+    using PollOutcome = std::variant<Value, PollStatus>;
+    [[nodiscard]] PollOutcome poll(const ActorRef& expected) {
+        auto result=mailbox_.poll(expected);
+        if(auto* status=std::get_if<PollStatus>(&result)) return *status;
+        return Wire::decode(std::get<std::vector<std::uint8_t>>(result));
+    }
     std::optional<Value> receive() {
         auto frame=mailbox_.receive();
         if (!frame) return std::nullopt;
