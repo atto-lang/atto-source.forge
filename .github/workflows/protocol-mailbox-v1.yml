@@ -1,0 +1,27 @@
+name: Forge protocol mailbox composition (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['runtime/ProtocolMailboxV1.hpp','runtime/protocol_session_ledger_v1.hpp','runtime/actor.cpp','runtime/actor.hpp','verification/protocol_mailbox_v1_test.cpp','.github/workflows/protocol-mailbox-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run native protocol mailbox composition
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I . runtime/actor.cpp verification/protocol_mailbox_v1_test.cpp -o /tmp/protocol
+          timeout 120 /tmp/protocol

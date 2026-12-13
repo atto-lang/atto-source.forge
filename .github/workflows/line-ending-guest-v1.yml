@@ -3,6 +3,7 @@ on:
   pull_request:
     paths:
       - 'compiler/**'
+      - 'tools/forge_scalar.cpp'
       - 'include/**'
       - 'CMakeLists.txt'
       - 'tests/fixtures/line-ending-guest-v1.json'
@@ -14,6 +15,10 @@ jobs:
   parity:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [forge_scalar, oresforge]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -22,14 +27,26 @@ jobs:
       - name: Verify exact source and build compiler
         env:
           EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          COMPILER: ${{ matrix.compiler }}
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object tests/fixtures/line-ending-guest-v1.json)" = 8502f060767c510d3552545a8110489fc63c76dc
-          cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
-          cmake --build build --target oresforge -j2
+          case "$COMPILER" in
+            forge_scalar)
+              mkdir -p build
+              c++ -std=c++20 -O2 -Iinclude tools/forge_scalar.cpp -o build/forge_scalar
+              ;;
+            oresforge)
+              cmake -S . -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+              cmake --build build --target oresforge -j2
+              ;;
+            *) exit 1;;
+          esac
       - name: Compile and execute native guests at O0 and O2
+        env:
+          COMPILER: ${{ matrix.compiler }}
         run: |
           set -euo pipefail
-          node tests/line-ending-guest-v1.mjs build/oresforge c++ | tee "$RUNNER_TEMP/line-ending-receipt"
+          node tests/line-ending-guest-v1.mjs "build/$COMPILER" c++ | tee "$RUNNER_TEMP/line-ending-receipt"
           grep -Fxq '{"positive":18,"negative":3}' "$RUNNER_TEMP/line-ending-receipt"

@@ -180,9 +180,15 @@ int main() {
     reject_guest(R"atto(pub fnc helper(): int { return `unreachable`; }
                        pub fnc main(): int { return 42; })atto",
                  "STRING_BACKEND_UNSUPPORTED");
+    reject_guest("pub fnc main(): int { return |'raw'|; }",
+                 "STRING_BACKEND_UNSUPPORTED");
+    reject_guest("pub fnc main(): int { return ||'wrong'|; }",
+                 "E_UNTERMINATED_RAW_STRING");
+    reject_guest("pub fnc main(): int { return "+std::string(33,'|')+"'x'; }",
+                 "E_RAW_FENCE_LIMIT");
     std::cout<<"FORGE_QUOTED_TEMPLATE_GRAMMAR_PASS positive="<<positives
              <<" negative="<<negatives
-             <<" guest_positive=2 guest_negative=6 fuzz=24000 unicode_fuzz=30000\n";
+             <<" guest_positive=2 guest_negative=9 fuzz=24000 unicode_fuzz=30000\n";
     return 0;
   }catch(const std::exception& e){
     std::cerr<<"FORGE_QUOTED_TEMPLATE_GRAMMAR_FAIL "<<e.what()<<"\n";

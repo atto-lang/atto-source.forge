@@ -1,0 +1,31 @@
+name: Hardware mailbox scalar predicates (Forge native)
+on:
+  push:
+    branches: [parity/hardware-mailbox-native-20261210]
+  pull_request:
+    paths:
+      - tests/fixtures/hardware-mailbox-predicate-v1.json
+      - tests/hardware-mailbox-predicate-native.mjs
+      - .github/workflows/hardware-mailbox-predicate.yml
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact source and native guest matrix
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          c++ --version
+          c++ -std=c++20 -O2 -Iinclude tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          ATTO_FORGE_SCALAR="$RUNNER_TEMP/forge_scalar" node tests/hardware-mailbox-predicate-native.mjs
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

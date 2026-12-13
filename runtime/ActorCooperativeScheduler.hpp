@@ -41,6 +41,8 @@ struct ActorSchedulingPolicyV1 {
 };
 template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler final {
   using Coverage = coverage_v1::SchedulerLifecycle<CoverageCapacity>;
+  // Default absence is a stable empty value, not a moved temporary optional.
+  static inline const std::optional<oreslang::runtime::SharedSpaceGate> no_shared_space_{};
  public:
   using Handler = std::function<void(ActorStackDomain&, std::span<const std::uint8_t>,
                                      std::uint64_t&)>;
@@ -49,8 +51,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       ActorSchedulingPolicyV1 policy = {},
       coverage_v1::Digest coverage_map = {}, coverage_v1::Digest coverage_session = {},
       ActorMemoryAggregateBudgetV1& aggregate = ActorMemoryAggregateBudgetV1::process(),
-      std::optional<oreslang::runtime::SharedSpaceGate> shared_space = std::nullopt)
-      : owner_(), dispatch_(std::move(shared_space)), actor_limit_(actor_limit),
+      const std::optional<oreslang::runtime::SharedSpaceGate>& shared_space = no_shared_space_)
+      : owner_(), dispatch_(shared_space), actor_limit_(actor_limit),
         aggregate_(aggregate), coverage_(coverage_map, coverage_session) {
     if (!actor_limit || actor_limit > 65536)
       throw std::invalid_argument("invalid scheduler actor quota");
@@ -157,12 +159,23 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
           (void)actor.stack.start_task([&actor](ActorStackDomain& domain) {
             std::uint64_t processed = 0; // lives on the guarded actor stack
             while (!actor.stopping) {
-              auto message = actor.mailbox.receive();
-              if (message) {
+              auto outcome = actor.mailbox.poll_delivery(actor.mailbox.ref());
+              if (auto* message = std::get_if<Mailbox::Delivery>(&outcome)) {
+                // The receipt lives on the resumable stack. Handler-local
+                // destructors run before this catch/ACK, even on cancellation.
+                // Trusted handlers must not retain the borrowed span beyond
+                // their invocation or start unfenced external operations.
                 actor.in_handler=true;
                 if constexpr (CoverageCapacity != 0)
                   Coverage::template hit<coverage_v1::Event::Enter>(actor.coverage_bank);
-                actor.handler(domain, *message, processed);
+                try {
+                  actor.handler(domain, message->value(), processed);
+                } catch (...) {
+                  if (!message->acknowledge_released()) std::terminate();
+                  actor.in_handler=false;
+                  throw;
+                }
+                if (!message->acknowledge_released()) std::terminate();
                 if constexpr (CoverageCapacity != 0)
                   Coverage::template hit<coverage_v1::Event::Return>(actor.coverage_bank);
                 actor.in_handler=false;
@@ -288,6 +301,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     if (actor.draining) return;
     actor.accepting = false;
     actor.draining = true;
+    actor.mailbox.close_graceful();
     ready(actor);
   }
 
@@ -384,6 +398,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     // stop rejects a running/suspended continuation. Counters live in Actor,
     // not its scrubbed stack. Only after successful stop publish the receipt,
     // and only then erase the actor/bank. A failed stop cannot qualify.
+    if (!actor.mailbox.ready_for_physical_retirement())
+      throw std::logic_error("actor retirement blocked by physical mailbox debt");
     actor.stack.stop();
     purge_ready(actor.id);
     if constexpr (CoverageCapacity != 0) coverage_.retire(actor.id, actor.coverage_bank);
