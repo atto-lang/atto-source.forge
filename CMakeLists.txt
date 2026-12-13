@@ -1558,6 +1558,13 @@ target_link_libraries(dual_reservation_ledger_test PRIVATE Threads::Threads)
 add_test(NAME dual_reservation_ledger_test COMMAND dual_reservation_ledger_test)
 set_tests_properties(dual_reservation_ledger_test PROPERTIES TIMEOUT 60)
 
+add_executable(owned_reservation_test verification/owned_reservation_test.cpp)
+target_include_directories(owned_reservation_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/runtime")
+target_compile_features(owned_reservation_test PRIVATE cxx_std_20)
+target_link_libraries(owned_reservation_test PRIVATE Threads::Threads)
+add_test(NAME owned_reservation_test COMMAND owned_reservation_test)
+set_tests_properties(owned_reservation_test PROPERTIES TIMEOUT 60)
+
 find_package(Threads REQUIRED)
 add_executable(parallel_layout_kernel_test tests/parallel_layout_kernel.cpp)
 target_link_libraries(parallel_layout_kernel_test PRIVATE atto_forge_checked_i64 Threads::Threads)
