@@ -53,7 +53,9 @@ int main() {
         try { (void)b.dispatch_one([](auto)->std::type_index{throw std::runtime_error("handler fault");}); }
         catch(const std::runtime_error& e){fault=std::string(e.what())=="handler fault";}
         check(fault && b.outstanding_deliveries()==0 && b.cancel(f.pending)==C::rejected);
+        auto unused=b.open();check(bool(unused));
         b.stop();b.stop();
+        check(!b.abort(unused) && !b.complete(unused));
         check(b.ready_for_physical_retirement() && !b.open());
         check(b.dispatch_one([](auto){return std::type_index(typeid(int));}).status==D::closed);
         ++cases;
@@ -93,6 +95,18 @@ int main() {
         foreign.stop();check(foreign.ready_for_physical_retirement());
         ++cases;
     }
+    // STOP revokes terminal successors even if not explicitly completed.
+    {
+        Box b(3,2,1,"start","done",3,100,graph());
+        auto a=b.submit(b.open(),"go",{});
+        check(a.status==A::admitted);
+        auto other=b.submit(b.open(),"go",{});
+        check(other.status==A::admitted); // Forge empty DATA charges a slot, zero bytes.
+        auto done=b.dispatch_one([](auto msg){check(msg.empty());return std::type_index(typeid(int));});
+        check(done.status==D::delivered);
+        b.stop();check(!b.complete(done.successor) && b.ready_for_physical_retirement());
+        check(b.cancel(other.pending)==C::rejected);
+    }
     check(cases==192);
-    std::cout<<"PASS Forge protocol mailbox composition cases=192 HOST_ONLY\n";
+    std::cout<<"PASS Forge protocol mailbox composition cases=193 HOST_ONLY\n";
 }
