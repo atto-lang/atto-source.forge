@@ -29,7 +29,7 @@ int main() {
         auto done=b.dispatch_one([&](auto msg) {
             check(msg.size()==2 && msg[0]==7 && msg[1]==9);
             check(b.outstanding_deliveries()==1);
-            check(b.dispatch_one([](auto){return typeid(int);}).status==D::busy);
+            check(b.dispatch_one([](auto){return std::type_index(typeid(int));}).status==D::busy);
             auto another=b.open();check(bool(another));
             check(b.submit(another,"go",{}).status==A::not_admitted);
             return std::type_index(typeid(int));
