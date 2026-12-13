@@ -35,6 +35,10 @@ class Mailbox {
           bool untrusted=false);
   // No concurrent calls may outlive mailbox destruction.
   ~Mailbox() noexcept;
+  Mailbox(const Mailbox&) = delete;
+  Mailbox& operator=(const Mailbox&) = delete;
+  Mailbox(Mailbox&&) = delete;
+  Mailbox& operator=(Mailbox&&) = delete;
   ActorRef ref() const;
   bool authorizes(const ActorRef& owner) const;
   // Hold mailbox-generation authority through a trusted native byte operation.
