@@ -2523,6 +2523,12 @@ if(BUILD_TESTING)
     target_compile_options(oresforge_constructor_rank_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
   endif()
   add_test(NAME forge_constructor_rank_host_only COMMAND oresforge_constructor_rank_test)
+  add_executable(oresforge_constructor_init_reference tests/constructor_initialization_reference_test.cpp)
+  target_compile_features(oresforge_constructor_init_reference PRIVATE cxx_std_17)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_constructor_init_reference PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_constructor_init_host_only COMMAND oresforge_constructor_init_reference)
 endif()
 
 # Exact wire-size boundaries through the actual checked CFG exporter API.
