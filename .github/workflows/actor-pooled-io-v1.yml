@@ -4,6 +4,7 @@ on:
     paths:
       - 'runtime/ActorPooledIoV1.hpp'
       - 'verification/actor_pooled_io_v1_test.cpp'
+      - 'verification/actor_pooled_composition_test.cpp'
       - 'runtime/ActorRetirementLedgerV1.hpp'
       - '.github/workflows/actor-pooled-io-v1.yml'
   workflow_dispatch:
@@ -30,3 +31,5 @@ jobs:
           set -euo pipefail
           "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime verification/actor_pooled_io_v1_test.cpp -o "$RUNNER_TEMP/test"
           timeout 35 "$RUNNER_TEMP/test"
+          "$CXX" -std=c++17 -O1 -g -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -Iruntime verification/actor_pooled_composition_test.cpp -o "$RUNNER_TEMP/composed"
+          timeout 90 "$RUNNER_TEMP/composed"
