@@ -34,11 +34,11 @@ public:
     }
     bool complete(const H& h) {
         std::lock_guard lock(gate_);
-        return ledger_.complete(h);
+        return !stopped_ && ledger_.complete(h);
     }
     bool abort(const H& h) {
         std::lock_guard lock(gate_);
-        return ledger_.abort(h);
+        return !stopped_ && ledger_.abort(h);
     }
     Submission submit(const H& h, const std::string& request,
                       std::span<const std::uint8_t> payload) {
@@ -89,6 +89,7 @@ public:
     // An already acquired handler remains physically charged until it exits.
     void stop() {
         std::lock_guard lock(gate_);
+        if(stopped_) return;
         stopped_=true;
         for(auto& entry:queued_) if(!entry.cancelled) {
             if(ledger_.cancel_outcome(entry.pending)==Cancellation::rejected) std::terminate();
@@ -100,6 +101,9 @@ public:
             if(ledger_.cancel_outcome(active_)==Cancellation::rejected) std::terminate();
             active_cancelled_=true;
         }
+        // No new generation is exposed: STOP permanently seals this bridge.
+        // Revoke idle and terminal owned session handles as well as pending work.
+        (void)ledger_.restart();
     }
     bool ready_for_physical_retirement() const {
         std::lock_guard lock(gate_);
