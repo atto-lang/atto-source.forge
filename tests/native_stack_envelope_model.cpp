@@ -10,7 +10,7 @@ void visit(const std::vector<Frame>& graph, std::size_t id, unsigned depth,
            std::size_t accumulated, std::size_t& peak) {
     if (!depth) { peak = std::max(peak, accumulated + 8); return; }
     const auto& f = graph.at(id);
-    const auto raw = (f.nodes + 9) * 8;
+    const auto raw = (f.nodes + (f.args > 8 ? f.args : 8) + 1) * 8;
     const auto frame = raw + ((16 - raw % 16) % 16) + 16;
     accumulated += frame;
     peak = std::max(peak, accumulated);
@@ -30,7 +30,7 @@ int main() {
                 std::vector<Frame> g;
                 for (unsigned i = 0; i < 3; ++i) {
                     Frame f{(sizes & (1u << i)) ? 256u : 4u,
-                            (args & (1u << i)) ? 8u : 0u, {}};
+                            (args & (1u << i)) ? 16u : 0u, {}};
                     for (unsigned j = 0; j < 3; ++j)
                         if (edges & (1u << (i * 3 + j))) f.calls.push_back(j);
                     g.push_back(f);
@@ -46,6 +46,13 @@ int main() {
             }
     require(graph_count == 32768 && cases == 393216);
     require(bound({Frame{256, 8, {0}}}, 0) == 278568);
+    require(bound({Frame{256, 16, {0}}}, 0) == 294952);
+    for (std::size_t argc = 0; argc <= 16; ++argc) {
+        const std::vector<Frame> g{{1,0,{1}}, {256,argc,{}}};
+        std::size_t expected = 0;
+        visit(g, 0, 2, 32, expected);
+        require(bound(g, 0, 2) == expected);
+    }
     require(bound({Frame{1, 0, {}}}, 0) == 128);
     require(bound({Frame{4, 0, {0}}}, 0) == 16424);
     // Exercise the full supported function, node, argument and depth bounds.
@@ -72,7 +79,7 @@ int main() {
         throw std::runtime_error("invalid graph accepted");
     };
     reject({}, 0, 1); reject({Frame{0,0,{}}},0,1);
-    reject({Frame{257,0,{}}},0,1); reject({Frame{1,9,{}}},0,1);
+    reject({Frame{257,0,{}}},0,1); reject({Frame{1,17,{}}},0,1);
     reject({Frame{1,0,{1}}},0,1); reject({Frame{1,0,{0,0}}},0,1);
     reject({Frame{1,0,{}}},1,1); reject({Frame{1,0,{}}},0,0);
     reject({Frame{1,0,{}}},0,129);

@@ -31,7 +31,8 @@ constexpr std::size_t kMaxMatcherNodesPerFunction = 512;
 constexpr std::size_t kMaxDepth = 128;
 constexpr std::size_t kMaxStackDepth = 128;
 constexpr std::size_t kEntryArgs = 4;
-constexpr std::size_t kInternalArgs = 8;
+constexpr std::size_t kInternalArgs = stack_envelope::max_args;
+static_assert(kEntryArgs == stack_envelope::register_args);
 constexpr std::size_t kMaxEvalSteps = 200000;
 using atto::forge::scalar::unicode_at;
 using atto::forge::scalar::portable_name_start;
@@ -1713,8 +1714,13 @@ struct Native {
   std::size_t label=0;
   std::string effect_target=".Lores_return_effect";
   std::string variant_target=".Lores_return_variant";
+  // Per-function parameter reservation keeps the <=8 argument frame ABI unchanged.
+  std::size_t parameter_slots = stack_envelope::minimum_parameter_slots;
+  std::string depth_slot() const {
+    return "-" + std::to_string(8u*(parameter_slots+1u)) + "(%rbp)";
+  }
   std::string value_slot(int id) const {
-    return "-"+std::to_string(8u*(static_cast<std::size_t>(id)+kInternalArgs+2u))+"(%rbp)";
+    return "-"+std::to_string(8u*(static_cast<std::size_t>(id)+parameter_slots+2u))+"(%rbp)";
   }
   std::string parameter_slot(int id) const {
     return "-"+std::to_string(8u*(static_cast<std::size_t>(id)+1u))+"(%rbp)";
@@ -1844,7 +1850,7 @@ struct Native {
       }
       for (std::size_t i=0;i<std::min(count,kEntryArgs);++i)
         load_actual(i,argument_reg(i));
-      out<<"  movq -72(%rbp), %r8\n"
+      out<<"  movq "<<depth_slot()<<", %r8\n"
          <<"  addq $1, %r8\n"
          <<"  call "<<symbol(static_cast<std::size_t>(n.callee))<<"\n";
       if(stack_bytes)out<<"  addq $"<<stack_bytes<<", %rsp\n";
@@ -1959,7 +1965,8 @@ struct Native {
   }
   void emit_function(std::size_t i) {
       const auto& fn=program.functions[i];
-      const std::size_t slots=kInternalArgs+1u+fn.nodes.size();
+      parameter_slots=stack_envelope::parameter_slots(fn.parameters.size());
+      const std::size_t slots=parameter_slots+1u+fn.nodes.size();
       const std::size_t bytes=((slots*8u+15u)/16u)*16u;
       if(partitioned)out<<".globl "<<symbol(i)<<"\n.hidden "<<symbol(i)<<"\n.type "<<symbol(i)<<", @function\n";
       out<<symbol(i)<<":\n"
@@ -1971,7 +1978,7 @@ struct Native {
         out<<"  movq "<<argument_reg(arg)<<", "<<parameter_slot(static_cast<int>(arg))<<"\n";
       for (std::size_t arg=kEntryArgs;arg<fn.parameters.size();++arg)
         out<<"  movq "<<16u+(arg-kEntryArgs)*8u<<"(%rbp), %rax\n  movq %rax, "<<parameter_slot(static_cast<int>(arg))<<"\n";
-      out<<"  movq %r8, -72(%rbp)\n";
+      out<<"  movq %r8, "<<depth_slot()<<"\n";
       emit_node(fn,fn.result);
       if(!fn.returns_scalar_option) out<<"  xorl %edx, %edx\n";
       out<<"  xorl %r9d, %r9d\n  leave\n  ret\n";

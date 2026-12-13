@@ -25,6 +25,12 @@ int main() {
     const auto wide = parse("fnc f(int a,int b,int c,int d,int e,int f,int g,int h):int{return a;} fnc main():int{return f(42,0,0,0,0,0,0,0);}");
     require(native_stack_envelope(wide) == 320);
     require(interpret(wide,{}) == 42);
+    const auto wide16 = parse("fnc f(int p0,int p1,int p2,int p3,int p4,int p5,int p6,int p7,int p8,int p9,int p10,int p11,int p12,int p13,int p14,int p15):int{return p8+p15;} fnc main():int{return f(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16);}");
+    require(interpret(wide16,{}) == 25);
+    const auto asm16 = emit_asm(wide16,oresforge::Arch::X86_64);
+    require(asm16.find("movq %r8, -136(%rbp)") != std::string::npos);
+    require(asm16.find("subq $96, %rsp") != std::string::npos);
+    require(native_stack_envelope(wide16) > native_stack_envelope(wide));
     const auto recursive = parse("fnc f(int n):int{if n eq 0 then return 42; fi return f(n-1);} fnc main():int{return f(2);}");
     const auto peak = native_stack_envelope(recursive);
     require(peak > native_stack_envelope(pair) && peak <= 278568);
