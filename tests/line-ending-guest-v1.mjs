@@ -15,19 +15,24 @@ function invoke(exe,args){
   assert.ifError(r.error);assert.equal(r.signal,null,exe);
   return r;
 }
+const mode=process.argv[4]??'cpp';
+assert.ok(['cpp','asm'].includes(mode));
+const driver=join(scratch,'driver.cpp');
+if(mode==='asm')writeFileSync(driver,'#include <cstdint>\n#include <cstdio>\nextern "C" std::int64_t oresforge_entry();\nint main(){std::printf("%lld\\n",static_cast<long long>(oresforge_entry()));}\n');
 let positive=0,negative=0;
 try{
   for(const c of corpus.cases){
     assert.match(c.id,/^[a-z-]+$/);assert.match(c.sourceHex,/^(?:[0-7][0-9a-f])+$/);
-    const source=join(scratch,c.id+'.atto'),cpp=join(scratch,c.id+'.cpp');
+    const source=join(scratch,c.id+'.atto'),cpp=join(scratch,c.id+(mode==='cpp'?'.cpp':'.s'));
     writeFileSync(source,Buffer.from(c.sourceHex,'hex'));
-    const r=invoke(forge,[source,'-o',cpp]);
+    const r=invoke(forge,mode==='cpp'?[source,'-o',cpp]:['emit-asm','x86_64',source]);
     if(c.expected.kind==='return'){
       assert.equal(c.expected.value,42,c.id);assert.equal(r.status,0,c.id+' '+r.stderr);
+      if(mode==='asm'){assert.ok(r.stdout.trim(),c.id);assert.equal(r.stderr,'',c.id);writeFileSync(cpp,r.stdout);}
       assert.ok(existsSync(cpp),c.id);
       for(const opt of ['-O0','-O2']){
         const binary=join(scratch,c.id+opt);
-        const built=invoke(cxx,['-std=c++20','-Wall','-Wextra','-Werror',opt,'-I'+include,cpp,'-o',binary]);
+        const built=invoke(cxx,['-std=c++20','-Wall','-Wextra','-Werror',opt,'-I'+include,...(mode==='asm'?[driver]:[]),cpp,'-o',binary]);
         assert.equal(built.status,0,c.id+' '+built.stderr);
         const guest=invoke(binary,[]);
         assert.equal(guest.status,0,c.id);assert.equal(guest.stdout,'42\n',c.id);
@@ -35,7 +40,8 @@ try{
       }
     }else{
       assert.deepEqual(c.expected,{kind:'reject',phase:'compile'});
-      assert.equal(r.status,2,c.id);
+      assert.equal(r.status,mode==='cpp'?2:1,c.id);
+      if(mode==='asm')assert.equal(r.stdout,'',c.id);
       assert.match(r.stderr,/unterminated block comment|E_PARSE_LEXICAL/i,c.id);
       assert.equal(existsSync(cpp),false,c.id);negative++;
     }
