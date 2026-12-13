@@ -27,7 +27,7 @@ public:
                       std::size_t sessions, std::uint64_t limit,
                       const std::vector<Ledger::Rule>& rules)
         : ledger_(std::move(initial),std::move(terminal),sessions,limit,rules),
-          mailbox_(actor,messages,bytes), target_(mailbox_.ref()) {}
+          mailbox_(actor,messages,bytes,TenantIsolationMode::TrustedInProcess,false,MailboxByteCharge::MinimumOne), target_(mailbox_.ref()) {}
     H open() {
         std::lock_guard lock(gate_);
         return stopped_ ? H{} : ledger_.open();

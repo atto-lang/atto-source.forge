@@ -26,13 +26,15 @@ struct ActorRef {
       : id(id), generation(generation), authority_(std::move(authority)) {}
   friend class Mailbox;
 };
+enum class MailboxByteCharge { PayloadOnly, MinimumOne };
 class Mailbox {
   struct ReceiptState;
  public:
   Mailbox(std::uint64_t id,std::size_t capacity=1024,
           std::size_t byte_capacity=4*kMaxMessageBytes,
           TenantIsolationMode isolation=TenantIsolationMode::TrustedInProcess,
-          bool untrusted=false);
+          bool untrusted=false,
+          MailboxByteCharge byte_charge=MailboxByteCharge::PayloadOnly);
   // No concurrent calls may outlive mailbox destruction.
   ~Mailbox() noexcept;
   Mailbox(const Mailbox&) = delete;
@@ -69,10 +71,11 @@ class Mailbox {
     bool acknowledge_released();
    private:
     friend class Mailbox;
-    Delivery(std::shared_ptr<ReceiptState> state, std::vector<std::uint8_t>&& value) noexcept
-      : state_(std::move(state)), payload_(std::move(value)) {}
+    Delivery(std::shared_ptr<ReceiptState> state, std::vector<std::uint8_t>&& value, std::size_t charge) noexcept
+      : state_(std::move(state)), payload_(std::move(value)), charge_(charge) {}
     std::shared_ptr<ReceiptState> state_;
     std::vector<std::uint8_t> payload_;
+    std::size_t charge_;
   };
   using DeliveryOutcome = std::variant<Delivery, PollStatus>;
   [[nodiscard]] DeliveryOutcome poll_delivery(const ActorRef& expected);
@@ -90,6 +93,10 @@ class Mailbox {
   ActorRef restart_locked();
   const std::uint64_t id_;
   const std::size_t capacity_,byte_capacity_;
+  const MailboxByteCharge byte_charge_;
+  std::size_t charge(std::size_t payload) const noexcept {
+    return payload == 0 && byte_charge_ == MailboxByteCharge::MinimumOne ? 1 : payload;
+  }
   struct ReceiptState {
     std::mutex mutex;
     std::size_t count = 0, bytes = 0;

@@ -101,9 +101,18 @@ int main() {
         auto a=b.submit(b.open(),"go",{});
         check(a.status==A::admitted);
         auto other=b.submit(b.open(),"go",{});
-        check(other.status==A::admitted); // Forge empty DATA charges a slot, zero bytes.
-        auto done=b.dispatch_one([](auto msg){check(msg.empty());return std::type_index(typeid(int));});
+        check(other.status==A::not_admitted); // Protocol DATA charges at least one byte, as LLVM.
+        auto done=b.dispatch_one([&](auto msg){
+            check(msg.empty());
+            check(b.submit(b.open(),"go",{}).status==A::not_admitted);
+            return std::type_index(typeid(int));
+        });
         check(done.status==D::delivered);
+        auto queued=b.submit(b.open(),"go",{});check(queued.status==A::admitted);
+        check(b.cancel(queued.pending)==C::outcome_unknown);
+        check(b.submit(b.open(),"go",{}).status==A::not_admitted);
+        check(b.dispatch_one([](auto){throw std::runtime_error("cancelled handler must not run");return std::type_index(typeid(int));}).status==D::cancelled);
+        check(b.submit(b.open(),"go",{}).status==A::admitted);
         b.stop();check(!b.complete(done.successor) && b.ready_for_physical_retirement());
         check(b.cancel(other.pending)==C::rejected);
     }
