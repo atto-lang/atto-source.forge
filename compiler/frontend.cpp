@@ -3,6 +3,7 @@
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
+#include "compiler/raw_fence_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include <algorithm>
@@ -174,6 +175,19 @@ class Parser {
     const auto start=at_;
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
     auto c=static_cast<unsigned char>(source_[at_]);
+    // Admit raw fences only in narrow value-start contexts. Stage-0 cannot
+    // lower String values, so never reinterpret an admitted raw fence as operators.
+    if (c=='|' && (tok_.kind==Kind::End || tok_.text=="return" ||
+        tok_.text=="=" || tok_.text==":=" || tok_.text=="(" || tok_.text==",")) {
+      const auto raw=source_syntax::scan_raw_fence(source_,start);
+      using Status=source_syntax::RawFenceStatus;
+      if(raw.status==Status::limit)
+        throw std::runtime_error("E_RAW_FENCE_LIMIT at byte "+std::to_string(start));
+      if(raw.status==Status::unterminated)
+        throw std::runtime_error("E_UNTERMINATED_RAW_STRING at byte "+std::to_string(start));
+      if(raw.status==Status::accepted)
+        throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: raw fence requires typed String IR at byte "+std::to_string(start));
+    }
     if (source_syntax::quote(static_cast<char>(c))) {
       at_=source_syntax::scan_quoted(source_,start);
       tok_={Kind::Quoted,source_.substr(start,at_-start),start};
