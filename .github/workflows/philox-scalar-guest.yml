@@ -1,0 +1,55 @@
+name: Canonical Philox Forge native guest
+on:
+  pull_request:
+    paths:
+      - 'src/**'
+      - 'CMakeLists.txt'
+      - 'tests/fixtures/philox-word-at-v1.atto'
+      - '.github/workflows/philox-scalar-guest.yml'
+  push:
+    branches: [test/philox-scalar-guest-v1]
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Build compiler and execute native guest
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse 'HEAD^{tree}'
+          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
+          cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+          sha256sum "$RUNNER_TEMP/build/oresforge"
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          "$RUNNER_TEMP/build/oresforge" emit-call-asm x86_64 "$PWD/tests/fixtures/philox-word-at-v1.atto" > "$work/guest.s"
+          test -s "$work/guest.s"
+          cat > "$work/driver.c" <<'EOF'
+          #include <stdint.h>
+          struct outcome { int64_t value; uint64_t tag,effect; };
+          extern void oresforge_entry_effect(struct outcome*);
+          int main(void) {
+              struct outcome o={0,1,1};
+              oresforge_entry_effect(&o);
+              return o.value!=42 || o.tag || o.effect;
+          }
+          EOF
+          cc -c "$work/guest.s" -o "$work/guest.o"
+          test -z "$(nm -u "$work/guest.o")"
+          for opt in 0 2; do
+            cc -std=c11 "-O$opt" "$work/driver.c" "$work/guest.o" -o "$work/guest-O$opt"
+            timeout 30s "$work/guest-O$opt"
+            sha256sum "$work/guest-O$opt"
+            echo "PHILOX_WORD_AT_GUEST_PASS cases=26 driver-O$opt"
+          done
+          git diff --exit-code HEAD --
