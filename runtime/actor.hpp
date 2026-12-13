@@ -27,6 +27,7 @@ struct ActorRef {
   friend class Mailbox;
 };
 class Mailbox {
+  struct ReceiptState;
  public:
   Mailbox(std::uint64_t id,std::size_t capacity=1024,
           std::size_t byte_capacity=4*kMaxMessageBytes,
@@ -34,6 +35,10 @@ class Mailbox {
           bool untrusted=false);
   // No concurrent calls may outlive mailbox destruction.
   ~Mailbox() noexcept;
+  Mailbox(const Mailbox&) = delete;
+  Mailbox& operator=(const Mailbox&) = delete;
+  Mailbox(Mailbox&&) = delete;
+  Mailbox& operator=(Mailbox&&) = delete;
   ActorRef ref() const;
   bool authorizes(const ActorRef& owner) const;
   // Hold mailbox-generation authority through a trusted native byte operation.
@@ -50,6 +55,30 @@ class Mailbox {
   // Host-only, generation-pinned dequeue. Not a processing receipt.
   [[nodiscard]] PollOutcome poll(const ActorRef& expected);
   std::optional<std::vector<std::uint8_t>> receive();
+  // Opt-in trusted host path: retain capacity through physical completion.
+  // Legacy receive/poll still transfer ownership immediately. A receipt is
+  // single-owner; callers must fence all borrows/devices before acknowledge.
+  class Delivery final {
+   public:
+    Delivery(Delivery&&) noexcept = default;
+    Delivery& operator=(Delivery&&) = delete;
+    Delivery(const Delivery&) = delete;
+    Delivery& operator=(const Delivery&) = delete;
+    ~Delivery() = default; // Dropping without ACK intentionally strands debt.
+    const std::vector<std::uint8_t>& value() const;
+    bool acknowledge_released();
+   private:
+    friend class Mailbox;
+    Delivery(std::shared_ptr<ReceiptState> state, std::vector<std::uint8_t>&& value) noexcept
+      : state_(std::move(state)), payload_(std::move(value)) {}
+    std::shared_ptr<ReceiptState> state_;
+    std::vector<std::uint8_t> payload_;
+  };
+  using DeliveryOutcome = std::variant<Delivery, PollStatus>;
+  [[nodiscard]] DeliveryOutcome poll_delivery(const ActorRef& expected);
+  std::size_t outstanding_deliveries() const;
+  std::size_t outstanding_delivery_bytes() const;
+  bool ready_for_physical_retirement() const;
   // Explicit lifecycle; legacy close/restart retain discard semantics.
   void close_graceful();
   std::size_t abort();
@@ -61,7 +90,11 @@ class Mailbox {
   ActorRef restart_locked();
   const std::uint64_t id_;
   const std::size_t capacity_,byte_capacity_;
-  mutable std::mutex mutex_;
+  struct ReceiptState {
+    std::mutex mutex;
+    std::size_t count = 0, bytes = 0;
+  };
+  std::shared_ptr<ReceiptState> receipts_;
   std::uint64_t generation_=1;
   std::shared_ptr<const CapabilityToken> authority_;
   std::size_t queued_bytes_=0;
