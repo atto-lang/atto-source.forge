@@ -15,7 +15,7 @@ const pins={
   "conformance/relational/query_range.atto": "ce2d82cb1bf6a278bcf83b364215f7705983bb43",
   "stdlib/core/query_key.atto": "9598b3416812fba835632dc1bc9f01e4437d48c1",
   "conformance/relational/query_key.atto": "d46d09c9c6a0a74b3e83282f3c385edf9b11973c",
-  "stdlib/core/query_index.atto": "b56cb7b9ec0e2119945c73fcecbcff352635cc52",
+  "stdlib/core/query_index.atto": "891e83254633213990d9c84f55888b91fa0bf5d3",
   "conformance/relational/query_index.atto": "d3afbd24266f7511578893dbc9382b6e7b61b6f7"
 };
 const cases=[["query_bounds","query"],["query_truth","truth"],["query_range","ranges"],["query_key","keys"],["query_index","index"]];
