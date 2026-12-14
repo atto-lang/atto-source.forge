@@ -46,9 +46,6 @@ FUNCTION_CASES = (
     ("named-legacy-formals",
      "fnc pair(a:int,b:int):int{return a*10+b;}"
      " fnc main():int{return pair(b:2,a:4);}", "42"),
-    ("named-mixed-separators",
-     "fnc pair(int a,int b):int{return a*10+b;}"
-     " fnc main():int{return pair(b=2,a:4);}", "42"),
     ("named-forward-reference",
      "fnc main():int{return pair(b:2,a:4);}"
      " fnc pair(int a,int b):int{return a*10+b;}", "42"),
@@ -101,9 +98,15 @@ FUNCTION_REJECTIONS = (
     ("named-pair-not-label",
      "fnc pair(int a,int b):int{return a*10+b;}"
      " fnc main():int{return pair(a:=4,b:2);}", "Pair or malformed label"),
-    ("named-mixed-duplicate",
+    ("named-equals-rejected",
      "fnc pair(int a,int b):int{return a*10+b;}"
-     " fnc main():int{return pair(a=4,a:2);}", "duplicate named argument"),
+     " fnc main():int{return pair(a=4,b:2);}", "E_CALL_LABEL_COLON"),
+    ("named-mixed-equals-rejected",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a:4,b /* gap */ =2);}", "E_CALL_LABEL_COLON"),
+    ("named-nested-equals-rejected",
+     "fnc id(int a):int{return a;}"
+     " fnc main():int{return id(a:id(a=42));}", "E_CALL_LABEL_COLON"),
     ("unicode-bool-int", "fnc main():int{val bool β=true; return β+1;}", "typed bool"),
     ("unicode-dead-rhs", "fnc main():int{if false && ¬1 then return 42; else return 0; fi}", "typed bool"),
     ("unicode-bool-postfix", "fnc main():int{val bool β=true; if β¬ then return 42; else return 0; fi}", "unexpected token"),
