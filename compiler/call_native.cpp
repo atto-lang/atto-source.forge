@@ -2627,6 +2627,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  if(observation_)observation_->prepare();
   const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
@@ -2648,6 +2649,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
+  if(observation_)observation_->commit(result);
   return result;
 }
 
