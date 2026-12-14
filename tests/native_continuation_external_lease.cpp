@@ -33,7 +33,35 @@ static void external_advance_close_race() {
     }
     std::cout << "FORGE_EXTERNAL_ADVANCE_STOP_PASS rounds=256\n";
 }
+static void held_execution_stop() {
+    for (int round=0; round<128; ++round) {
+        F f;
+        auto ticket=f.register_continuation(1);
+        auto external=f.try_retain_external(1);
+        require(external.valid());
+        std::barrier entered(2), release(2);
+        std::thread worker([&] {
+            auto execution=f.try_claim(ticket);
+            require(execution.valid());
+            entered.arrive_and_wait();
+            release.arrive_and_wait();
+            require(execution.close());
+        });
+        entered.arrive_and_wait();
+        require(f.close());
+        require(!f.retirement_ready() && !f.try_claim(ticket).valid());
+        require(!f.try_retain_external(1).valid());
+        auto snapshot=f.resource_snapshot();
+        require(snapshot.closed && snapshot.pending==0 && snapshot.executing==2 && snapshot.available==0);
+        require(external.close() && !f.retirement_ready());
+        release.arrive_and_wait();
+        worker.join();
+        require(f.retirement_ready() && f.resource_snapshot().available==2);
+    }
+    std::cout<<"FORGE_HELD_EXECUTION_STOP_PASS rounds=128\n";
+}
 int main() {
+    held_execution_stop();
     external_advance_close_race();
     F f;
     require(!f.try_retain_external(0).valid());
