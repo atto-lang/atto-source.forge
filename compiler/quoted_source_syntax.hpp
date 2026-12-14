@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include "compiler/pipe_template_text_v1.hpp"
 
 namespace oresforge::source_syntax {
 // Lexical boundary only. Typed String/template IR and guest execution remain
@@ -126,6 +127,8 @@ inline std::size_t interpolation(std::string_view s,std::size_t at,
       if(comments) fail("unterminated interpolation comment",start);
       continue;
     }
+    if(s[i]=='@' && atto::pipe_template_v1::opening_pipe(s,i)!=std::string_view::npos)
+      fail("E_PIPE_TEMPLATE_MIXED_NESTING_UNSUPPORTED",i);
     if(quote(s[i])) {has_code=true;i=quoted(s,i,depth+1,substitutions);continue;}
     if(s[i]=='{') {has_code=true;if(++braces>256)fail("interpolation brace limit",i);}
     else if(s[i]=='}') {
