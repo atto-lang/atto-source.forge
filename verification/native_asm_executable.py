@@ -27,6 +27,18 @@ CASES = (
 # Entire source programs exercising the PR #95 pure-function inliner.
 # The returned value is still *constant-folded* before emission.
 FUNCTION_CASES = (
+    ("named-dual-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b=2,a=4);}", "42"),
+    ("named-dual-reverse-mixed",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:2,a=4);}", "42"),
+    ("named-dual-comment-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b /* label gap */ =2,a:4);}", "42"),
+    ("named-dual-nested-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(b:pair(b=2,a:0),a=pair(b:4,a=0));}", "42"),
     ("named-reordered",
      "fnc pair(int a,int b):int{return a*10+b;}"
      " fnc main():int{return pair(b:2,a:4);}", "42"),
@@ -73,6 +85,21 @@ FUNCTION_CASES = (
      " fnc main():int{return twice(10)+twice(3);}", "26"),
 )
 FUNCTION_REJECTIONS = (
+    ("named-dual-duplicate-reverse",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a=4,a:2);}", "duplicate named argument"),
+    ("named-dual-positional-collision-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(4,a=2);}", "duplicate named argument"),
+    ("named-dual-unknown-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(z=2,a:4);}", "unknown named argument"),
+    ("named-dual-positional-after-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(a=4,2);}", "positional argument after named argument"),
+    ("named-dual-case-mismatch-equals",
+     "fnc pair(int a,int b):int{return a*10+b;}"
+     " fnc main():int{return pair(A=4,b:2);}", "unknown named argument"),
     ("named-duplicate-label",
      "fnc pair(int a,int b):int{return a*10+b;}"
      " fnc main():int{return pair(a:4,a:2);}", "duplicate named argument"),
@@ -196,7 +223,7 @@ def main():
             status, out, err = run([str(compiler), "run", str(source)], cwd=root)
             require((status, out, err) == (0, expected + "\n", ""),
                     "source interpreter mismatch in " + label)
-            if label == "named-reordered":
+            if label in ("named-reordered", "named-dual-equals", "named-dual-reverse-mixed", "named-dual-comment-equals"):
                 status, ir, err = run([str(compiler), "ir", str(source)], cwd=root)
                 require(status == 0 and err == "" and
                         ir.startswith("%0 = const.i64 2\n%1 = const.i64 4\n"),
