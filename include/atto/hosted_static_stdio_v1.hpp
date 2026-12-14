@@ -71,20 +71,33 @@ inline std::optional<std::string> compile(std::string_view source) {
   (void)word("pub");
   if(!word("fnc")||!word("main")||!eat(Kind::lparen)||!eat(Kind::rparen)||
      !eat(Kind::colon)||!word("int")||!eat(Kind::lbrace))return std::nullopt;
-  std::vector<std::string> records;
+  struct Record { std::string bytes; bool stderr_endpoint; };
+  std::vector<Record> records;
   std::size_t total=0;
-  while(word("stdio")){
+  bool dual_endpoint=false;
+  while(peek()=="stdio" || peek()=="process"){
+    const bool process=word("process");
+    if(!process && !word("stdio"))return std::nullopt;
     if(!eat(Kind::dot))return std::nullopt;
-    bool spaced=false,newline=false;
-    if(word("print")){}
+    bool spaced=false,newline=false,endpoint=false,stderr_endpoint=false;
+    if(process || peek()=="out" || peek()=="err"){
+      if(word(process?"stdout":"out")){}
+      else if(word(process?"stderr":"err"))stderr_endpoint=true;
+      else return std::nullopt;
+      if(!eat(Kind::dot)||!word("write_line"))return std::nullopt;
+      endpoint=newline=dual_endpoint=true;
+    }else if(word("print")){}
     else if(word("println"))newline=true;
     else if(word("log"))spaced=newline=true;
     else return std::nullopt;
     if(!eat(Kind::lparen))return std::nullopt;
+    // This closed lane admits a single string literal, not dynamic arguments
+    // or arbitrary endpoint objects. General checked parking stays unsupported.
+    if(endpoint && lex.tokens[at].kind!=Kind::quoted)return std::nullopt;
     std::string record;std::size_t count=0;
     if(!eat(Kind::rparen)){
       do{
-        if(count==32)return std::nullopt;
+        if(count==(endpoint?1u:32u))return std::nullopt;
         auto part=value();if(!part)return std::nullopt;
         if(count++ && spaced)record+=' ';
         record+=*part;
@@ -96,22 +109,32 @@ inline std::optional<std::string> compile(std::string_view source) {
     if(newline)record+='\n';
     if(record.size()>16384-total)return std::nullopt;
     total+=record.size();
-    if(!record.empty())records.push_back(std::move(record));
+    if(!record.empty())records.push_back({std::move(record),stderr_endpoint});
   }
+  if(dual_endpoint && records.size()>1024)return std::nullopt;
   if(!word("return"))return std::nullopt;
   const auto result=integer();
   if(!result||*result<0||*result>63||!eat(Kind::semicolon)||!eat(Kind::rbrace)||!eat(Kind::end))return std::nullopt;
-  // Host must explicitly supply this symbol and synchronously copy/admit all bytes.
-  // No direct stdout access; sink failure terminates instead of losing a record.
-  std::string code="#include <cstddef>\nextern \"C\" int atto_host_stdout_record(const unsigned char*, std::size_t);\nint main(){\n";
+  // Explicit host capability: admission must copy/own the complete record.
+  // Endpoint mode additionally requires an owner shutdown handoff. Existing
+  // display-only consumers retain their original ABI and failure behavior.
+  std::string code="#include <cstddef>\nextern \"C\" int atto_host_stdout_record(const unsigned char*, std::size_t);\n";
+  if(dual_endpoint){
+    code+="extern \"C\" int atto_host_stderr_record(const unsigned char*, std::size_t);\n";
+    code+="extern \"C\" int atto_host_stdio_shutdown(int);\n";
+  }
+  code+="int main(){\n";
   for(std::size_t i=0;i<records.size();++i){
     const auto name="record"+std::to_string(i);
     code+="static constexpr unsigned char "+name+"[]={";
-    for(unsigned char c:records[i])code+=std::to_string(static_cast<unsigned>(c))+",";
-    code+="};\nif(atto_host_stdout_record("+name+",sizeof "+name+")!=0)return 74;\n";
+    for(unsigned char c:records[i].bytes)code+=std::to_string(static_cast<unsigned>(c))+",";
+    const std::string sink=records[i].stderr_endpoint?"atto_host_stderr_record":"atto_host_stdout_record";
+    const std::string failure=dual_endpoint?"atto_host_stdio_shutdown(74)":"74";
+    code+="};\nif("+sink+"("+name+",sizeof "+name+")!=0)return "+failure+";\n";
     if(code.size()>65536)return std::nullopt;
   }
-  code+="return "+std::to_string(*result)+";\n}\n";
+  const auto status=std::to_string(*result);
+  code+="return "+(dual_endpoint?"atto_host_stdio_shutdown("+status+")":status)+";\n}\n";
   if(code.size()>65536)return std::nullopt;
   return code;
 }
