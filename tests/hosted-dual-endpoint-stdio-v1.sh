@@ -64,3 +64,42 @@ printf 'pub fnc main(): int { process.stdout.write_line("Hello"); process.stderr
 "$forge" --hosted-static-stdio-v1 "$work/aliases.atto" -o "$work/alias.cpp"
 cmp "$work/guest.cpp" "$work/alias.cpp"
 echo 'FORGE_DUAL_ENDPOINT_NEGATIVES_PASS count=8 aliases=2 missing_provider=1'
+
+# Real failing host descriptor. The test adapter must still drain the healthy
+# peer, preserve an existing nonzero result, and not mask failure as exit zero.
+printf 'pub fnc main(): int { stdio.out.write_line("Hello"); stdio.err.write_line("Diagnostic"); return 0; }\n' > "$work/zero.atto"
+"$forge" --hosted-static-stdio-v1 "$work/zero.atto" -o "$work/zero.cpp"
+"$cxx" -std=c++20 -Wall -Wextra -Werror -pedantic -O2 "$work/zero.cpp" "$work/provider.cpp" -o "$work/zero"
+if [[ -c /dev/full ]]; then
+  rc=0;timeout 10s "$work/zero" > /dev/full 2> "$work/err" || rc=$?
+  test "$rc" = 74;cmp "$work/expected-err" "$work/err"
+  rc=0;timeout 10s "$work/zero" > "$work/out" 2> /dev/full || rc=$?
+  test "$rc" = 74;cmp "$work/expected-out" "$work/out"
+  rc=0;timeout 10s "$work/guest" > /dev/full 2> "$work/err" || rc=$?
+  test "$rc" = 1;cmp "$work/expected-err" "$work/err"
+  rc=0;timeout 10s "$work/guest" > "$work/out" 2> /dev/full || rc=$?
+  test "$rc" = 1;cmp "$work/expected-out" "$work/out"
+  echo 'FORGE_DUAL_ENDPOINT_REAL_SINK_FAILURE_PASS cases=4'
+else
+  echo 'FORGE_DUAL_ENDPOINT_REAL_SINK_FAILURE_UNAVAILABLE'
+fi
+# Mixed aliases, empty line and NUL must preserve per-endpoint record ordering.
+cat > "$work/mixed.atto" <<'ATTO'
+pub fnc main(): int {
+  stdio.out.write_line("A");
+  process.stderr.write_line("B");
+  process.stdout.write_line("");
+  stdio.err.write_line("C");
+  stdio.out.write_line("\u0000é");
+  return 1;
+}
+ATTO
+"$forge" --hosted-static-stdio-v1 "$work/mixed.atto" -o "$work/mixed.cpp"
+"$cxx" -std=c++20 -Wall -Wextra -Werror -pedantic -O2 "$work/mixed.cpp" "$work/provider.cpp" -o "$work/mixed"
+rc=0;timeout 10s "$work/mixed" > "$work/out" 2> "$work/err" || rc=$?
+test "$rc" = 1
+printf 'A\n\n\000é\n' > "$work/expected-mixed-out"
+printf 'B\nC\n' > "$work/expected-mixed-err"
+cmp "$work/expected-mixed-out" "$work/out"
+cmp "$work/expected-mixed-err" "$work/err"
+echo 'FORGE_DUAL_ENDPOINT_MIXED_ALIAS_PASS'
