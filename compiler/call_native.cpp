@@ -2033,6 +2033,26 @@ struct Native {
     emit_tail();
     return out.str();
   }
+  // Shared status/out ABI. The fifth SysV argument is the output pointer.
+  // The verified scalar function has no parameters in this profile.
+  std::string build_portable_provider(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %r8\n"
+       <<"  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  cmpq $65537, %r9\n  je .Lportable_overflow\n"
+       <<"  cmpq $65538, %r9\n  je .Lportable_divzero\n"
+       <<"  testq %r9, %r9\n  jne .Lportable_invalid\n"
+       <<"  testq %rdx, %rdx\n  jne .Lportable_invalid\n"
+       <<"  movq %rax, (%r10)\n  xorl %eax, %eax\n  ret\n"
+       <<".Lportable_overflow:\n  movl $1, %eax\n  ret\n"
+       <<".Lportable_divzero:\n  movl $2, %eax\n  ret\n"
+       <<".Lportable_invalid:\n  movl $3, %eax\n  ret\n"
+       <<".size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build_qualified(std::string_view name) {
     out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
        <<name<<":\n  pushq %rdi\n"
@@ -2504,9 +2524,15 @@ static std::string qualified_provider_name(std::string_view package,
   name+="_forge_outcome0";
   return name;
 }
-std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
-    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
-  const auto name=qualified_provider_name(package,version,ns,decl,arch);
+static std::string emit_provider_impl(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch,bool portable) {
+  auto name=qualified_provider_name(package,version,ns,decl,arch);
+  if(portable){
+    constexpr std::string_view suffix="_forge_outcome0";
+    if(!name.ends_with(suffix))throw std::runtime_error("E_QUALIFIED_PROVIDER: ABI suffix");
+    name.resize(name.size()-suffix.size());
+    name+="_portable_i64a0";
+  }
   if(source.size()>4096||source.find('\0')!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
   const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
@@ -2525,7 +2551,15 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
   if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
      entry.returns_scalar_option||entry.returns_scalar_result)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
-  return Native{m}.build_qualified(name);
+  return portable?Native{m}.build_portable_provider(name):Native{m}.build_qualified(name);
+}
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,false);
+}
+std::string emit_portable_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,true);
 }
 
 std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
