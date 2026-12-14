@@ -4,6 +4,7 @@
 #include <thread>
 #include <string>
 #include <optional>
+#include <barrier>
 using namespace atto::host;
 void check(bool b){if(!b)throw std::logic_error("release invariant");}
 int main(){
@@ -35,6 +36,31 @@ int main(){
      l.emplace(2,1);auto h=l->begin_handler();{ActorPooledIoV1 w(p,*l,h);w.run([](auto&){});check(!w.settle([](auto&,auto e){check(!e);}));}
      l->finish_handler(h);l->close();p.close();check(p.release_storage()&&p.try_retire_after_storage_release(*l));
      l.reset();l.emplace(1);l->close();check(!p.try_retire_after_storage_release(*l)&&!l->stats().retired);}
+    // Concurrent successful admissions from distinct ledgers must make
+    // ownership mixed, independent of which constructor wins the race.
+    for(unsigned i=0;i<128;++i){
+        ActorIoBufferPoolV1 p(2,8);ActorRetirementLedgerV1 a(2,8),b(2,8);
+        auto h=a.begin_handler(),k=b.begin_handler();
+        std::barrier start(3),held(3),finish(3);
+        auto worker=[&](auto& l,const auto& ticket,unsigned char value){
+            start.arrive_and_wait();
+            ActorPooledIoV1 w(p,l,ticket);
+            w.run([&](auto& v){check(v[0]==0);v[0]=value;});
+            held.arrive_and_wait();finish.arrive_and_wait();
+            check(!w.settle([&](auto& v,auto e){check(!e&&v[0]==value);}));
+        };
+        auto first=std::async(std::launch::async,[&]{worker(a,h,31);});
+        auto second=std::async(std::launch::async,[&]{worker(b,k,73);});
+        start.arrive_and_wait();held.arrive_and_wait();
+        p.close();a.close();b.close();
+        const bool blocked=!p.release_storage()&&!p.try_retire_after_storage_release(a)&&!p.try_retire_after_storage_release(b);
+        finish.arrive_and_wait();first.get();second.get();check(blocked);
+        a.finish_handler(h);b.finish_handler(k);check(p.release_storage());
+        check(!p.try_retire_after_storage_release(a)&&!p.try_retire_after_storage_release(b));
+        check(!a.stats().retired&&!b.stats().retired);
+        check(a.try_retire()&&b.try_retire());
+    }
+    std::cout<<"NATIVE_POOL_CONCURRENT_ASSOCIATION_PASS|cases=128\\n";
     std::cout<<"NATIVE_POOL_ASSOCIATION_PASS|cases=128|aba=1\n";
     std::cout<<"NATIVE_POOL_RELEASE_PASS|cases=256\n";
 }

@@ -8,6 +8,25 @@ static std::string program(const std::string& expr) {
   return "pub fnc main(): int { return " + expr + "; }";
 }
 int main() {
+  // Nonterminal nested branches must converge on the same lazy continuation.
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return 1/0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 0 then if 1/0 == 0 then return 0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return 1/0; fi return 1/0;}",
+    "pub fnc main():int {if 1 == 0 then return 1/0; else if 0 == 1 then return 1/0; fi fi return 42;}"
+  }){const auto r=evaluate_source(source);if(!r.ok()||r.value!=42)return 1;}
+  if(evaluate_source("pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return 1/0;}").error!=EvalError::divide_by_zero)return 1;
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then return 42; fi return 1/0;}",
+    "pub fnc main():int {if 1 == 0 then return 1/0; fi return 42;}",
+    "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return 1/0;}",
+    "pub fnc pick(int x):int {if x == 1 then if x > 0 then return 42; fi return 0; fi return 3;} pub fnc main():int{return pick(1);}"
+  }){
+    const auto r=evaluate_source(source);
+    if(!r.ok()||r.value!=42)return 1;
+  }
+  const auto reached=evaluate_source("pub fnc main():int {if 1 == 0 then return 42; fi return 1/0;}");
+  if(reached.error!=EvalError::divide_by_zero)return 1;
   // Explicit sequence syntax, ordinary calls, prefix fault ordering.
   for(const auto* e:{"seq! (1,2,42)","(> 3,4,42)","seq! (42)",
       "seq! (1,seq! (2,42))","seq! (1,2)+40","(> 3,(> 4,5),42)",

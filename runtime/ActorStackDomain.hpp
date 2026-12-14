@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/OwnedVersionedLeftRightSnapshotV1.h"
 
 // Native Forge host-runtime substrate: Linux x86-64 only. This is NOT
 // isolation from malicious native code, source-actor lowering or self-hosting.
@@ -203,6 +204,16 @@ class ActorStackDomain final {
         throw std::logic_error("cooperation dispatch did not reset");
     }
     return result==CooperationBudget::Admission::Poll;
+  }
+  // Trusted host maintenance operation. Precharge one slot inspection
+  // and one possible fixed-size replica copy as separate operation units.
+  // charge_work may park or cancel BEFORE touching the store. The store
+  // is owned for the full callback lifetime; no reader lease crosses yield.
+  template<class T,std::size_t N>
+  [[nodiscard]] auto repair_metadata(oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>& store)
+      -> typename oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>::BudgetStep {
+    (void)charge_work(2);
+    return store.try_step_budgeted(1);
   }
   void yield() {
     require_turn();
