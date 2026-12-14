@@ -1003,7 +1003,8 @@ class Parser {
             const auto saved=tok_; const auto saved_at=at_;
             const std::string candidate(tok_.text);
             next();
-            if (take(":") || take("=")) {
+            if (tok_.text=="=") error("E_CALL_LABEL_COLON: runtime named arguments require colon");
+            if (take(":")) {
               if (tok_.text=="=") error("Pair or malformed label requires typed lowering");
               if (generic && candidate!=found->second.parameters[0])
                 error("E_GENERIC_BINDER: unknown value label");
