@@ -4,6 +4,7 @@
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
 #include "compiler/raw_fence_v1.hpp"
+#include "compiler/pipe_template_segments_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include <algorithm>
@@ -192,6 +193,11 @@ class Parser {
       at_=source_syntax::scan_quoted(source_,start);
       tok_={Kind::Quoted,source_.substr(start,at_-start),start};
       return;
+    }
+    if (c=='@' && atto::pipe_template_v1::has_opener(source_,start)) {
+      atto::pipe_template_v1::Budget budget;
+      (void)atto::pipe_template_v1::scan_segments(source_,start,0,budget,false);
+      throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: pipe template requires typed String IR at byte "+std::to_string(start));
     }
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
