@@ -60,7 +60,7 @@ int main(){
         check(!a.stats().retired&&!b.stats().retired);
         check(a.try_retire()&&b.try_retire());
     }
-    std::cout<<"NATIVE_POOL_CONCURRENT_ASSOCIATION_PASS|cases=128\\n";
+    std::cout<<"NATIVE_POOL_CONCURRENT_ASSOCIATION_PASS|cases=128\n";
     std::cout<<"NATIVE_POOL_ASSOCIATION_PASS|cases=128|aba=1\n";
     std::cout<<"NATIVE_POOL_RELEASE_PASS|cases=256\n";
 }
