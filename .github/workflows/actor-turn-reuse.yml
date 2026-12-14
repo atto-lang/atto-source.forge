@@ -1,0 +1,33 @@
+name: Forge actual physical-turn reuse (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_turn_credits.hpp'
+      - 'runtime/MonotonicDomainV1.hpp'
+      - 'verification/actor_turn_reuse.cpp'
+      - '.github/workflows/actor-turn-reuse.yml'
+permissions:
+  contents: read
+jobs:
+  reuse:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run actual native physical-turn authority regression
+        env:
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha }}"
+          "$CC" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I. verification/actor_turn_reuse.cpp -o "$RUNNER_TEMP/forge-turn-reuse"
+          "$RUNNER_TEMP/forge-turn-reuse"
