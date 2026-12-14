@@ -8,6 +8,14 @@ static std::string program(const std::string& expr) {
   return "pub fnc main(): int { return " + expr + "; }";
 }
 int main() {
+  // Nonterminal nested branches must converge on the same lazy continuation.
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return 1/0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 0 then if 1/0 == 0 then return 0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return 1/0; fi return 1/0;}",
+    "pub fnc main():int {if 1 == 0 then return 1/0; else if 0 == 1 then return 1/0; fi fi return 42;}"
+  }){const auto r=evaluate_source(source);if(!r.ok()||r.value!=42)return 1;}
+  if(evaluate_source("pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return 1/0;}").error!=EvalError::divide_by_zero)return 1;
   for(const auto* source:{
     "pub fnc main():int {if 1 == 1 then return 42; fi return 1/0;}",
     "pub fnc main():int {if 1 == 0 then return 1/0; fi return 42;}",

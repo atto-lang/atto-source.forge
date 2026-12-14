@@ -353,6 +353,17 @@ int main() {
   // Public helpers remain closed scalar calls in the executable lane.
   assert(parse_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}").ok());
   for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return 0; fi return 1;}",
+    "pub fnc main():int {if 1 == 0 then return 0; else if 0 == 1 then return 1; fi fi return 42;}"
+  }){const auto p=parse_source(source);assert(p.ok()&&validate_ast(p));}
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 0 then return 0; fi fi}",
+    "pub fnc main():int {if 1 == 1 then return 42; return 0; fi return 1;}",
+    "pub fnc main():int {if 1 == 1 then return 42; else return 0; fi return 1;}"
+  })assert(!parse_source(source).ok());
+  for(const auto* source:{
     "pub fnc main():int {if 1 == 1 then return 42; fi return 0;}",
     "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return 1;}",
     "pub fnc pick(int x):int {if x == 1 then if x > 0 then return 42; fi return 0; fi return 3;} pub fnc main():int{return pick(1);}"
