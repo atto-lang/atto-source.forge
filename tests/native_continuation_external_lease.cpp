@@ -1,12 +1,40 @@
 // Directed actual API checks for external physical execution leases.
 #include "oreslang/runtime/NativeSelectContinuationFence.hpp"
 #include <cstdlib>
+#include <barrier>
+#include <thread>
 #include <iostream>
 #include <limits>
 #include <utility>
 using F = oreslang::runtime::NativeSelectContinuationFence<2>;
 static void require(bool yes) { if (!yes) std::abort(); }
+static void external_advance_close_race() {
+    for (int round = 0; round < 256; ++round) {
+        F f;
+        auto old = f.register_continuation(1);
+        F::Execution physical;
+        bool advanced = false, closed = false;
+        std::barrier start(4);
+        std::thread retain([&] { start.arrive_and_wait(); physical = f.try_retain_external(1); });
+        std::thread advance([&] { start.arrive_and_wait(); advanced = f.advance(1); });
+        std::thread stop([&] { start.arrive_and_wait(); closed = f.close(); });
+        start.arrive_and_wait();
+        retain.join(); advance.join(); stop.join();
+        require(closed && !old.close() && !f.try_claim(old).valid());
+        require(!(advanced && physical.valid()));
+        const auto snapshot = f.resource_snapshot();
+        require(snapshot.generation == (advanced ? 2u : 1u));
+        require(snapshot.closed && snapshot.pending == 0);
+        require(snapshot.executing == (physical.valid() ? 1u : 0u));
+        require(snapshot.available + snapshot.executing == 2);
+        require(snapshot.retirement_ready == !physical.valid());
+        if (physical.valid()) require(physical.generation() == 1 && physical.close());
+        require(f.retirement_ready() && !f.try_retain_external(snapshot.generation).valid());
+    }
+    std::cout << "FORGE_EXTERNAL_ADVANCE_STOP_PASS rounds=256\n";
+}
 int main() {
+    external_advance_close_race();
     F f;
     require(!f.try_retain_external(0).valid());
     auto t = f.register_continuation(1);
