@@ -352,6 +352,17 @@ int main() {
   }) assert(!parse_source(bad_signature).ok());
   // Public helpers remain closed scalar calls in the executable lane.
   assert(parse_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}").ok());
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then return 42; fi return 0;}",
+    "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return 1;}",
+    "pub fnc pick(int x):int {if x == 1 then if x > 0 then return 42; fi return 0; fi return 3;} pub fnc main():int{return pick(1);}"
+  }){const auto p=parse_source(source);assert(p.ok()&&validate_ast(p));}
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then return 42; fi}",
+    "pub fnc main():int {if 1 == 1 then return 42; return 0;}",
+    "pub fnc main():int {if 1 == 1 then return 42; fi return 0; return 1;}",
+    "pub fnc main():int {if 1 == 1 then return 42; else return 0;}"
+  })assert(!parse_source(source).ok());
   assert(!parse_source("pub fnc main(int x): int {return x;}").ok());
   assert(!parse_source("pub fnc pick(int x): int {return x;} pub fnc pick(int y): int {return y;} pub fnc main(): int {return pick(42);}").ok());
   assert(!parse_source("type Bounded = int where self >= 0 and self <= 42; pub fnc pick(Bounded x): int {return x;} pub fnc main(): int {return pick(42);}").ok());

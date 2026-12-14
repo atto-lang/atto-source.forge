@@ -1844,8 +1844,13 @@ class Parser {
     if(!strict_&&name("if")){
       const auto incoming=facts();auto p=guard_or(incoming,0);
       if(!p||!name("then")){fail(ParseError::syntax);return std::nullopt;}
-      auto y=returning(depth+1);if(!y||!name("else")){fail(ParseError::syntax);return std::nullopt;}
-      auto n=returning(depth+1);if(!n||!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      auto y=returning(depth+1);if(!y)return std::nullopt;
+      // A terminal then-arm can either have an explicit alternate or
+      // continue after fi. The continuation is lazy, just like else.
+      const bool alternate=name("else");
+      if(!alternate&&!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      auto n=returning(depth+1);
+      if(!n||(alternate&&!name("fi"))){fail(ParseError::syntax);return std::nullopt;}
       set_facts(incoming);
       return append(Node{Op::choose,p->node,*y,static_cast<i64>(*n)});
     }
