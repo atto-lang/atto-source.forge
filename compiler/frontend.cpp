@@ -208,6 +208,10 @@ class Parser {
       at_+=source_.substr(at_,2)=="<-" ? 2 : 3;
       tok_={Kind::Punct,source_.substr(start,at_-start),start}; return;
     }
+    // Recognize canonical Unicode effect markers before identifier lexing.
+    // Comments and quoted values have already been handled above.
+    if (source_.substr(start,3)=="\xE2\xA7\x96" || source_.substr(start,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(start));
     const auto scalar=atto::forge::scalar::unicode_at(source_,at_);
     if (scalar.width && atto::forge::scalar::portable_name_start(scalar.value)) {
       at_ += scalar.width;

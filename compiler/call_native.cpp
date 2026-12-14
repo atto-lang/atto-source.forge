@@ -213,6 +213,9 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
+    // Canonical Unicode suspension markers are effects, never scalar names.
+    if (text_.substr(begin,3)=="\xE2\xA7\x96" || text_.substr(begin,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(begin));
     const auto scalar=unicode_at(text_,begin);
     if (scalar.width && portable_name_start(scalar.value)) {
       at_=begin+scalar.width;
