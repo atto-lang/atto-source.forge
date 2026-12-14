@@ -71,7 +71,7 @@ inline std::optional<std::string> compile(std::string_view source) {
   (void)word("pub");
   if(!word("fnc")||!word("main")||!eat(Kind::lparen)||!eat(Kind::rparen)||
      !eat(Kind::colon)||!word("int")||!eat(Kind::lbrace))return std::nullopt;
-  struct Record { std::string bytes; bool stderr_endpoint; };
+  struct Record { std::string bytes; unsigned endpoint; };
   std::vector<Record> records;
   std::size_t total=0;
   bool dual_endpoint=false;
@@ -79,10 +79,11 @@ inline std::optional<std::string> compile(std::string_view source) {
     const bool process=word("process");
     if(!process && !word("stdio"))return std::nullopt;
     if(!eat(Kind::dot))return std::nullopt;
-    bool spaced=false,newline=false,endpoint=false,stderr_endpoint=false;
-    if(process || peek()=="out" || peek()=="err"){
+    bool spaced=false,newline=false,endpoint=false;unsigned sink_endpoint=0;
+    if(process || peek()=="out" || peek()=="err" || peek()=="meta"){
       if(word(process?"stdout":"out")){}
-      else if(word(process?"stderr":"err"))stderr_endpoint=true;
+      else if(word(process?"stderr":"err"))sink_endpoint=1;
+      else if(word(process?"stdmeta":"meta"))sink_endpoint=2;
       else return std::nullopt;
       if(!eat(Kind::dot)||!word("write_line"))return std::nullopt;
       endpoint=newline=dual_endpoint=true;
@@ -108,8 +109,9 @@ inline std::optional<std::string> compile(std::string_view source) {
     if(!eat(Kind::semicolon))return std::nullopt;
     if(newline)record+='\n';
     if(record.size()>16384-total)return std::nullopt;
+    if(sink_endpoint==2 && record.size()>256)return std::nullopt;
     total+=record.size();
-    if(!record.empty())records.push_back({std::move(record),stderr_endpoint});
+    if(!record.empty())records.push_back({std::move(record),sink_endpoint});
   }
   if(dual_endpoint && records.size()>1024)return std::nullopt;
   if(!word("return"))return std::nullopt;
@@ -123,12 +125,13 @@ inline std::optional<std::string> compile(std::string_view source) {
     code+="extern \"C\" int atto_host_stderr_record(const unsigned char*, std::size_t);\n";
     code+="extern \"C\" int atto_host_stdio_shutdown(int);\n";
   }
+  for(const auto& r:records)if(r.endpoint==2){code+="extern \"C\" int atto_host_stdmeta_record(const unsigned char*, std::size_t);\n";break;}
   code+="int main(){\n";
   for(std::size_t i=0;i<records.size();++i){
     const auto name="record"+std::to_string(i);
     code+="static constexpr unsigned char "+name+"[]={";
     for(unsigned char c:records[i].bytes)code+=std::to_string(static_cast<unsigned>(c))+",";
-    const std::string sink=records[i].stderr_endpoint?"atto_host_stderr_record":"atto_host_stdout_record";
+    const std::string sink=records[i].endpoint==2?"atto_host_stdmeta_record":records[i].endpoint==1?"atto_host_stderr_record":"atto_host_stdout_record";
     const std::string failure=dual_endpoint?"atto_host_stdio_shutdown(74)":"74";
     code+="};\nif("+sink+"("+name+",sizeof "+name+")!=0)return "+failure+";\n";
     if(code.size()>65536)return std::nullopt;
