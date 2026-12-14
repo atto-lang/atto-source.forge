@@ -5,6 +5,7 @@ on:
       - 'src/**'
       - 'CMakeLists.txt'
       - 'tests/fixtures/philox-word-at-v1.atto'
+      - 'tests/fixtures/philox-word-at-budgeted.atto'
       - '.github/workflows/philox-scalar-guest.yml'
   push:
     branches: [test/philox-scalar-guest-v1]
@@ -27,12 +28,13 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
           test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
+          test "$(git hash-object tests/fixtures/philox-word-at-budgeted.atto)" = c744a1ac5e4eedeb2f86e5db64591a3ca3f6b80a
           cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
           sha256sum "$RUNNER_TEMP/build/oresforge"
           work="$(mktemp -d)"
           trap 'rm -rf -- "$work"' EXIT
-          "$RUNNER_TEMP/build/oresforge" emit-call-asm x86_64 "$PWD/tests/fixtures/philox-word-at-v1.atto" > "$work/guest.s"
+          "$RUNNER_TEMP/build/oresforge" emit-call-asm x86_64 "$PWD/tests/fixtures/philox-word-at-budgeted.atto" > "$work/guest.s"
           test -s "$work/guest.s"
           cat > "$work/driver.c" <<'EOF'
           #include <stdint.h>
@@ -50,6 +52,6 @@ jobs:
             cc -std=c11 "-O$opt" "$work/driver.c" "$work/guest.o" -o "$work/guest-O$opt"
             timeout 30s "$work/guest-O$opt"
             sha256sum "$work/guest-O$opt"
-            echo "PHILOX_WORD_AT_GUEST_PASS cases=26 driver-O$opt"
+            echo "PHILOX_BUDGETED_SCALAR_PASS cases=26 driver-O$opt"
           done
           git diff --exit-code HEAD --
