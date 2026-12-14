@@ -9,6 +9,7 @@
 #include "runtime/OwnerCompletionPump.hpp"
 #include "runtime/SharedSpaceDispatch.hpp"
 #include <chrono>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -134,12 +135,42 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     ready(*it->second);
   }
 
+  // Trusted host opt-in: four fixed maintenance registrations, one slot
+  // examination and at most one fixed-size copy per driver invocation.
+  // Store ownership is retained by the scheduler; no borrowed reader
+  // ticket or arbitrary callback crosses a dispatch boundary.
+  static constexpr std::size_t metadata_maintenance_capacity=4;
+  template<class T,std::size_t N>
+  void set_metadata_maintenance(std::size_t slot,
+      std::shared_ptr<oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>> store) {
+    require_owner(); require_outside_dispatch();
+    if(slot>=metadata_maintenance_capacity || !store)
+      throw std::invalid_argument("invalid metadata maintenance registration");
+    dispatch_.run([&]{
+      auto& entry=maintenance_[slot];
+      if(entry.store)throw std::logic_error("metadata maintenance slot occupied");
+      entry.store=std::move(store);
+      entry.step=[](void* p) noexcept {
+        using Store=oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>;
+        (void)static_cast<Store*>(p)->try_step_budgeted(1);
+      };
+    });
+  }
+  void clear_metadata_maintenance(std::size_t slot) {
+    require_owner(); require_outside_dispatch();
+    if(slot>=metadata_maintenance_capacity)
+      throw std::invalid_argument("invalid metadata maintenance slot");
+    dispatch_.run([&]{maintenance_[slot]={};});
+  }
+  // Separate host dispatch maintenance allowance, not actor lifetime fuel.
+  // run_one() continues to report actor work only. An idle driver that wants
+  // repair progress must keep polling; this does not create a wake source.
   // Processes one ready actor exactly once; one message per turn even if
   // other mail is queued. A suspended task retains stack-local state.
   bool run_one() {
     require_owner();
     require_outside_dispatch();
-    return dispatch_.run([&]{ return run_one_inside_gate(); });
+    return dispatch_.run([&]{ service_metadata_maintenance(); return run_one_inside_gate(); });
   }
 
  private:
@@ -249,6 +280,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       std::chrono::milliseconds timeout, F&& consume) {
     if (!pump.can_dispatch_here()) throw std::logic_error("completion pump owner or dispatch unavailable");
     if (timeout.count() < 0) throw std::invalid_argument("negative completion wait");
+    service_metadata_maintenance();
     using Pump=oreslang::runtime::OwnerCompletionPump<N,G>;
     using Result=typename Pump::Result;
     auto poll = [&](std::chrono::milliseconds delay) {
@@ -359,6 +391,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     require_owner(); require_outside_dispatch();
     if (!live_.empty() || ready_count_ != 0)
       throw std::logic_error("shared space scheduler not quiescent");
+    for(const auto& entry:maintenance_)
+      if(entry.store)throw std::logic_error("metadata maintenance still registered");
     dispatch_.retire_participant();
   }
 
@@ -391,6 +425,17 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   std::vector<std::uint64_t> runnable_;
   std::size_t ready_head_ = 0, ready_count_ = 0;
   bool prefer_completion_=true, completion_dispatch_active_=false;
+  struct MaintenanceEntry { std::shared_ptr<void> store; void(*step)(void*) noexcept=nullptr; };
+  std::array<MaintenanceEntry,metadata_maintenance_capacity> maintenance_{};
+  std::size_t maintenance_cursor_=0;
+  void service_metadata_maintenance() noexcept {
+    for(std::size_t n=0;n<metadata_maintenance_capacity;++n){
+      const auto i=maintenance_cursor_;
+      maintenance_cursor_=(i+1)%metadata_maintenance_capacity;
+      auto& entry=maintenance_[i];
+      if(entry.store){entry.step(entry.store.get());return;}
+    }
+  }
 
   void retire_actor(typename decltype(live_)::iterator it) {
     Actor& actor = *it->second;
