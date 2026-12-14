@@ -1,7 +1,7 @@
-name: Hosted dual endpoint guest qualification
+name: Hosted dual and triple endpoint guest qualification
 on:
   pull_request:
-    paths: ['include/atto/hosted_static_stdio_v1.hpp','tools/forge_scalar.cpp','tests/hosted-dual-endpoint-stdio-v1.sh','tests/fixtures/stdio-dual-endpoint-v1/**','.github/workflows/hosted-dual-endpoint-stdio.yml']
+    paths: ['include/atto/**','contracts/unicode/**','tools/forge_scalar.cpp','CMakeLists.txt','tests/hosted*stdio*v1.sh','tests/fixtures/stdio-dual-endpoint-v1/**','.github/workflows/hosted-dual-endpoint-stdio.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -21,3 +21,5 @@ jobs:
           test -c /dev/full
           bash tests/hosted_static_stdio_v1.sh build/forge_scalar g++
           bash tests/hosted-dual-endpoint-stdio-v1.sh build/forge_scalar g++
+          bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar g++
+          bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar clang++
