@@ -194,7 +194,7 @@ class Parser {
       tok_={Kind::Quoted,source_.substr(start,at_-start),start};
       return;
     }
-    if (c=='@' && atto::pipe_template_v1::opening_pipe(source_,start)!=std::string_view::npos) {
+    if (c=='@' && atto::pipe_template_v1::has_opener(source_,start)) {
       (void)atto::pipe_template_v1::scan(source_,start);
       throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: pipe template requires typed String IR at byte "+std::to_string(start));
     }
