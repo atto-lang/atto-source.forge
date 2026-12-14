@@ -4,7 +4,7 @@
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
 #include "compiler/raw_fence_v1.hpp"
-#include "compiler/pipe_template_text_v1.hpp"
+#include "compiler/pipe_template_segments_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include <algorithm>
@@ -195,7 +195,8 @@ class Parser {
       return;
     }
     if (c=='@' && atto::pipe_template_v1::has_opener(source_,start)) {
-      (void)atto::pipe_template_v1::scan(source_,start);
+      atto::pipe_template_v1::Budget budget;
+      (void)atto::pipe_template_v1::scan_segments(source_,start,0,budget,false);
       throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: pipe template requires typed String IR at byte "+std::to_string(start));
     }
     if (c=='@')
