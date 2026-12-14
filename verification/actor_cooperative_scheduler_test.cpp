@@ -747,6 +747,42 @@ int main() {
     scheduler.stop_all();
     std::puts("FORGE_METERED_REPAIR_PASS");
   }
+  // Actual scheduler maintenance: round robin between two stores while
+  // messages and completion dispatch remain live. No actor fuel bypass:
+  // this is a separate fixed host allowance, never a guest callback.
+  {
+    using Store=oreslang::OwnedVersionedLeftRightSnapshotV1<std::uint64_t,2>;
+    auto a=std::make_shared<Store>(0),b=std::make_shared<Store>(0);
+    auto a0=a->try_read(0),b0=b->try_read(0);
+    assert(a->try_publish_if(*a0,1)==Store::Publish::published);
+    assert(b->try_publish_if(*b0,1)==Store::Publish::published);
+    ActorCooperativeScheduler scheduler(1);
+    scheduler.set_metadata_maintenance(0,a);
+    scheduler.set_metadata_maintenance(3,b);
+    rejected([&]{scheduler.set_metadata_maintenance(0,b);});
+    rejected([&]{scheduler.set_metadata_maintenance(4,b);});
+    rejected([&]{scheduler.retire_shared_space();});
+    unsigned calls=0;
+    auto ref=scheduler.spawn(707,128*1024,2048,[&](auto&,auto,auto&){
+      ++calls;
+      rejected([&]{scheduler.clear_metadata_maintenance(0);});
+    });
+    scheduler.send(ref,one);assert(scheduler.run_one()&&calls==1);
+    assert(a->try_publish_if(*a->try_read(0),2)==Store::Publish::repair_pending);
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::repair_pending);
+    using Pump=oreslang::runtime::OwnerCompletionPump<2>;
+    Pump pump;auto ticket=pump.reserve();assert(ticket&&pump.complete(*ticket,9));
+    assert(scheduler.run_one_or_completion(pump,std::chrono::milliseconds(0),[](auto v){assert(v==9);})==ActorCooperativeScheduler::DispatchResult::Completion);
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::repair_pending);
+    scheduler.send(ref,one);assert(scheduler.run_one()&&calls==2);
+    assert(a->try_publish_if(*a->try_read(0),2)==Store::Publish::published);
+    assert(!scheduler.run_one()); // idle driver still services b
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::published);
+    std::weak_ptr<Store> life=a;a.reset();assert(!life.expired());
+    scheduler.clear_metadata_maintenance(0);assert(life.expired());
+    scheduler.clear_metadata_maintenance(3);scheduler.stop_all();
+    std::puts("FORGE_FAIR_METADATA_MAINTENANCE_PASS");
+  }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);
   return 0;
