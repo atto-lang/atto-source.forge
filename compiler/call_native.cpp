@@ -1417,11 +1417,11 @@ class Parser {
           std::string label;
           if(name_start(token_.text)) {
             const auto separator=peek_next();
-            if(separator==":" || separator=="=") {
+            if(separator=="=")fail("E_CALL_LABEL_COLON: runtime named arguments require colon");
+            if(separator==":") {
               label=identifier();
-              if(take(":")) {
-                if(token_.text=="=")fail("Pair expressions are unsupported in scalar call arguments");
-              } else expect("=");
+              expect(":");
+              if(token_.text=="=")fail("Pair expressions are unsupported in scalar call arguments");
               named=true;
             }
           }
