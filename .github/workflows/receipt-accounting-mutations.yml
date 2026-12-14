@@ -21,6 +21,12 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
-          python3 verification/receipt-host-mutations/check.py forge
+          test "$(git hash-object verification/receipt-host-product/replay.rs)" = d7b0c33451e79d1ee4b58c796d9b47148d489944
+          rustc --edition=2021 -D warnings --test verification/receipt-host-product/replay.rs -o "$RUNNER_TEMP/replay-tests"
+          timeout 60s "$RUNNER_TEMP/replay-tests"
+          for opt in 0 3; do
+            rustc --edition=2021 -D warnings -C opt-level="$opt" verification/receipt-host-product/replay.rs -o "$RUNNER_TEMP/replay"
+            timeout 240s "$RUNNER_TEMP/replay" mutations forge
+          done
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

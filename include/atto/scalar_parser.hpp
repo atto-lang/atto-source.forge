@@ -118,6 +118,7 @@ struct Parsed {
   std::optional<PointPlacement> point_placement;
   std::optional<FlatPlacement> flat_placement;
   bool leading_scalar_closure = false; // provenance only; emission revalidates the DAG
+  std::size_t unresolved_identifier_length = 0; // only exact primary name lookup failure
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
   }
@@ -1294,7 +1295,10 @@ class Parser {
       }
     }
     if(current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::lparen&&!refinements_.empty()){fail(ParseError::refinement_call);return std::nullopt;}
-    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){fail(ParseError::unbound_local);return std::nullopt;}
+    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){
+      if(out_.error==ParseError::none)out_.unresolved_identifier_length=current().length;
+      fail(ParseError::unbound_local);return std::nullopt;
+    }
     fail(ParseError::syntax);
     return std::nullopt;
   }
@@ -3449,7 +3453,10 @@ struct ScalarCallableSchedule {
     // Reuse complete existing quantity admission; leading declarations
     // prevent recursion. No runtime catalog or alternate guest emitter.
     auto result=parse_source(expanded);
-    if(!result.ok())result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    if(!result.ok()){
+      if(result.error_offset<prefix.size())result.unresolved_identifier_length=0;
+      result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    }
     return result;
   }
   // Preserve the existing constructor diagnostic from #51 without

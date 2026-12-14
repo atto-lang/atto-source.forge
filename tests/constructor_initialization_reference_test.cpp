@@ -1,0 +1,68 @@
+#include "../compiler/ConstructorInitialization.hpp"
+#include <cstdlib>
+#include <iostream>
+using namespace oresforge::constructor_init;
+static void require(bool ok) { if (!ok) std::abort(); }
+int main() {
+    std::uint64_t states=0, queries=0, sequences=0, equal=0, bad_read=0, bad_write=0, bad_transfer=0;
+    for (Mask entry=0;entry<16;++entry) for (Mask a=0;a<16;++a)
+    for (Mask b=0;b<16;++b) for (Mask c=0;c<16;++c) {
+        const std::array<Mask,3> paths{a,b,c};
+        bool reachable=true;
+        for (Mask p:paths) for(unsigned field=0;field<4;++field) {
+            const Mask bit=Mask{1}<<field;
+            if ((entry&bit)!=0 && (p&bit)==0) reachable=false;
+        }
+        Facts summary{99,99};
+        require(join(4,entry,paths,summary)==reachable);
+        if (!reachable) { require(summary.must==99 && summary.may==99); continue; }
+        ++states;
+        require(equal_join(summary,15)==(a==b && b==c));
+        if (equal_join(summary,15)) ++equal;
+        for(Mask q=0;q<16;++q) {
+            ++queries;
+            bool r=true,w=true;
+            for(Mask p:paths) for(unsigned field=0;field<4;++field) {
+                const Mask bit=Mask{1}<<field;
+                if ((q&bit)==0) continue;
+                if ((p&bit)==0) r=false;
+                if ((p&bit)!=0) w=false;
+            }
+            require(read(summary,15,q)==r);
+            Facts next{99,99};
+            require(fresh_write(summary,15,q,next)==w);
+            if ((summary.may&q)==q && !r) ++bad_read;
+            if ((summary.must&q)==0 && !w) ++bad_write;
+            if (!w) { require(next.must==99 && next.may==99); continue; }
+            for(Mask q2=0;q2<16;++q2) {
+                ++sequences; bool r2=true,w2=true;
+                for(Mask p:paths) for(unsigned field=0;field<4;++field) {
+                    const Mask bit=Mask{1}<<field;
+                    if ((q2&bit)==0) continue;
+                    const bool initialized=(p&bit)!=0 || (q&bit)!=0;
+                    if (!initialized) r2=false;
+                    if (initialized) w2=false;
+                }
+                require(read(next,15,q2)==r2);
+                Facts after{99,99};
+                require(fresh_write(next,15,q2,after)==w2);
+                if (!w2) require(after.must==99 && after.may==99);
+                if ((summary.may&q2)==0 && !w2) ++bad_transfer;
+            }
+        }
+    }
+    require(states==6561 && queries==104976 && sequences==160000 && equal==81);
+    require(bad_read==68880 && bad_write==55536 && bad_transfer==6095);
+    Facts x{7,9}; const Mask high=Mask{1}<<63;
+    require(!join(0,0,{0,0,0},x) && x.must==7 && x.may==9);
+    require(!join(65,0,{0,0,0},x) && x.must==7 && x.may==9);
+    require(!join(63,0,{high,high,high},x) && x.must==7 && x.may==9);
+    require(join(64,high,{high,high,high},x) && x.must==high && x.may==high);
+    require(read(x,~Mask{0},high));
+    require(!fresh_write(x,~Mask{0},high,x) && x.must==high && x.may==high);
+    require(!fresh_write(Facts{2,1},15,4,x) && x.must==high && x.may==high);
+    require(!read(Facts{2,1},15,0));
+    require(fresh_write(x,~Mask{0},1,x) && x.must==(high|1) && x.may==(high|1));
+    std::cout<<"FORGE_CONSTRUCTOR_INIT_REFERENCE states="<<states<<" queries="<<queries
+             <<" sequences="<<sequences<<" equal="<<equal<<" controls="<<bad_read<<","<<bad_write<<","<<bad_transfer<<"\n";
+}

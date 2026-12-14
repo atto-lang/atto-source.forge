@@ -6,7 +6,7 @@ Independent AttoLang execution engine with JIT, AOT, and native runtime infrastr
 
 ## Native backend design role
 
-**Forge — adaptive, opinionated native execution.** Forge is the automation-first production backend: prioritize developer productivity and let the compiler and runtime choose efficient resource policies within declared limits.
+**Intelligent native engine — Forge.** Motto: “Let Atto handle it.” Forge is the automation-first production backend: prioritize developer productivity and let the compiler and runtime choose efficient resource policies within declared limits.
 
 Adaptive actor-local arena selection, bounded mailbox tuning, scheduling and placement heuristics, collection representation, semantics-preserving batching, and optional profile-guided specialization are design priorities. Prefer automatic defaults in core/alloc/std-lib with explicit overrides, observable decisions and bounded resource use.
 

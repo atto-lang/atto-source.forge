@@ -8,6 +8,7 @@
 
 #include "runtime/ActorIncarnationMemoryV1.hpp"
 #include "runtime/CooperationBudget.hpp"
+#include "runtime/CarrierLifetimeIdentity.hpp"
 #include <optional>
 #include <array>
 #include <atomic>
@@ -71,7 +72,7 @@ class ActorStackDomain final {
   ActorStackDomain(std::uint64_t actor_id, std::size_t stack_bytes,
                    std::size_t heap_bytes, std::optional<std::uint64_t> lifetime_fuel=std::nullopt,
                    ActorMemoryAggregateBudgetV1& aggregate=ActorMemoryAggregateBudgetV1::process())
-      : actor_id_(actor_id), owner_thread_(std::this_thread::get_id()), aggregate_(aggregate) {
+      : actor_id_(actor_id), owner_thread_(), aggregate_(aggregate) {
     if (actor_id == 0 || stack_bytes < kMinStackBytes ||
         stack_bytes > kMaxStackBytes || heap_bytes == 0 ||
         heap_bytes > kMaxHeapBytes)
@@ -138,7 +139,7 @@ class ActorStackDomain final {
   ~ActorStackDomain() noexcept {
     // Destroying a live stack from its own execution context would unmap
     // return addresses. Concurrent destruction also requires owner fencing.
-    if (std::this_thread::get_id()!=owner_thread_ || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
+    if (!owner_thread_.matches_current() || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
     scrub_and_unmap();
   }
 
@@ -311,7 +312,7 @@ class ActorStackDomain final {
   }
   static inline thread_local ActorStackDomain* active_ = nullptr;
   std::uint64_t actor_id_, incarnation_ = 0;
-  const std::thread::id owner_thread_;
+  const CarrierLifetimeIdentity owner_thread_;
   // Caller-owned scope budget must outlive this domain, as for logical frames.
   ActorMemoryAggregateBudgetV1& aggregate_;
   std::size_t page_size_ = 0, stack_size_ = 0, map_size_ = 0;
@@ -361,7 +362,7 @@ class ActorStackDomain final {
     alive_ = false;
   }
   void require_owner() const {
-    if (std::this_thread::get_id() != owner_thread_)
+    if (!owner_thread_.matches_current())
       throw std::logic_error("actor stack cannot migrate between carriers");
   }
   void require_turn() const {

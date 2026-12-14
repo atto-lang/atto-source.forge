@@ -2497,7 +2497,7 @@ static std::string qualified_provider_name(std::string_view package,
   constexpr std::string_view hex="0123456789abcdef";
   for(auto field:{package,version,ns,decl}){
     name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+    for(char raw:field){const auto byte=static_cast<unsigned char>(raw);name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
@@ -2627,6 +2627,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  if(observation_)observation_->prepare();
   const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
@@ -2648,6 +2649,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
+  if(observation_)observation_->commit(result);
   return result;
 }
 
