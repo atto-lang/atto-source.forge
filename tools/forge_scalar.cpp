@@ -17,6 +17,10 @@ namespace fs = std::filesystem;
 using atto::forge::scalar::max_source_bytes;
 using atto::forge::scalar::emit_cpp_source;
 static int deny(const char* msg) { std::cerr << msg << '\n'; return 2; }
+static void binding_warnings(const atto::forge::scalar::Parsed& parsed) {
+  for(const auto offset:parsed.redundant_mut_offsets)
+    std::cerr<<"warning[redundant_mut] byte="<<offset<<": 'val' already implies mutable contents\n";
+}
 
 // Restricted portable diagnostic profile: never format arbitrary input or host paths.
 static bool portable_identifier(std::string_view s) {
@@ -139,6 +143,7 @@ int main(int argc, char** argv) {
       return 0;
     }
     const auto parsed = atto::forge::scalar::parse_source(text);
+    binding_warnings(parsed);
     if (!parsed.ok()) {
       std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
                 << " byte=" << parsed.error_offset << '\n';
@@ -245,6 +250,7 @@ int main(int argc, char** argv) {
     }
   } else if (verified_frame) {
     const auto parsed=atto::forge::scalar::parse_source(source);
+    binding_warnings(parsed);
     generated=atto::forge::scalar::emit_verified_frame(parsed);
     if(!generated)return deny("E_VERIFIED_FRAME_PROFILE");
   } else {
@@ -255,6 +261,7 @@ int main(int argc, char** argv) {
       if(!generated)return deny("E_NAMED_STAGE_PROFILE");
     }else{
     const auto parsed = strict ? atto::forge::scalar::parse_verified_strict_i64(source) : atto::forge::scalar::parse_source(source);
+    binding_warnings(parsed);
     if (!parsed.ok()) {
       std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
                 << " byte=" << parsed.error_offset << '\n';
