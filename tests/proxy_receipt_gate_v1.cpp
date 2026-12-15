@@ -1,7 +1,31 @@
 #include "atto/proxy_receipt_gate_v1.hpp"
 #include <cassert>
+#include <thread>
+#include <barrier>
+#include <type_traits>
+#include <cstdio>
 
 using namespace atto::ipc;
+static_assert(!std::is_copy_constructible_v<proxy_receipt_gate>);
+static void terminal_races(const receipt_identity& id) {
+    for (int i=0; i<256; ++i) {
+        proxy_receipt_gate g{id};
+        assert(g.apply_verified(id,receipt_event::admitted));
+        assert(g.apply_verified(id,receipt_event::started));
+        std::barrier start(3);
+        bool processed=false, failed=false;
+        std::thread a([&]{start.arrive_and_wait();processed=g.apply_verified(id,receipt_event::processed);});
+        std::thread b([&]{start.arrive_and_wait();failed=g.apply_verified(id,receipt_event::failed);});
+        start.arrive_and_wait();
+        a.join(); b.join();
+        auto s=g.snapshot();
+        assert(processed!=failed);
+        assert(s.stage==(processed?receipt_stage::processed:receipt_stage::started));
+        assert(s.outcome==(failed?receipt_outcome::failed:receipt_outcome::pending));
+        assert(g.apply_verified(id,receipt_event::durable_result)==processed);
+    }
+    std::puts("FORGE_RECEIPT_TERMINAL_RACES_PASS rounds=256");
+}
 int main() {
     const receipt_identity id{1, 11, 12, 13, 14, 17, 15, 16, 1};
     proxy_receipt_gate gate{id};
@@ -53,5 +77,6 @@ int main() {
     proxy_receipt_gate failclosed{{1, 0, 12, 13, 14, 17, 15, 16, 1}};
     assert(!failclosed.apply_verified({1, 0, 12, 13, 14, 17, 15, 16, 1},
                                      receipt_event::admitted));
+    terminal_races(id);
     return 0;
 }
