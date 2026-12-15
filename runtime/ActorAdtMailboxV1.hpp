@@ -18,13 +18,23 @@ public:
         auto frame=Wire::encode(value);
         return mailbox_.try_send(dest,frame);
     }
+    using PollStatus = Mailbox::PollStatus;
+    using PollOutcome = std::variant<Value, PollStatus>;
+    [[nodiscard]] PollOutcome poll(const ActorRef& expected) {
+        auto result=mailbox_.poll(expected);
+        if(auto* status=std::get_if<PollStatus>(&result)) return *status;
+        return Wire::decode(std::get<std::vector<std::uint8_t>>(result));
+    }
     std::optional<Value> receive() {
         auto frame=mailbox_.receive();
         if (!frame) return std::nullopt;
         return Wire::decode(*frame);
     }
     std::size_t queued() const { return mailbox_.queued(); }
+    void close_graceful() { mailbox_.close_graceful(); }
+    std::size_t abort() { return mailbox_.abort(); }
     void close() { mailbox_.close(); }
+    ActorRef restart_drained() { return mailbox_.restart_drained(); }
     ActorRef restart() { return mailbox_.restart(); }
 private:
     Mailbox mailbox_;

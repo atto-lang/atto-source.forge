@@ -1,0 +1,49 @@
+name: Forge scalar schema contracts (metadata only)
+on:
+  pull_request:
+    paths:
+      - 'include/atto/schema_scalar_contract_v1.hpp'
+      - 'include/atto/schema_inheritance_v1.hpp'
+      - 'include/atto/schema_scalar_ir_v1.hpp'
+      - 'include/atto/schema_source_v1.hpp'
+      - 'include/atto/scalar_lexer.hpp'
+      - 'include/atto/portable_unicode_identifier.hpp'
+      - 'contracts/unicode/generated/xid17.hpp'
+      - 'tests/schema_source_v1.cpp'
+      - 'tests/schema_inheritance_v1.cpp'
+      - 'tests/schema_scalar_*_v1.cpp'
+      - 'tests/schema_contract_mutations_v1.py'
+      - '.github/workflows/schema-scalar-contract-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [g++, clang++]
+        optimization: [-O1, -O2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact revision and run native metadata tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.compiler }}
+          OPT: ${{ matrix.optimization }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          "$CXX" --version
+          for test in schema_scalar_contract_v1 schema_scalar_product_v1 schema_inheritance_v1 schema_scalar_ir_v1 schema_source_v1; do
+            "$CXX" -std=c++20 "$OPT" -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude "tests/$test.cpp" -o "/tmp/$test"
+            "/tmp/$test"
+          done
+      - name: Detect deliberately weakened checks
+        if: matrix.compiler == 'g++' && matrix.optimization == '-O2'
+        run: python3 tests/schema_contract_mutations_v1.py

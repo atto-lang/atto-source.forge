@@ -1,0 +1,28 @@
+name: Forge mailbox physical receipts (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['runtime/actor.cpp', 'runtime/actor.hpp', 'verification/actor_mailbox_physical_receipt.cpp', '.github/workflows/mailbox-physical-receipts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  receipt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Compile and run actual mailbox
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Werror -pthread -fsanitize=address,undefined -fno-omit-frame-pointer -I . runtime/actor.cpp verification/actor_mailbox_physical_receipt.cpp -o /tmp/receipt
+          timeout 120 /tmp/receipt
+          bash scripts/test-actor-mailbox-standalone.sh
