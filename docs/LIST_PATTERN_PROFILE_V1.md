@@ -31,3 +31,19 @@ The same explicit opt-in profile recognizes an immutable local `Tuple<int,...>` 
 ## Heterogeneous scalar tuple candidate
 
 The opt-in exact-width tuple profile also supports `int` and `bool` slots, typed captures and strict literal/type patterns. Declared slot types determine generated native scalar local types; no collection array is emitted for tuple matching. Boolean guards require same-type equality/inequality; integer result arms cannot consume Boolean captures. Eleven guest cases match the Rust #995 candidate corpus. No general heterogeneous ABI or allocation guarantee is asserted. Native qualification pending.
+
+## Exact native mainline receipt (2026-12-15)
+
+GCC production and isolated native lanes passed at compiler commit
+`24d2f0f77b8849e5f42a77a3fa2f60a09c7c237e`, tree
+`0bebc7ffff93dc56e3f42b75dfd018348327a5b4`:
+[alternate CI job](https://github.com/zed-pkg/atto-ci/actions/runs/49475633663/job/152306403538).
+All three CTest targets passed; each native guest lane executed 11 pinned
+fixtures, 11 counted patterns, 124 interior-rest cases, 9 integer tuples,
+and 11 heterogeneous scalar tuples. The production CLI also passed 26
+negative admissions and one strict-isolation control. The two lanes are
+repeat execution of the same corpus, not 332 unique cases. The Clang lane
+failed at CMake configuration before guest execution because C and C++
+compiler families differed. No Clang, broader profile, or other-backend
+qualification is inferred. This receipt supersedes the pending execution
+statements above only for the exact GCC scope.
