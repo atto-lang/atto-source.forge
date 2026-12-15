@@ -4,6 +4,7 @@ on:
     paths:
       - 'include/atto/ontology/**'
       - 'tests/ontology_typed_domains_v1_test.cpp'
+      - 'tests/ontology_tuple_order_v1_test.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/ontology-finite-host-v1.yml'
   push:
@@ -38,3 +39,11 @@ jobs:
           cmake -S . -B "$RUNNER_TEMP/ontology-build" -DBUILD_TESTING=ON
           cmake --build "$RUNNER_TEMP/ontology-build" --target oresforge_ontology_typed_domains_v1_test
           ctest --test-dir "$RUNNER_TEMP/ontology-build" -R '^forge_ontology_typed_domains_v1_host_only$' --output-on-failure --no-tests=error
+      - name: Execute portable tuple order regression in optimized and sanitized native builds
+        run: |
+          set -euo pipefail
+          test "$(git hash-object tests/ontology_tuple_order_v1_test.cpp)" = 1af1312f89068f60d5df008a04f28183df7c8752
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Iinclude/atto/ontology tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order"
+          "$RUNNER_TEMP/tuple-order"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude/atto/ontology tests/ontology_tuple_order_v1_test.cpp -o "$RUNNER_TEMP/tuple-order-san"
+          "$RUNNER_TEMP/tuple-order-san"
