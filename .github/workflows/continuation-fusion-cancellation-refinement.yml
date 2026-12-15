@@ -1,0 +1,29 @@
+name: Forge continuation fusion cancellation refinement
+on:
+  pull_request:
+    paths:
+      - 'formal/continuation-fusion-cancellation-refinement.mjs'
+      - '.github/workflows/continuation-fusion-cancellation-refinement.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded trace refinement and mutation witnesses
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          node --check formal/continuation-fusion-cancellation-refinement.mjs
+          node formal/continuation-fusion-cancellation-refinement.mjs | tee "$RUNNER_TEMP/model.log"
+          grep -Fx '{"stages":4,"cancellationBoundaries":5,"executions":6,"traceAssertions":18,"mutationWitnesses":3,"maskExecutions":192,"omittedPollWitnesses":80,"result":"CONTINUATION_FUSION_CANCELLATION_REFINEMENT_PASS"}' "$RUNNER_TEMP/model.log"
+          git diff --exit-code HEAD --

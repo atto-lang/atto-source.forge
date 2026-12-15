@@ -1,0 +1,36 @@
+name: Forge bounded NUMA carrier plan
+on:
+  pull_request:
+    paths:
+      - 'runtime/CarrierTopologyPlan.hpp'
+      - 'verification/carrier_topology_plan_test.cpp'
+      - '.github/workflows/carrier-topology-plan.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        optimize: ['0','2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact planner tests with sanitizers
+        env:
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.optimize }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          "$CXX" -std=c++17 -O"$OPT" -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -I runtime verification/carrier_topology_plan_test.cpp -o "$RUNNER_TEMP/carrier-topology-test"
+          ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/carrier-topology-test"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

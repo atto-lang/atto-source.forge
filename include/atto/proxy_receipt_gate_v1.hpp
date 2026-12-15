@@ -4,6 +4,7 @@
 // Only a trusted transport/runtime may call apply_verified() AFTER checking
 // cryptographic peer identity, authorization, contract, and destination proof.
 #include <cstdint>
+#include <mutex>
 
 namespace atto::ipc {
 struct receipt_identity {
@@ -27,7 +28,8 @@ enum class receipt_stage { dispatched, admitted, started, processed };
 enum class receipt_outcome { pending, rejected, failed, indeterminate };
 
 class proxy_receipt_gate final {
-    receipt_identity expected_;
+    const receipt_identity expected_;
+    mutable std::mutex mutex_;
     receipt_stage stage_ = receipt_stage::dispatched;
     receipt_outcome outcome_ = receipt_outcome::pending;
     bool durable_inbox_ = false;
@@ -35,14 +37,20 @@ class proxy_receipt_gate final {
 
 public:
     explicit proxy_receipt_gate(receipt_identity expected) : expected_(expected) {}
-    receipt_stage stage() const noexcept { return stage_; }
-    receipt_outcome outcome() const noexcept { return outcome_; }
-    bool durable_inbox() const noexcept { return durable_inbox_; }
-    bool durable_result() const noexcept { return durable_result_; }
-    bool destination_admitted() const noexcept {
-        return stage_ >= receipt_stage::admitted;
+    // Serializes concurrent authenticated receipt delivery. No external code
+    // executes under this lock; observe all four fields with one snapshot.
+    struct state_snapshot { receipt_stage stage; receipt_outcome outcome; bool durable_inbox; bool durable_result; };
+    state_snapshot snapshot() const {
+        std::lock_guard lock(mutex_);
+        return {stage_, outcome_, durable_inbox_, durable_result_};
     }
-    bool apply_verified(const receipt_identity& incoming, receipt_event event) noexcept {
+    receipt_stage stage() const { return snapshot().stage; }
+    receipt_outcome outcome() const { return snapshot().outcome; }
+    bool durable_inbox() const { return snapshot().durable_inbox; }
+    bool durable_result() const { return snapshot().durable_result; }
+    bool destination_admitted() const { return snapshot().stage >= receipt_stage::admitted; }
+    bool apply_verified(const receipt_identity& incoming, receipt_event event) {
+        std::lock_guard lock(mutex_);
         if (!(incoming == expected_) || expected_.protocol_major != 1 ||
             expected_.tenant == 0 || expected_.caller_incarnation == 0 ||
             expected_.target_actor == 0 || expected_.target_incarnation == 0 || expected_.association_generation == 0 ||

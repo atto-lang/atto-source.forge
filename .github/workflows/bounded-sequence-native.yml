@@ -1,0 +1,52 @@
+name: Bounded sequence native guests
+on:
+  pull_request:
+    paths:
+      - 'compiler/main.cpp'
+      - 'compiler/sequence_native.hpp'
+      - 'compiler/source_utf8.hpp'
+      - 'verification/bounded-sequence-guest.mjs'
+      - 'CMakeLists.txt'
+      - '.github/workflows/bounded-sequence-native.yml'
+permissions:
+  contents: read
+jobs:
+  native-sequence:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
+    steps:
+      - name: Check out exact Forge PR head
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          path: forge
+      - name: Check out pinned public conformance fixtures
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: atto-lang/atto-platform-conformance
+          ref: a8e8435f04894627afd788a18a548fdb6ab869b0
+          persist-credentials: false
+          path: conformance
+      - name: Build Forge and execute native sequence guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git -C forge rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git -C conformance rev-parse HEAD)" = a8e8435f04894627afd788a18a548fdb6ab869b0
+          fixtures=conformance/fixtures/sequence-index-guest-v1
+          test "$(git hash-object "$fixtures/manifest.json")" = 0fa88805ab0d5a84046a2fee1d5dec70e7cb526e
+          cmake -S forge -B build -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --target oresforge --parallel 2
+          node forge/verification/bounded-sequence-guest.mjs build/oresforge "$fixtures" "$CC"

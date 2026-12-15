@@ -1,0 +1,2 @@
+fnc seq(int a,int b): int { return a * 10 + b; }
+fnc main(): int { return seq(4,2); }

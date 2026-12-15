@@ -41,6 +41,9 @@ std::int64_t checked(Op op, std::int64_t a, std::int64_t b) {
   }
 }
 }
+std::int64_t evaluate_scalar_binary(Op op,std::int64_t a,std::int64_t b) {
+  return checked(op,a,b);
+}
 void verify(const Program& p) {
   if (p.parameter_count > 4) throw std::runtime_error("runtime entry parameter budget exceeded");
   if (p.instructions.empty()) throw std::runtime_error("empty IR");
@@ -69,13 +72,15 @@ void verify(const Program& p) {
 }
 namespace {
 std::int64_t interpret_impl(const Program& p,std::span<const std::int64_t> args,
-    const std::function<void(std::uint64_t,bool)>* checkpoint) {
+    const std::function<void(std::uint64_t,bool)>* checkpoint,
+    const std::function<void()>* precharge=nullptr) {
   verify(p);
   if (args.size()!=p.parameter_count) throw std::runtime_error("runtime argument count mismatch");
   std::vector<std::int64_t> values;
   values.reserve(p.instructions.size());
   oresforge::runtime::BatchedCooperation meter;
   for (const auto& ins : p.instructions) {
+    if(precharge) (*precharge)();
     if (ins.op == Op::Return) return values.at(static_cast<std::size_t>(ins.a));
     if (ins.op == Op::Constant) values.push_back(ins.value);
     else if (ins.op == Op::Parameter)
@@ -99,6 +104,11 @@ std::int64_t interpret_metered(const Program& p,std::span<const std::int64_t> ar
     const std::function<void(std::uint64_t,bool)>& checkpoint) {
   if (!checkpoint) throw std::invalid_argument("checkpoint callback required");
   return interpret_impl(p,args,&checkpoint);
+}
+std::int64_t interpret_precharged(const Program& p,std::span<const std::int64_t> args,
+    const std::function<void()>& before_instruction) {
+  if(!before_instruction) throw std::invalid_argument("precharge callback required");
+  return interpret_impl(p,args,nullptr,&before_instruction);
 }
 std::int64_t interpret(const Program& p) {
   return interpret(p,std::span<const std::int64_t>{});

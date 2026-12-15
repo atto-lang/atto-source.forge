@@ -18,3 +18,5 @@ The host reduction gate uses a 128-tick countdown and million-tick GCC/Clang-tes
 Add verified CFG backedges and continuation frames, reject any untrusted native entry missing post-optimization checkpoint coverage, retain OS sandbox for hostile code.
 
 Acceptance: a pinned exact-head test run must execute real guest loops, recursion, cancellation, critical sections, 127/128/129/511/512/513 boundaries, overflow/saturation, tenant coexistence, and negative mutations where removing a checkpoint causes admission failure. Source-free or host-only tests are not guest execution evidence; steps=null/[] is runner admission failure, not a test pass or failure.
+
+Polling phase is task-owned in all three host helpers. Redispatch resets fairness accounting only, including short 127-reduction slices. This does not promote the observational helpers into a hard fuel gate.

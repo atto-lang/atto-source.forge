@@ -1,0 +1,48 @@
+name: Theatre OAID native validation (host only)
+on:
+  pull_request:
+    paths:
+      - 'runtime/actor_identity_v1.hpp'
+      - 'verification/actor_identity_v1_test.cpp'
+      - 'runtime/actor_identity_encode_v1.hpp'
+      - 'verification/actor_identity_encode_v1_test.cpp'
+      - 'runtime/actor_identity_digest_v1.hpp'
+      - 'verification/actor_identity_digest_v1_test.cpp'
+      - 'verification/actor_identity_digest_v1_vectors.py'
+      - '.github/workflows/theatre-oaid-native-validation.yml'
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - name: Verify same repository head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute native validation
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" --version
+          pkg-config --modversion icu-uc
+          "$CXX" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=undefined -I. verification/actor_identity_v1_test.cpp $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/oaid-test"
+          "$RUNNER_TEMP/oaid-test"
+          "$CXX" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=undefined -I. verification/actor_identity_encode_v1_test.cpp $(pkg-config --cflags --libs icu-uc) -o "$RUNNER_TEMP/oaid-encode-test"
+          "$RUNNER_TEMP/oaid-encode-test"
+          pkg-config --modversion openssl
+          "$CXX" -std=c++20 -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=undefined -I. verification/actor_identity_digest_v1_test.cpp $(pkg-config --cflags --libs icu-uc openssl) -o "$RUNNER_TEMP/oaid-digest-test"
+          python3 verification/actor_identity_digest_v1_vectors.py > "$RUNNER_TEMP/oaid-digest-vectors.txt"
+          "$RUNNER_TEMP/oaid-digest-test" < "$RUNNER_TEMP/oaid-digest-vectors.txt"
+          echo 'NATIVE_HOST_CODEC_ONLY; compiled Atto guests NOT_EXECUTED'

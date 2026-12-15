@@ -198,6 +198,13 @@ verify_guest(scoped-return "0" "42\n" "" "${scope_host}")
 set(ENV{ATTO_TEST_SCOPE_COUNT} 1)
 verify_guest(scoped-overflow "70" "" "E_OVERFLOW\n" "${scope_host}")
 unset(ENV{ATTO_TEST_SCOPE_COUNT})
+# Observe completed inner and outer scope release before acquiring sibling
+# spans; unlike teardown-only counts this rejects postponed destruction.
+set(ENV{ATTO_TEST_SCOPE_COUNT} 4)
+set(ENV{ATTO_TEST_BOUNDARY_ORDER} 1)
+verify_guest(scoped-release-boundary "0" "42\n" "" "${scope_host}")
+unset(ENV{ATTO_TEST_BOUNDARY_ORDER})
+unset(ENV{ATTO_TEST_SCOPE_COUNT})
 
 set(invalid "${OUT_DIR}/invalid.atto")
 set(stale "${OUT_DIR}/invalid.cpp")
@@ -710,3 +717,51 @@ foreach(body IN LISTS context_bad)
     message(FATAL_ERROR "context negative ${context_id}: accepted or emitted artifact")
   endif()
 endforeach()
+
+# Spec #302 sequence and ordinary-call distinction; actual native guests.
+verify_guest(seq_scalar "0" "42\n" "")
+verify_guest(seq_divzero "71" "" "E_DIVZERO\n")
+verify_guest(seq_overflow "70" "" "E_OVERFLOW\n")
+verify_guest(seq_bare_scalar "0" "42\n" "")
+verify_guest(seq_bare_divzero "71" "" "E_DIVZERO\n")
+verify_guest(seq_bare_overflow "70" "" "E_OVERFLOW\n")
+verify_guest(seq_ordinary_call "0" "42\n" "")
+verify_guest(seq_binding "0" "42\n" "")
+
+# Recovered #52 fixture intentions and explicit task-local set grammar (#307).
+verify_guest(sync_inline_discard "0" "42\n" "")
+verify_guest(sync_inline_nested "0" "42\n" "")
+verify_guest(sync_inline_statement "0" "42\n" "")
+verify_guest(sync_inline_trap "71" "" "E_DIVZERO\n")
+verify_guest(sync_inline_set "0" "42\n" "")
+verify_guest(sync_inline_overwritten_trap "70" "" "E_OVERFLOW\n")
+
+
+# Shared static suspension effect safety slice. This restricted scalar
+# frontend must not compile unmarked await as an integer identity.
+# Marked positives remain a separate conformance obligation.
+set(suspension_negative_sources
+  "fnc main():int {return await 42@}"
+  "fnc main():int {return 42 |> await@}"
+  "fnc main():int {if false {return await 41@} return 42@}"
+  "fnc main():int {return (await (40+2))@}")
+set(suspension_id 0)
+foreach(source_text IN LISTS suspension_negative_sources)
+  math(EXPR suspension_id "${suspension_id}+1")
+  string(REPLACE "@" ";" source_text "${source_text}")
+  set(source "${OUT_DIR}/suspension-unmarked-${suspension_id}.atto")
+  set(cpp "${OUT_DIR}/suspension-unmarked-${suspension_id}.cpp")
+  file(REMOVE "${cpp}" "${cpp}.part")
+  file(WRITE "${source}" "${source_text}\n")
+  execute_process(COMMAND "${FORGE}" --check "${source}"
+    RESULT_VARIABLE check_rc OUTPUT_VARIABLE check_out ERROR_VARIABLE check_err TIMEOUT 10)
+  if(NOT "${check_rc}" STREQUAL "2" OR NOT "${check_out}" STREQUAL "" OR "${check_err}" STREQUAL "")
+    message(FATAL_ERROR "unmarked await check ${suspension_id}: ${check_rc} [${check_out}] [${check_err}]")
+  endif()
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${cpp}"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 10)
+  if(NOT "${rc}" STREQUAL "2" OR NOT "${out}" STREQUAL "" OR "${err}" STREQUAL "" OR EXISTS "${cpp}" OR EXISTS "${cpp}.part")
+    message(FATAL_ERROR "unmarked await emit ${suspension_id}: ${rc} [${out}] [${err}]")
+  endif()
+endforeach()
+message(STATUS "FORGE_SUSPENSION_ADMISSION_PASS negative=4 check_and_emit=8 marked_positive=NOT_EXECUTED")

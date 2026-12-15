@@ -1,0 +1,22 @@
+name: Named value binder permutation reference
+on:
+  pull_request:
+    paths: ['formal/named-value-binder-*.smt2','formal/verify-named-value-binder.mjs','.github/workflows/named-value-binder-permutation.yml']
+  push:
+    branches: [main]
+    paths: ['formal/named-value-binder-*.smt2','formal/verify-named-value-binder.mjs','.github/workflows/named-value-binder-permutation.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          node formal/verify-named-value-binder.mjs

@@ -1,0 +1,10 @@
+# atto-migration-phase-plan-v1; proposed instrumentation only
+# No command binding or execution evidence; all rows not_executed.
+mode	phase	boundary	status
+forge-native	parse	compiler_frontend	not_executed
+forge-native	semantic_check	compiler_frontend	not_executed
+forge-native	emit	compiler_artifact	not_executed
+forge-native	link	linker_process	not_executed
+forge-native	cold_start	guest_process	not_executed
+forge-native	guest_execute	guest_process	not_executed
+forge-jit	first_call	guest_host	not_executed

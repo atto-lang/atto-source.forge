@@ -1,0 +1,55 @@
+name: Checked i64 Forge native host
+on:
+  pull_request:
+    paths:
+      - 'include/atto/checked_i64.hpp'
+      - 'include/atto/checked_atomic_i64_v1.hpp'
+      - 'tests/checked_atomic_i64_v1_test.cpp'
+      - 'tests/checked_atomic_i64_mixed_history.cpp'
+      - '.github/workflows/checked-atomic-i64-forge-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: ['0','2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute exact-head atomic tests with ASan/UBSan
+        env:
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          "$CXX" -std=c++20 -O"$OPT" -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -Iinclude tests/checked_atomic_i64_v1_test.cpp -o "$RUNNER_TEMP/atomic-test"
+          timeout 60s env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/atomic-test"
+          "$CXX" -std=c++20 -O"$OPT" -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -Iinclude tests/checked_atomic_i64_mixed_history.cpp -o "$RUNNER_TEMP/atomic-mixed"
+          timeout 60s env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/atomic-mixed"
+          git diff --exit-code HEAD --
+  tsan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: ThreadSanitizer on concurrent overflow linearization
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          g++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pedantic -pthread -fsanitize=thread -fno-omit-frame-pointer -fno-pie -no-pie -Iinclude tests/checked_atomic_i64_v1_test.cpp -o "$RUNNER_TEMP/atomic-tsan"
+          timeout 60s env TSAN_OPTIONS=halt_on_error=1:history_size=7 "$RUNNER_TEMP/atomic-tsan"

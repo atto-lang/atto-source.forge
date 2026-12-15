@@ -36,7 +36,7 @@ int main() {
         reject([] { (void)Plan({}, 0, K::Unit); }, "size or output");
         reject([&] { (void)Plan({constant}, 1, K::HostI64); }, "size or output");
         reject([&] { auto n=constant; n.id = std::numeric_limits<std::size_t>::max(); (void)Plan({n}, 0, K::HostI64); }, "node ID");
-        reject([&] { auto n=constant; n.inputs = {0}; (void)Plan({n}, 0, K::HostI64); }, "dependency");
+        reject([&] { auto n=constant; n.inputs.push_back(0); (void)Plan({n}, 0, K::HostI64); }, "dependency");
         reject([&] { auto n=constant; n.domain = D::Gpu; (void)Plan({n}, 0, K::HostI64); }, "signature");
         reject([&] { auto n=constant; n.result = K::DeviceI64; (void)Plan({n}, 0, K::DeviceI64); }, "signature");
         reject([&] { auto n=constant; n.operation = static_cast<O>(900); (void)Plan({n}, 0, K::HostI64); }, "opcode");
@@ -78,7 +78,7 @@ int main() {
             auto n=constant;
             const int mutation=static_cast<int>(seed%6u);
             if (mutation==0) n.id=static_cast<std::size_t>(1+(seed%999u));
-            if (mutation==1) n.inputs={0};
+            if (mutation==1) n.inputs.push_back(0);
             if (mutation==2) n.domain=D::Gpu;
             if (mutation==3) n.result=K::Unit;
             if (mutation==4) n.operation=static_cast<O>(900+(seed%79u));

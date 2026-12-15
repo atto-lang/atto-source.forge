@@ -55,6 +55,8 @@ inline constexpr std::size_t max_nodes=512, max_depth=64, max_edges=1024, max_bi
   return true;
 }
 inline constexpr std::size_t max_stages=16;
+// One finite allowance for an entire emitted standalone program, not per stage.
+inline constexpr std::size_t max_program_fuel=100000000;
 [[nodiscard]] inline std::string number(i64 n){
   return n==std::numeric_limits<i64>::min()?std::string("(-9223372036854775807LL-1LL)"):std::to_string(n)+"LL";
 }
@@ -90,10 +92,10 @@ struct Frame { std::size_t id,depth; i64 arg; unsigned phase=0; i64 left=0; };
 [[noreturn]] static void fail(const char* text,int code){std::fputs(text,stderr);std::exit(code);}
 )";
 }
-[[nodiscard]] inline std::optional<std::string> emit_function(const Stage& p,std::size_t function_id,std::size_t local_count=0){
+[[nodiscard]] inline std::optional<std::string> emit_function(const Stage& p,std::size_t function_id,std::size_t local_count=0,bool metered=false){
   if(!validate(p,local_count)||function_id>max_stages+max_bindings)return std::nullopt;
   auto idx=[](std::size_t n){return std::to_string(n);};
-  std::string out="static i64 evaluate"+idx(function_id)+"(i64 input,std::span<Frame> frames"+(local_count?", [[maybe_unused]] std::span<const i64> locals":"")+"){\n";
+  std::string out="static i64 evaluate"+idx(function_id)+"(i64 input,std::span<Frame> frames"+(local_count?", [[maybe_unused]] std::span<const i64> locals":"")+(metered?", std::size_t& fuel":"")+"){\n";
   if(local_count)out+="  if(locals.size()!="+idx(local_count)+")fail(\"E_IR\\n\",76);\n";
   out+=R"(  std::size_t used=0;
   i64 result=0;
@@ -105,7 +107,9 @@ struct Frame { std::size_t id,depth; i64 arg; unsigned phase=0; i64 left=0; };
   [[maybe_unused]] auto checked=[](std::optional<i64> v){if(!v)fail("E_OVERFLOW\n",70);return *v;};
 )";
   const auto root=idx(p.nodes.size());
-  out+="  push("+root+",input,0);\n  while(used!=0){\n    auto f=frames[used-1];\n    switch(f.id){\n";
+  out+="  push("+root+",input,0);\n  while(used!=0){\n";
+  if(metered)out+="    if(fuel==0){fail(\"E_FUEL\\n\",77);}\n    --fuel;\n";
+  out+="    auto f=frames[used-1];\n    switch(f.id){\n";
   const auto child=[&](std::size_t n){return "push("+idx(n)+",f.arg,f.depth);";};
   for(std::size_t i=0;i<p.nodes.size();++i){
     const auto& n=p.nodes[i];
@@ -135,10 +139,11 @@ struct Frame { std::size_t id,depth; i64 arg; unsigned phase=0; i64 left=0; };
   if(out.size()>256*1024)return std::nullopt;
   return out;
 }
-[[nodiscard]] inline std::optional<std::string> emit(const Stage& p,i64 input){
-  auto fn=emit_function(p,0);if(!fn)return {};
+[[nodiscard]] inline std::optional<std::string> emit(const Stage& p,i64 input,std::size_t fuel_limit=max_program_fuel){
+  if(fuel_limit==0||fuel_limit>max_program_fuel)return {};
+  auto fn=emit_function(p,0,0,true);if(!fn)return {};
   auto out=preamble()+*fn;
-  out+="int main(){static Frame workspace["+std::to_string(workspace_frames(p))+"]{};std::printf(\"%lld\\n\",static_cast<long long>(evaluate0("+number(input)+",workspace)));}\n";
+  out+="int main(){static Frame workspace["+std::to_string(workspace_frames(p))+"]{};std::size_t fuel="+std::to_string(fuel_limit)+";std::printf(\"%lld\\n\",static_cast<long long>(evaluate0("+number(input)+",workspace,fuel)));}\n";
   if(out.size()>256*1024)return {};
   return out;
 }
@@ -149,7 +154,8 @@ struct Frame { std::size_t id,depth; i64 arg; unsigned phase=0; i64 left=0; };
   for(const auto& n:p.nodes)if(n.op==Op::arg||n.op==Op::self)return false;
   return true;
 }
-[[nodiscard]] inline std::optional<std::string> emit_pipeline(const Stage& upstream,const std::vector<Stage>& stages,const std::vector<Stage>& bindings={}){
+[[nodiscard]] inline std::optional<std::string> emit_pipeline(const Stage& upstream,const std::vector<Stage>& stages,const std::vector<Stage>& bindings={},std::size_t fuel_limit=max_program_fuel){
+  if(fuel_limit==0||fuel_limit>max_program_fuel)return {};
   if(stages.empty()||stages.size()>max_stages||bindings.size()>max_bindings||
      !validate_prefix(upstream,bindings.size()))return {};
   auto out=preamble();
@@ -164,24 +170,24 @@ struct Frame { std::size_t id,depth; i64 arg; unsigned phase=0; i64 left=0; };
     const auto needed=workspace_frames(bindings[i],i);
     if(needed>capacity)capacity=needed;
   }
-  std::string main="int main(){static Frame workspace["+std::to_string(capacity)+"]{};";
+  std::string main="int main(){static Frame workspace["+std::to_string(capacity)+"]{};std::size_t fuel="+std::to_string(fuel_limit)+";";
   if(!bindings.empty())main+="i64 locals["+std::to_string(bindings.size())+"]{};";
   for(std::size_t i=0;i<bindings.size();++i){
     if(!validate_prefix(bindings[i],i))return {};
-    auto fn=emit_function(bindings[i],i,i);if(!fn)return {};
+    auto fn=emit_function(bindings[i],i,i,true);if(!fn)return {};
     out+=*fn;
     if(out.size()>256*1024)return {};
-    main+="locals["+std::to_string(i)+"]=evaluate"+std::to_string(i)+"(0,workspace"+(i?",{locals,"+std::to_string(i)+"}":"")+");";
+    main+="locals["+std::to_string(i)+"]=evaluate"+std::to_string(i)+"(0,workspace"+(i?",{locals,"+std::to_string(i)+"}":"")+",fuel);";
   }
   const auto base=bindings.size();
-  auto first=emit_function(upstream,base,base);if(!first)return {};
+  auto first=emit_function(upstream,base,base,true);if(!first)return {};
   out+=*first;
-  main+="auto value=evaluate"+std::to_string(base)+"(0,workspace"+(base?",{locals,"+std::to_string(base)+"}":"")+");";
+  main+="auto value=evaluate"+std::to_string(base)+"(0,workspace"+(base?",{locals,"+std::to_string(base)+"}":"")+",fuel);";
   for(std::size_t i=0;i<stages.size();++i){
-    auto fn=emit_function(stages[i],base+i+1);if(!fn)return {};
+    auto fn=emit_function(stages[i],base+i+1,0,true);if(!fn)return {};
     out+=*fn;
     if(out.size()>256*1024)return {};
-    main+="value=evaluate"+std::to_string(base+i+1)+"(value,workspace);";
+    main+="value=evaluate"+std::to_string(base+i+1)+"(value,workspace,fuel);";
   }
   out+=main+"std::printf(\"%lld\\n\",static_cast<long long>(value));}\n";
   if(out.size()>256*1024)return {};

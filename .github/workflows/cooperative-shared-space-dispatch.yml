@@ -1,0 +1,40 @@
+name: Cooperative shared space dispatch
+on:
+  pull_request:
+    paths:
+      - 'runtime/SharedSpaceDispatch.hpp'
+      - 'runtime/SharedSpaceGate.hpp'
+      - 'runtime/SingleSpaceGate.hpp'
+      - 'runtime/ActorCooperativeScheduler.hpp'
+      - 'verification/shared_space_dispatch_test.cpp'
+      - 'verification/actor_cooperative_scheduler_test.cpp'
+      - '.github/workflows/cooperative-shared-space-dispatch.yml'
+permissions:
+  contents: read
+jobs:
+  dispatch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head adapter execution
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in 0 2; do
+            g++ -std=c++17 -O"$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/shared_space_dispatch_test.cpp -o "$RUNNER_TEMP/dispatch"
+            timeout 30 "$RUNNER_TEMP/dispatch"
+          done
+          clang++ -std=c++17 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -Iruntime verification/shared_space_dispatch_test.cpp -o "$RUNNER_TEMP/dispatch-san"
+          timeout 30 "$RUNNER_TEMP/dispatch-san"
+      - name: Actual cooperative scheduler integration
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build --target oresforge_cooperative_actor_scheduler --parallel 2
+          ctest --test-dir build -R '^forge_cooperative_actor_scheduler_host_v1$' --no-tests=error --output-on-failure

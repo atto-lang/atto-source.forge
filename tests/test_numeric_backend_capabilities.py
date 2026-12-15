@@ -31,12 +31,42 @@ BACKENDS = frozenset(("java", "llvm", "net", "wasm", "forge"))
 EXPECTED_BACKEND = "forge"  # fixed by repository identity, not user-editable manifest
 
 
+UNSUPPORTED_SCOPE_NOTES = {
+    "math_i64_unary": "Checked unary-minus scalar operation exists in Forge, but Math.abs(int)/Math.neg(int) source module dispatch and typed guest overload lowering are UNSUPPORTED; this source-only contract is not compiled guest evidence.",
+    "bigint_div_rem": "Shared exact BigInt contract pinned; no guest arbitrary-precision lowering for this operation.",
+    "bigint_to_i64_checked": "Shared exact BigInt contract pinned; no guest arbitrary-precision lowering for this operation.",
+    "bigint_to_f64_exact": "Shared exact BigInt contract pinned; no guest arbitrary-precision lowering for this operation.",
+    "bigint_to_f64_nearest": "Shared exact BigInt contract pinned; no guest arbitrary-precision lowering for this operation.",
+    "decimal_round_context": "Shared Decimal precision contract pinned; no guest Decimal implementation for this operation.",
+    "decimal_to_f64_exact": "Shared Decimal precision contract pinned; no guest Decimal implementation for this operation.",
+    "decimal_to_f64_nearest": "Shared Decimal precision contract pinned; no guest Decimal implementation for this operation.",
+    "binary64_strict_profile": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_next_after": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_ulp": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_approx_eq": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_fma": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_sqrt": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+    "binary64_transcendentals": "Strict floating contract pinned; Forge currently fails closed on unlowered float semantics.",
+}
+
+
 def check_claim_is_not_self_attested(status, proof):
     if status == "verified_compiled":
         raise ValueError(
             "compiled parity requires independently verified protected CI evidence")
     if proof != {}:
         raise ValueError("unverified feature cannot attach self-reported test evidence")
+
+
+def check_feature_evidence(name, status, proof):
+    if name not in FEATURES or status not in STATUSES:
+        raise ValueError("unknown feature or status")
+    if name in UNSUPPORTED_SCOPE_NOTES:
+        if status != "unsupported_explicit" or proof != {"scope": UNSUPPORTED_SCOPE_NOTES[name]}:
+            raise ValueError("unsupported scope must match the reviewed feature note exactly")
+        check_claim_is_not_self_attested(status, {})
+    else:
+        check_claim_is_not_self_attested(status, proof)
 
 
 class NumericParityAdmissionTest(unittest.TestCase):
@@ -78,14 +108,34 @@ class NumericParityAdmissionTest(unittest.TestCase):
                 self.assertIsInstance(proof, dict)
                 # A manifest, URL and case counts from this same PR cannot
                 # attest to their own compiler execution.
-                if set(proof) == {"scope"}:
-                    # Documentary scope is not execution evidence.
-                    self.assertEqual(status, "unsupported_explicit")
-                    self.assertIsInstance(proof["scope"], str)
-                    self.assertTrue(proof["scope"].strip())
-                    check_claim_is_not_self_attested(status, {})
-                else:
-                    check_claim_is_not_self_attested(status, proof)
+                check_feature_evidence(name, status, proof)
+
+    def test_reviewed_scope_notes_reject_mutations(self):
+        # Each feature must reject free text and invented attestations.
+        for name in sorted(FEATURES):
+            note = UNSUPPORTED_SCOPE_NOTES.get(name)
+            expected = {"scope": note} if note else {}
+            status = ("implemented_unverified" if name in
+                      ("source_i64", "checked_i64_overflow") else "unsupported_explicit")
+            with self.subTest(feature=name):
+                check_feature_evidence(name, status, expected)
+                for proof in ({"scope": "native CI passed"}, {"scope": " "},
+                              {"scope": True}, {"scope": note or "extra", "run": 123},
+                              {"verified_compiled": True}):
+                    with self.assertRaises(ValueError):
+                        check_feature_evidence(name, status, proof)
+                with self.assertRaises(ValueError):
+                    check_feature_evidence(name, "verified_compiled", expected)
+                if note:
+                    for proof in ({}, {"scope": note + " "}, {"scope": note.upper()}):
+                        with self.assertRaises(ValueError):
+                            check_feature_evidence(name, status, proof)
+                    with self.assertRaises(ValueError):
+                        check_feature_evidence(name, "implemented_unverified", expected)
+        with self.assertRaises(ValueError):
+            check_feature_evidence("invented", "unsupported_explicit", {})
+        with self.assertRaises(ValueError):
+            check_feature_evidence("source_i64", "invented", {})
 
     def test_forged_compiled_status_and_proofs_are_refused(self):
         # Synthetic malicious/self-reported metadata must never promote a

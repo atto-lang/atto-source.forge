@@ -1,0 +1,34 @@
+name: Native Atto lifecycle guest
+on:
+  pull_request:
+    paths:
+      - 'fixtures/vrtl-lifecycle/**'
+      - 'verification/vrtl_lifecycle_native.sh'
+      - '.github/workflows/vrtl-lifecycle-native.yml'
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Pin exact head, tree and fixture
+        env:
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD"
+          test "$(git hash-object fixtures/vrtl-lifecycle/lifecycle.atto)" = "b2e900250142f1d2b0a05d503427c1da5e1d5aec"
+          git rev-parse HEAD HEAD^{tree}
+          c++ --version
+          cmake --version
+      - name: Build native compiler
+        run: |
+          cmake -S . -B build-vrtl -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-vrtl --target oresforge -j2
+      - name: Compile and run actual native lifecycle guests
+        run: bash verification/vrtl_lifecycle_native.sh build-vrtl/oresforge c++ fixtures/vrtl-lifecycle/lifecycle.atto fixtures/vrtl-lifecycle/admission.atto

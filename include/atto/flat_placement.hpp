@@ -25,7 +25,11 @@ struct FlatPlacement {
 struct FlatLeaf {std::uint64_t width;std::vector<std::size_t> path;};
 struct FlatShape {std::vector<layout::Layout> layouts;std::vector<FlatLeaf> leaves;};
 [[nodiscard]] inline std::optional<FlatShape> flat_shape(const FlatPlacement& p){
-  if(p.owners.empty()||p.owners.size()>8)return std::nullopt;
+  if(p.owners.empty()||p.owners.size()>8||p.widths.empty()||p.widths.size()>8)return std::nullopt;
+  // The parser limits every declaration, not just the reachable root.
+  // Recheck before layout planning so synthesized plans cannot bypass it.
+  for(const auto& owner:p.owners)
+    if(owner.fields.empty()||owner.fields.size()>8)return std::nullopt;
   auto layouts=layout::plan(p.owners);if(!layouts)return std::nullopt;
   std::vector<FlatLeaf> leaves;std::vector<std::size_t> path;
   const auto visit=[&](auto&& self,std::size_t owner)->bool{

@@ -1,0 +1,58 @@
+name: Queue delivery shared scalar guard
+on:
+  pull_request:
+    paths: ['contracts/queue-delivery-v1/**', '.github/workflows/queue-delivery-v1.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/queue-delivery-v1/lease-guards.atto)" = 3618b3090f30a25c727d47538b811ed82bd87175
+      - name: Build official Forge compiler and execute native guest controls
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-delivery -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-delivery --target oresforge -j2
+          compiler="$PWD/build-delivery/oresforge"
+          sha256sum "$compiler"
+          src="$PWD/contracts/queue-delivery-v1/lease-guards.atto"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/driver.cpp" <<'CPP'
+          #include <cstdint>
+          #include <iostream>
+          extern "C" std::int64_t oresforge_entry();
+          int main(){std::cout << oresforge_entry() << '\n';}
+          CPP
+          run_guest() {
+            "$compiler" emit-call-asm x86_64 "$1" > "$tmp/guest.s"
+            test -s "$tmp/guest.s"
+            c++ -Wall -Wextra -Werror -x assembler "$tmp/guest.s" -x c++ "$tmp/driver.cpp" -o "$tmp/guest"
+            timeout 10 "$tmp/guest" > "$tmp/observed"
+            printf '%s\n' "$2" > "$tmp/expected"
+            cmp "$tmp/expected" "$tmp/observed"
+          }
+          test "$(git hash-object contracts/queue-delivery-v1/generate.mjs)" = 25b0b75ee28f5d08b97eb09277d16ac8495e2c63
+          node contracts/queue-delivery-v1/generate.mjs "$tmp/inputs"
+          test "$(find "$tmp/inputs" -maxdepth 1 -type f -name '*.atto' | wc -l)" = 6
+          for i in 0 1 2 3 4; do test -f "$tmp/inputs/mutant-$i.atto"; done
+          cmp "$src" "$tmp/inputs/baseline.atto"
+          run_guest "$tmp/inputs/baseline.atto" 42
+          for input in "$tmp/inputs/"mutant-*.atto; do
+            run_guest "$input" 1
+          done
+          echo 'QUEUE_DELIVERY_SCALAR_PASS cases=27 mutants=5'

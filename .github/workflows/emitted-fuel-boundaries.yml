@@ -1,0 +1,36 @@
+name: Source-local emitted fuel boundaries
+on:
+  pull_request:
+    paths:
+      - 'include/atto/closed_recursive_stage.hpp'
+      - 'tests/emitted-fuel-boundaries/**'
+      - '.github/workflows/emitted-fuel-boundaries.yml'
+permissions:
+  contents: read
+jobs:
+  emitted:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [0, 2]
+    steps:
+      - name: Require source-local head
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$HEAD_REPO" = "$GITHUB_REPOSITORY"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute actual emitted guests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          python3 tests/emitted-fuel-boundaries/verify-forge.py "$PWD"

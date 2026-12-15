@@ -1,0 +1,44 @@
+name: Forge continuation and checked division research parity
+on:
+  pull_request:
+    paths: ['CMakeLists.txt', 'tests/research-*', 'tests/research_*', 'tests/native_continuation_fixed_backing_test.cpp', 'tests/fixtures/research-lazy-division-corpus-v1.json', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'formal/ResearchUniqueAllocationReuseV1.mjs', 'formal/MultiPoolReceiptGenerationBitvectors.smt2', 'verification/receipt_generation_mutations.py', 'compiler/**', 'codegen/**', '.github/workflows/forge-research-parity.yml']
+  push:
+    branches: [main]
+    paths: ['CMakeLists.txt', 'tests/research-*', 'tests/research_*', 'tests/native_continuation_fixed_backing_test.cpp', 'tests/fixtures/research-lazy-division-corpus-v1.json', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'formal/ResearchUniqueAllocationReuseV1.mjs', 'formal/MultiPoolReceiptGenerationBitvectors.smt2', 'verification/receipt_generation_mutations.py', 'compiler/**', 'codegen/**', '.github/workflows/forge-research-parity.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Native continuation traces and histories
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target research_continuation_trace_test research_continuation_history_test native_continuation_transition_replay_test oresforge -j2
+          ctest --test-dir "$RUNNER_TEMP/build" --no-tests=error --output-on-failure -V -R '^(research_continuation_(trace|history)_test|native_continuation_transition_replay_test)$'
+          "$CXX" -std=c++20 -O1 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -pthread -Ishared tests/native_continuation_fixed_backing_test.cpp -o "$RUNNER_TEMP/fixed"
+          "$RUNNER_TEMP/fixed"
+      - name: Adapted checked scalar guest and reference allocation model
+        run: |
+          set -euo pipefail
+          node tests/research-lazy-division-guest.mjs "$RUNNER_TEMP/build/oresforge"
+          node formal/ResearchUniqueAllocationReuseV1.mjs
+      - name: Strict formal replay and mutation sensitivity
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+          python3 verification/receipt_generation_mutations.py
+          git log -1 --format='QUALIFIED_SOURCE_HEAD_TREE %H %T'

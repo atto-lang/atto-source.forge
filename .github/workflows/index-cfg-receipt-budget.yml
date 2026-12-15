@@ -1,0 +1,58 @@
+name: Forge exact CFG receipt budget
+on:
+  pull_request:
+    paths:
+      - 'compiler/index_cfg*.hpp'
+      - 'compiler/index_unit_v1.hpp'
+      - 'verification/index_cfg_receipt*'
+      - 'verification/formal/index-cfg-receipt-budget-width.smt2'
+      - 'CMakeLists.txt'
+      - '.github/workflows/index-cfg-receipt-budget.yml'
+permissions:
+  contents: read
+jobs:
+  budget:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact source identity, component oracle and solver
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object compiler/index_cfg_receipt_budget_v1.hpp)" = c853291d1591de3dcf184c4c55e52359679b37a7
+          test "$(git hash-object verification/index_cfg_receipt_budget_test.cpp)" = 2821e6afc6a20ef4ee4369fa1015e49068646013
+          test "$(git hash-object verification/formal/index-cfg-receipt-budget-width.smt2)" = c2492f816b3d3fde68865bf3a7a845ca50508681
+          test "$(git hash-object compiler/index_cfg_v1.hpp)" = 09bb24955372c816dcd35b27e7d52b40cebe7125
+          test "$(git hash-object compiler/index_unit_v1.hpp)" = 16a5e37df1aa2412821870ded40dd310072f0fb3
+          test "$(git hash-object verification/index_cfg_receipt_boundary_test.cpp)" = dad7055d708857ba73c75895b76d2ef8ddadc5c4
+          c++ -std=c++20 -Wall -Wextra -Werror -O2 -Icompiler verification/index_cfg_receipt_budget_test.cpp -o "$RUNNER_TEMP/opt"
+          c++ -std=c++20 -Wall -Wextra -Werror -O1 -fsanitize=undefined -fno-sanitize-recover=all -Icompiler verification/index_cfg_receipt_budget_test.cpp -o "$RUNNER_TEMP/ubsan"
+          for lane in opt ubsan; do
+            actual=$(timeout 60s "$RUNNER_TEMP/$lane")
+            test "$actual" = 'FORGE_CFG_KEY_BUDGET_PASS scalars=1111997 comparisons=3335991 raw_only_mutant=1 boundary=9'
+            printf '%s %s\n' "$lane" "$actual"
+          done
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          printf '%s\n' unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60s z3 -smt2 verification/formal/index-cfg-receipt-budget-width.smt2 > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+      - name: Build real compiler and execute direct API and existing CFG tests
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/forge-build" -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/forge-build" --target oresforge oresforge_index_cfg_receipt_boundary --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/forge-build" -R '^forge_index_cfg_(receipt_boundary|call_v1)$' --no-tests=error -V | tee "$RUNNER_TEMP/receipt"
+          grep -F 'FORGE_CFG_RECEIPT_BOUNDARY_PASS exact=2 one_over=2 preflight=2' "$RUNNER_TEMP/receipt"
+          grep -F 'forge_index_cfg_call_v1' "$RUNNER_TEMP/receipt"
+          git diff --exit-code HEAD --

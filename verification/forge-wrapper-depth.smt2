@@ -1,0 +1,25 @@
+(set-logic QF_BV)
+; Abstract closed DAG of <=64 functions. A call path cannot repeat a vertex.
+; Original depth is bounded by the number of vertices minus one.
+(declare-const vertices (_ BitVec 8))
+(declare-const depth (_ BitVec 8))
+(assert (bvuge vertices #x01))
+(assert (bvule vertices #x40))
+(assert (bvult depth vertices))
+(push)
+(assert (bvuge depth #x80))
+(check-sat)
+(pop)
+; Removing a wrapper edge cannot increase path depth.
+(push)
+(assert (bvuge depth #x01))
+(assert (bvugt (bvsub depth #x01) depth))
+(check-sat)
+(pop)
+; Outside the closed DAG premise, depth rejection is observable.
+(push)
+(declare-const unrestricted (_ BitVec 8))
+(assert (= unrestricted #x80))
+(assert (bvult (bvsub unrestricted #x01) #x80))
+(check-sat)
+(pop)
