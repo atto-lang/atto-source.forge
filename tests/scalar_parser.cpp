@@ -59,6 +59,13 @@ int main() {
   }
   assert(parse_source("fnc main():int{@x=1;set x< -42;return x;}").error!=ParseError::immutable_reassignment);
   assert(parse_source("fnc main():int{@x=1;set x<-;return x;}").error!=ParseError::immutable_reassignment);
+  for(const auto* body:{"int @ bool x=true;return 42;",
+      "int @ mut bool x=true;return 42;","int @ int x=42;return x;",
+      "int @ x:bool=42;return x;","int @ x=true;return 42;"}){
+    assert(!parse_source(std::string("fnc main():int{")+body+"}").ok());
+  }
+  assert(parse_source("fnc main():int{int @ x=42;return x;}").ok());
+  assert(parse_source("fnc main():int{@ bool x=true;if x then return 42;else return 0;fi}").ok());
   for(const auto* body:{"@x=1;set x<-42;return x;","@mut x=1;@ x=42;return x;",
       "const @x=42;return x;","@ x;return 42;","@ x=42;return @x;","mut @x=42;return x;",
       "val mut mut x=42;return x;","int @ x:int=42;return x;"}){
