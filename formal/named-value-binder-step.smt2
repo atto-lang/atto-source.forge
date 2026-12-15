@@ -31,3 +31,6 @@
 (push)(assert named)(assert known-label)(assert (= slot (select bindings p)))(assert (not accept))(check-sat)(pop)
 (push)(assert named)(assert (not known-label))(assert (not accept))(check-sat)(pop)
 (push)(assert (not named))(assert named-seen)(assert (= slot t))(assert (not accept))(check-sat)(pop)
+; Unknown labels and invalid slots cannot be admitted.
+(push)(assert accept)(assert named)(assert (not known-label))(check-sat)(pop)
+(push)(assert accept)(assert (or (< slot 0) (>= slot n)))(check-sat)(pop)
