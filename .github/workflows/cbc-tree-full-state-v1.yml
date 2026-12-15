@@ -1,0 +1,33 @@
+name: CBC full-state accounting (Forge host reference)
+on:
+  pull_request:
+    paths:
+      - 'verification/cbc-tree-full-state-v1.cpp'
+      - '.github/workflows/cbc-tree-full-state-v1.yml'
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and compare both traces across optimization modes
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object verification/cbc-tree-full-state-v1.cpp)" = 20828b5b4f19a55d2d851b3fb4a73b2dd248db4d
+          for mode in O0 O3 ubsan; do
+            flags=("-$mode")
+            if [[ "$mode" == ubsan ]]; then flags=(-O1 -fsanitize=undefined -fno-sanitize-recover=all); fi
+            g++ -std=c++20 -Wall -Wextra -Werror -pedantic "${flags[@]}" verification/cbc-tree-full-state-v1.cpp -o "$RUNNER_TEMP/probe"
+            "$RUNNER_TEMP/probe" > "$RUNNER_TEMP/charge.tsv"
+            "$RUNNER_TEMP/probe" --full-state > "$RUNNER_TEMP/full.tsv"
+            printf '%s  %s\n' 15b567505ebbe820d9af35bdb71ec495b41fd3f7c45cf8ed00f1bb846fbca913 "$RUNNER_TEMP/charge.tsv" 81b5a328d023c514e205324652befbb008b3ed38394a93f2808b78b61bc81056 "$RUNNER_TEMP/full.tsv" | sha256sum -c -
+          done
+          git diff --exit-code HEAD --

@@ -12,6 +12,8 @@ on:
       - 'compiler/ir.hpp'
       - 'compiler/frontend.hpp'
       - 'compiler/frontend.cpp'
+      - 'include/atto/checked_i64.hpp'
+      - 'include/atto/decimal_i64.hpp'
       - 'compiler/call_native.cpp'
       - 'compiler/call_native.hpp'
       - 'tests/linked_object_session.cpp'
@@ -21,9 +23,11 @@ on:
       - 'compiler/persistent_assembly.hpp'
       - 'compiler/persistent_assembly.cpp'
       - 'compiler/scalar_assembly_admission.hpp'
-      - 'tests/persistent_namespace_provider.cpp'
+      - 'compiler/cache_scalar_assembly_admission.hpp'
+      - 'tests/cache_scalar_assembly_admission.cpp'
       - 'codegen/native.cpp'
       - 'codegen/native.hpp'
+      - 'tests/persistent_namespace_provider.cpp'
       - 'tests/persistent_assembly_api.cpp'
       - 'compiler/cache_envelope.hpp'
       - 'compiler/cache_envelope.cpp'
@@ -60,6 +64,8 @@ jobs:
             if [ "$name" = cold ]; then test "$rc" = 42; else test "$rc" = 43; fi
           done
           echo INCREMENTAL_FORGE_NATIVE_42_43
+          c++ -std=c++20 -I. -Iinclude tests/cache_scalar_assembly_admission.cpp -o /tmp/atto-cache-admission
+          /tmp/atto-cache-admission
           c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/compiler_cache_envelope.cpp -lcrypto -o /tmp/atto-forge-envelope
           /tmp/atto-forge-envelope
           c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/persistent_assembly.cpp -lcrypto -o /tmp/atto-forge-persistent

@@ -1,0 +1,39 @@
+name: Cooperative carrier lifetime identity
+on:
+  pull_request:
+    paths:
+      - 'runtime/CarrierLifetimeIdentity.hpp'
+      - 'runtime/ActorCooperativeScheduler.hpp'
+      - 'runtime/ActorStackDomain.hpp'
+      - 'verification/carrier_lifetime_identity_test.cpp'
+      - 'verification/actor_cooperative_scheduler_test.cpp'
+      - '.github/workflows/cooperative-carrier-identity.yml'
+permissions:
+  contents: read
+jobs:
+  identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact-head lifetime issuer tests
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          for opt in -O0 -O2; do
+            g++ -std=c++20 "$opt" -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime verification/carrier_lifetime_identity_test.cpp -o /tmp/atto-carrier-identity
+            timeout 40 /tmp/atto-carrier-identity
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wpedantic -Werror -pthread -fsanitize=address,undefined -Iruntime verification/carrier_lifetime_identity_test.cpp -o /tmp/atto-carrier-identity-san
+          timeout 40 /tmp/atto-carrier-identity-san
+      - name: Actual guarded-stack scheduler regression
+        run: |
+          set -eu
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build --target oresforge_cooperative_actor_scheduler --parallel 2
+          ctest --test-dir build -R '^forge_cooperative_actor_scheduler_host_v1$' --no-tests=error --output-on-failure
