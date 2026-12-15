@@ -5,6 +5,7 @@
 #include "atto/reusable_slot.hpp"
 #include "atto/point_placement.hpp"
 #include "atto/flat_placement.hpp"
+#include "atto/constructor_initialization.hpp"
 #include "atto/decimal_i64.hpp"
 #include "atto/exact_quantity_scale.hpp"
 #include <algorithm>
@@ -2860,7 +2861,22 @@ class Parser {
         if((i&&!k(Kind::comma))||!w(spellings[i])||!w(decl.fields[i].first))return bad();
       }
       if(!k(Kind::rparen)||!k(Kind::lbrace))return bad();
-      for(const auto& f:decl.fields)if(!w("self")||!k(Kind::dot)||!w(f.first)||!k(Kind::equals)||!w(f.first)||!k(Kind::semicolon))return bad();
+      // Each initializer is still a pure copy of its own formal. Track
+      // nominal field slots, not declaration order or number of statements.
+      namespace init=oresforge::constructor_init;
+      const init::Mask required=(init::Mask{1}<<decl.fields.size())-1;
+      init::Facts facts{0,0};
+      while(current().kind!=Kind::rbrace){
+        if(!w("self")||!k(Kind::dot)||current().kind!=Kind::name)return bad();
+        const auto field=std::find_if(decl.fields.begin(),decl.fields.end(),
+          [&](const auto& f){return f.first==text();});
+        if(field==decl.fields.end())return bad();
+        const auto bit=init::Mask{1}<<static_cast<std::size_t>(field-decl.fields.begin());
+        ++pos_;
+        if(!k(Kind::equals)||!w(field->first)||!k(Kind::semicolon)||
+           !init::fresh_write(facts,required,bit,facts))return bad();
+      }
+      if(!init::complete(facts,required))return bad();
       if(!k(Kind::rbrace)||!k(Kind::rbrace))return bad();
       plan.owners.push_back(std::move(decl));
     }
@@ -2968,8 +2984,20 @@ class Parser {
        !w("int")||!w("x")||!k(Kind::semicolon)||!w("int")||!w("y")||!k(Kind::semicolon)||
        !k(Kind::rbrace)||!w("with")||!k(Kind::lbrace)||!w("constructor")||
        !k(Kind::lparen)||!w("int")||!w("x")||!k(Kind::comma)||!w("int")||!w("y")||
-       !k(Kind::rparen)||!k(Kind::lbrace)||!w("self")||!k(Kind::dot)||!w("x")||!k(Kind::equals)||!w("x")||!k(Kind::semicolon)||
-       !w("self")||!k(Kind::dot)||!w("y")||!k(Kind::equals)||!w("y")||!k(Kind::semicolon)||!k(Kind::rbrace)||!k(Kind::rbrace)||
+       !k(Kind::rparen)||!k(Kind::lbrace))return bad();
+    namespace init=oresforge::constructor_init;
+    init::Facts facts{0,0};
+    while(current().kind!=Kind::rbrace){
+      if(!w("self")||!k(Kind::dot))return bad();
+      init::Mask bit=0;
+      std::string_view field;
+      if(name("x")){bit=1;field="x";}
+      else if(name("y")){bit=2;field="y";}
+      else return bad();
+      if(!k(Kind::equals)||!w(field)||!k(Kind::semicolon)||
+         !init::fresh_write(facts,3,bit,facts))return bad();
+    }
+    if(!init::complete(facts,3)||!k(Kind::rbrace)||!k(Kind::rbrace)||
        !w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
        !w("let")||!w("Storage")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||!w("s")||!k(Kind::equals)||
        !op("alloc")||!w("Point")||!k(Kind::semicolon)||
