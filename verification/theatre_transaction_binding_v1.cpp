@@ -69,4 +69,5 @@ int main(){
  check(!make(Id{},t,x,parts(3))&&!make(d,Id{},x,parts(3))&&!make(d,t,Id{},parts(3)));
  check(make(fill<16>(4),t,x,parts(3))->digest!=p->digest&&make(d,fill<16>(4),x,parts(3))->digest!=p->digest);
  std::cout<<"FORGE_TX_HOST_PASS subsets="<<subsets<<" permutations="<<permutations<<" guest_atto=0\n";
+ return 0;
 }
