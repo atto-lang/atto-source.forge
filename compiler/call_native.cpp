@@ -511,9 +511,9 @@ class Parser {
       const int predicate=logical_or(d+1);
       require_boolean(predicate);
       expect("then");
-      if (!take("^")) expect("return");
-      const int yes=option_return(d+1);
-      expect(";");
+      // Only closed terminating branches are admitted. The recursive
+      // continuation consumes its own return but never the enclosing fi.
+      const int yes=option_terminal_body(d+1);
       expect("fi");
       const int no=option_terminal_body(d+1);
       return add(Kind::OptionIf,0,{}, {predicate,yes,no});
