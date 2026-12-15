@@ -9,7 +9,7 @@
 namespace atto::forge::scalar {
 enum class Kind {
   name, integer, quoted, lparen, rparen, lbracket, rbracket, lbrace, rbrace, colon, double_colon, colon_assign, lt, gt, semicolon, dot, equals, comma, question,
-  plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, bullet, end
+  plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, bullet, at, end
 };
 struct Token { Kind kind; std::size_t offset; std::size_t length; };
 enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported };
@@ -217,6 +217,7 @@ inline constexpr std::size_t max_strict_tokens = 256;
         case '^': kind = Kind::caret; break;
         case '~': kind = Kind::tilde; break;
         case '!': kind = Kind::bang; break;
+        case '@': kind = Kind::at; break;
         default:
           out.error = LexError::unsupported_byte;
           out.error_offset = start;
