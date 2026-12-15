@@ -37,4 +37,24 @@ int main(int argc,char**argv){using namespace oresforge; if(argc!=3&&argc!=5)ret
  different=ir;different.instructions.at(0).b^=1;require(ir!=different);
  different=ir;different.instructions.at(0).op=Op::Return;require(ir!=different);
  auto cold=s.build(formatted,Arch::X86_64,true);require(!cold.reused&&cold.assembly==b.assembly&&s.frontend_runs()==parses+2);
+ const auto cost=source.size()+ir.instructions.size()*sizeof(Instruction)+b.assembly.size();
+ for(auto budget : {std::size_t{0},cost-1,cost,std::size_t{4u*1024u*1024u}}){
+   IncrementalSession bounded(budget);
+   auto first=bounded.build(source,Arch::X86_64);
+   require(!first.reused&&first.assembly==b.assembly);
+   require(bounded.retained_bytes()==(budget>=cost?cost:0));
+   bool bad=false;try{(void)bounded.build("fnc main(x: int): int { return missing; }",Arch::X86_64);}
+   catch(const std::runtime_error&){bad=true;}
+   require(bad&&bounded.retained_bytes()==(budget>=cost?cost:0));
+   auto next=bounded.build(source,Arch::X86_64);
+   require(next.reused==(budget>=cost)&&next.assembly==b.assembly);
+   auto forced=bounded.build(source,Arch::X86_64,true);
+   require(!forced.reused&&forced.assembly==b.assembly&&bounded.retained_bytes()<=budget);
+   auto cross=bounded.build(source,Arch::ARM64);
+   require(!cross.reused&&cross.assembly==emit_runtime_asm(parse_runtime_source(source),Arch::ARM64));
+   require(bounded.retained_bytes()<=budget);
+ }
+ bool excessive=false;try{IncrementalSession too_large(4u*1024u*1024u+1);}
+ catch(const std::invalid_argument&){excessive=true;}require(excessive);
+ std::cout<<"FORGE_SESSION_BUDGET_PASS lanes=4\n";
  std::cout<<"INCREMENTAL_FORGE|semantic-runtime-asm|arch-fenced|rollback|format-hit|cross-arch-frontend-reuse\n";}

@@ -1176,6 +1176,15 @@ Program parse_runtime_source(std::string_view source) {
   return Parser(source,true).parse();
 }
 
+IncrementalSession::IncrementalSession(std::size_t budget) : budget_(budget) {
+  if (budget>max_budget_) throw std::invalid_argument("E_INCREMENTAL_BUDGET: maximum 4 MiB");
+}
+
+std::size_t IncrementalSession::retained_bytes() const {
+  if (!prior_) return 0;
+  return prior_->source.size()+prior_->program.instructions.size()*sizeof(Instruction)+prior_->assembly.size();
+}
+
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
   // Only exact source from a successful generation may bypass parsing.
   const bool exact=!cold && prior_ && prior_->source==source;
@@ -1186,7 +1195,7 @@ IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, b
       prior_->program==program;
   auto assembly=reuse_asm ? prior_->assembly : emit_runtime_asm(program,arch);
   // Account retained payload without overflowing intermediate arithmetic.
-  constexpr std::size_t budget=4u*1024u*1024u;
+  const auto budget=budget_;
   if (source.size()<=budget &&
       program.instructions.size()<=(budget-source.size())/sizeof(Instruction) &&
       assembly.size()<=budget-source.size()-program.instructions.size()*sizeof(Instruction)) {
