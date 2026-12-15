@@ -1,3 +1,0 @@
-export pub[pkg] fnc helper;
-fnc helper(): int { return 42; }
-fnc main(): int { return helper(); }

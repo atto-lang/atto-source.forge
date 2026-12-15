@@ -1,2 +1,0 @@
-export pub[pkg] class Bar;
-fnc main(): int { return 42; }

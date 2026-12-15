@@ -1,0 +1,16 @@
+name: Actor scalar heap allocation and capacity verification
+on:
+  pull_request:
+    paths: ['runtime/arena/**','verification/actor_i64_heap_zero_alloc.c','verification/formal/actor-heap-capacity-v1.smt2','verification/actor_heap_zero_alloc.sh','.github/workflows/actor-heap-zero-alloc.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3
+      - run: bash verification/actor_heap_zero_alloc.sh

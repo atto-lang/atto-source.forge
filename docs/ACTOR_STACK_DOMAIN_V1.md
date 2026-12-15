@@ -29,6 +29,8 @@ Java/LLVM semantic parity.
 
 ## Tests and limitations
 
+**Negative containment baseline:** overflowing a native actor stack currently faults the process if run in-process. A forked child guard-page SIGSEGV is only evidence of process isolation, not actor-only containment. Ordinary callback exceptions and logical checked-frame terminal overflow must be distinguished from physical stack faults. `ActorCheckedFrameBudget` is a host-only reference with non-recycling incarnation authority; compiler insertion before each activation and scheduler observation of terminal PANIC remain required. The portable checked-frame test exercises LIFO, stale and foreign receipt denial, quota exhaustion and terminal latching.
+
 `verification/actor_stack_domain_test.cpp` covers actual callback stack
 addresses, distinct actor stacks, per-actor persisted heap state, foreign
 handle and nested dispatch rejection, out-of-bounds access, stale handle
