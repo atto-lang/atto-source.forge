@@ -26,6 +26,18 @@ constexpr bool fresh_write(Facts f, Mask fields, Mask query, Facts& out) {
     out = {f.must | query, f.may | query};
     return true;
 }
+// Merge reachable abstract predecessors without treating a maybe-initialized
+// slot as definitely initialized. Unreachable edges must be removed upstream.
+constexpr bool merge(Facts a, Facts b, Mask fields, Facts& out) {
+    if (!valid(a, fields) || !valid(b, fields)) return false;
+    out = {a.must & b.must, a.may | b.may};
+    return true;
+}
+// Agreement is not completion: equal empty predecessor states cannot publish.
+// Exactly-once writes remain the obligation of fresh_write and sound inputs.
+constexpr bool complete(Facts f, Mask fields) {
+    return valid(f, fields) && f.must == fields;
+}
 constexpr bool equal_join(Facts f, Mask fields) {
     return valid(f, fields) && f.must == f.may;
 }
