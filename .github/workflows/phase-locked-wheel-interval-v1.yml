@@ -1,0 +1,34 @@
+name: Forge periodic wheel interval (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['runtime/PhaseLockedWheelIntervalV1.hpp', 'verification/phase_locked_wheel_interval_v1_test.cpp', 'runtime/PhaseLockedReleaseV1.hpp', 'shared/oreslang/runtime/NativeTimerWheel*', '.github/workflows/phase-locked-wheel-interval-v1.yml']
+  push:
+    branches: [main]
+    paths: ['runtime/PhaseLockedWheelIntervalV1.hpp', 'verification/phase_locked_wheel_interval_v1_test.cpp', 'runtime/PhaseLockedReleaseV1.hpp', 'shared/oreslang/runtime/NativeTimerWheel*', '.github/workflows/phase-locked-wheel-interval-v1.yml']
+permissions:
+  contents: read
+jobs:
+  wheel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact native wheel tests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test -z "$(git status --porcelain)"
+          for pair in 'gcc g++' 'clang clang++'; do
+            read -r cc cxx <<< "$pair"
+            for opt in 1 2; do
+              flags=(-O"$opt" -g -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie)
+              "$cc" -std=c11 "${flags[@]}" -Ishared -c shared/oreslang/runtime/NativeTimerWheel.c -o "$RUNNER_TEMP/wheel.o"
+              "$cxx" -std=c++17 "${flags[@]}" -no-pie -I. -Ishared verification/phase_locked_wheel_interval_v1_test.cpp "$RUNNER_TEMP/wheel.o" -o "$RUNNER_TEMP/wheel"
+              "$RUNNER_TEMP/wheel"
+            done
+          done

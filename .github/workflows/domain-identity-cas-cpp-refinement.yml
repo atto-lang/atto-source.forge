@@ -1,0 +1,57 @@
+name: Forge monotonic domain C++ refinement
+on:
+  pull_request:
+    paths:
+      - 'formal/DomainIdentityCasCppRefinement.smt2'
+      - '.github/workflows/domain-identity-cas-cpp-refinement.yml'
+      - 'runtime/MonotonicDomainV1.hpp'
+      - 'verification/monotonic_domain_v1_test.cpp'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  formal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact-head Z3 representation refinement
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          timeout 60s z3 -smt2 formal/DomainIdentityCasCppRefinement.smt2 > "$RUNNER_TEMP/refinement.log" 2> "$RUNNER_TEMP/refinement.err"
+          test ! -s "$RUNNER_TEMP/refinement.err"
+          printf '%s\n' unsat unsat unsat unsat unsat unsat unsat unsat sat sat sat sat | diff - "$RUNNER_TEMP/refinement.log"
+          echo DOMAIN_IDENTITY_CPP_REFINEMENT_PASS
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: ['0','2']
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual eight-thread allocator
+        env:
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          "$CXX" -std=c++17 -O"$OPT" -Wall -Wextra -Werror -pedantic -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -no-pie -I . verification/monotonic_domain_v1_test.cpp -o "$RUNNER_TEMP/domain-test"
+          timeout 60s env ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 "$RUNNER_TEMP/domain-test"
+          git diff --exit-code HEAD --

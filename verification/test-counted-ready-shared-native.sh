@@ -9,7 +9,14 @@ trap 'rm -rf "$work"' EXIT
 test "$(git hash-object shared/oreslang/backend/CountedReadyGuest.hpp)" = 5f99e184ab71eb8eb3022d16bbcc04d1843ba335
 test "$(git hash-object shared/oreslang/runtime/NativeCountedI64Cursor.hpp)" = 3a1b3ff4cf235b721edf9dc64c1af411a94a74ee
 test "$(git hash-object shared/oreslang/runtime/NativeSelectArbiter.hpp)" = 2d85351e66e55aae19eb5e6a08a434643c2dc4e0
-test "$(git hash-object shared/oreslang/runtime/NativeSelectableI64Channel.hpp)" = bcb3a3eb9e0504f4bfa4808531a17126cacd0325
+# Requalify the current channel: batch write, move-empty notification batches,
+# and weak self-capture lifetime repair. Keep the exact blob gate.
+actual_channel="$(git hash-object shared/oreslang/runtime/NativeSelectableI64Channel.hpp)"
+expected_channel=72070a1760ba78c250f9be751292bbd8f506749f
+if [ "$actual_channel" != "$expected_channel" ]; then
+  echo "Counted-ready channel blob mismatch: expected $expected_channel, got $actual_channel" >&2
+  exit 1
+fi
 test "$(git hash-object shared/oreslang/runtime/NativeSelectableI64Future.hpp)" = 0c972dc190fc25533792a928461298492ba3b5ea
 test "$(git hash-object "$corpus/manifest.json")" = 944135b41af31963b6337ae099c76ed5e7753e3d
 python3 - "$corpus" <<'PY'

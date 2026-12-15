@@ -1,0 +1,37 @@
+name: Theatre candidate native shard projection
+on:
+  pull_request:
+    paths:
+      - 'runtime/theatre_shard_index_v1.hpp'
+      - 'verification/theatre_shard_index_v1_test.cpp'
+      - '.github/workflows/theatre-shard-index-v1-native.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      matrix:
+        compiler: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Execute exact-blob native reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.compiler }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object runtime/theatre_shard_index_v1.hpp)" = 6bfd60599d0ba51c1d5b46f1a732196b38cca2ed
+          test "$(git hash-object verification/theatre_shard_index_v1_test.cpp)" = b8e238e702c8132190ef8b80bf60b56a7316739a
+          "$CXX" --version
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined verification/theatre_shard_index_v1_test.cpp -o "$RUNNER_TEMP/shard-test"
+          "$RUNNER_TEMP/shard-test" | tee "$RUNNER_TEMP/shard-result"
+          grep -Fx 'SHARD_INDEX_REFERENCE_PASS goldens=156 generated=100000 rejects=6' "$RUNNER_TEMP/shard-result"
+          git diff --exit-code
+          echo 'HOST_REFERENCE_ONLY; compiled Atto guest NOT_EXECUTED'

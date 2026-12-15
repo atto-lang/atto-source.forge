@@ -1,0 +1,37 @@
+name: Forge emitted actor fuel boundaries
+on:
+  pull_request:
+    paths: ['compiler/actor_source.cpp','runtime/scalar_actor.*','runtime/actor_frames.hpp','runtime/CooperationBudget.hpp','runtime/arena/ActorOwnedI64Heap.*','verification/scalar_actor_stage0*','.github/workflows/emitted-actor-fuel-boundaries.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+          - cc: clang
+            cxx: clang++
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exact emitted actor guest and charge mutations
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+          CC: ${{ matrix.cc }}
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          python3 verification/scalar_actor_stage0_native.py --cc "$CC" --cxx "$CXX" --sanitize | tee "$RUNNER_TEMP/guest"
+          test "$(grep -c '^EMITTED_FUEL_BOUNDARY_PASS ' "$RUNNER_TEMP/guest")" = 5
+          grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2' "$RUNNER_TEMP/guest"
+          git diff --exit-code HEAD --

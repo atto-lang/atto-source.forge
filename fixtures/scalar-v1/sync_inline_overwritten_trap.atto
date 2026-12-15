@@ -1,0 +1,1 @@
+pub fnc main(): int { return sync task {let int x=0;set x=9223372036854775807+1;set x=42;return x;}; }

@@ -6,6 +6,7 @@ on:
       - 'core/perf_policy.atto'
       - 'jit/perf_probes.hpp'
       - 'tests/perf_probe_policy.cpp'
+      - 'tests/perf_probe_model.cpp'
       - 'tests/perf_policy_source.test.mjs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
@@ -19,6 +20,7 @@ on:
       - 'core/perf_policy.atto'
       - 'jit/perf_probes.hpp'
       - 'tests/perf_probe_policy.cpp'
+      - 'tests/perf_probe_model.cpp'
       - 'tests/perf_policy_source.test.mjs'
       - 'stdlib/perf_ids.atto'
       - 'stdlib/alloc/perf_trace_buffer.atto'
@@ -60,4 +62,14 @@ jobs:
               -fsanitize=address,undefined -fno-omit-frame-pointer \
               tests/perf_probe_policy.cpp -o /tmp/atto-perf-probe-policy-sanitized
             /tmp/atto-perf-probe-policy-sanitized
+          done
+      - name: Native independent sampling and owner-state model
+        shell: bash
+        run: |
+          set -euo pipefail
+          for compiler in g++ clang++; do
+            "$compiler" -std=c++17 -O2 -DNDEBUG -Wall -Wextra -Werror -pedantic tests/perf_probe_model.cpp -o /tmp/perf-model-release
+            /tmp/perf-model-release
+            "$compiler" -std=c++17 -O1 -g -Wall -Wextra -Werror -pedantic -fsanitize=address,undefined -fno-omit-frame-pointer tests/perf_probe_model.cpp -o /tmp/perf-model-sanitized
+            /tmp/perf-model-sanitized
           done

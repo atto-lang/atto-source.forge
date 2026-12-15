@@ -1,0 +1,46 @@
+name: Forge conditional return native guests
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'tests/conditional_return_native_guest.mjs'
+      - 'tests/fixtures/scoped-settlement-truth-table.atto'
+      - 'tests/conditional_selector_native_guest.mjs'
+      - 'tests/fixtures/conditional-return-selector-corpus*'
+      - '.github/workflows/conditional-return-native.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Bind and build exact compiler
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eux
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD 'HEAD^{tree}'
+          cmake -S . -B build-return -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-return --target oresforge --parallel 2
+      - name: Execute native guests and rejected source controls
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          set -euo pipefail
+          node tests/conditional_return_native_guest.mjs build-return/oresforge
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.mjs)" = f65c58970c2e23335c03660e8fe96a0bf2b94b58
+          test "$(git hash-object tests/fixtures/conditional-return-selector-corpus.test.mjs)" = e297d03f3c71e6ede5f64e1f1d69fe65dcaf1b70
+          node --test tests/fixtures/conditional-return-selector-corpus.test.mjs
+          node tests/conditional_selector_native_guest.mjs build-return/oresforge

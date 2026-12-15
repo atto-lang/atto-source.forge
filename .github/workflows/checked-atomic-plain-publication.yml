@@ -1,0 +1,33 @@
+name: Checked atomic ordinary-data publication (HOST_ONLY)
+on:
+  pull_request:
+    paths:
+      - 'include/atto/checked_atomic_i64_v1.hpp'
+      - 'include/atto/checked_i64.hpp'
+      - 'tests/checked_atomic_plain_publication.cpp'
+      - '.github/workflows/checked-atomic-plain-publication.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  publication:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Exercise actual host atomic cell
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object include/atto/checked_atomic_i64_v1.hpp include/atto/checked_i64.hpp
+          for opt in 0 2; do
+            g++ -std=c++20 -O"$opt" -Wall -Wextra -Werror -pthread -Iinclude tests/checked_atomic_plain_publication.cpp -o "$RUNNER_TEMP/publication"
+            timeout 60s "$RUNNER_TEMP/publication"
+          done
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Werror -pthread -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude tests/checked_atomic_plain_publication.cpp -o "$RUNNER_TEMP/publication-san"
+          timeout 60s "$RUNNER_TEMP/publication-san"

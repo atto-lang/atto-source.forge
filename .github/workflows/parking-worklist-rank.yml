@@ -1,0 +1,25 @@
+name: Forge actual parking worklist rank
+on:
+  pull_request:
+    paths: ['include/atto/runtime_parking_effects.hpp','tests/runtime_parking_worklist_rank.py','.github/workflows/parking-worklist-rank.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rank:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Measure actual production header in temporary probe
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git hash-object include/atto/runtime_parking_effects.hpp
+          python3 tests/runtime_parking_worklist_rank.py g++
+          python3 tests/runtime_parking_worklist_rank.py clang++

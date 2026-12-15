@@ -1,0 +1,35 @@
+name: forge atomic publication litmus
+on:
+  pull_request:
+    paths: ['tests/checked_atomic_publication.cpp','.github/workflows/checked-atomic-publication.yml','include/atto/checked_atomic_i64_v1.hpp']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: ['0','2']
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute bounded publication litmus
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object include/atto/checked_atomic_i64_v1.hpp)" = 43347bf36f7a9e8577dc880a21698da7797387ab
+          "$CXX" -std=c++20 -O"$OPT" -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -Iinclude tests/checked_atomic_publication.cpp -o "$RUNNER_TEMP/pub"
+          timeout 40 "$RUNNER_TEMP/pub" | tee "$RUNNER_TEMP/pub.log"
+          grep -Fx 'FORGE_PUBLICATION_PASS mode=release_acquire rounds=4096' "$RUNNER_TEMP/pub.log"
+          grep -Fx 'FORGE_PUBLICATION_PASS mode=seq_cst rounds=4096' "$RUNNER_TEMP/pub.log"
+          test -z "$(git status --porcelain --untracked-files=all)"

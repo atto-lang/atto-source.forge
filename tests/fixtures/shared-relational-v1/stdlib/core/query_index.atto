@@ -1,0 +1,16 @@
+// Pure admission guards for a bounded sorted index. No allocation or I/O.
+pub fnc query_index_insert_valid(int capacity, int count, int position) -> bool {
+  return count >= 0 && count < capacity && position >= 0 && position <= count;
+}
+
+pub fnc query_index_erase_valid(int capacity, int count, int position) -> bool {
+  return count >= 0 && count <= capacity && position >= 0 && position < count;
+}
+
+pub fnc query_index_cursor_valid(int count, int position, int end_position) -> bool {
+  return position >= 0 && position <= end_position && end_position <= count;
+}
+
+pub fnc query_index_cursor_next_valid(int count, int position, int end_position) -> bool {
+  return query_index_cursor_valid(count, position, end_position) && position < end_position;
+}

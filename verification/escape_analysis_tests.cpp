@@ -86,6 +86,77 @@ int main() {
     d = analyze(p, 48);
     need(d[0].storage == Storage::StackCandidate &&
          d[1].storage == Storage::StackCandidate, "aggregate frame within budget");
+    // Mixed alignments require padding before the second slot, not just
+    // rounding each payload. The old implementation admitted 72 bytes
+    // although an 8-byte slot followed by a 64-aligned slot needs 128.
+    p = base(); p.allocations[0] = record("p", 8, 8);
+    p.allocations.push_back(record("q", 8, 64));
+    p.uses.push_back({0, UseKind::LocalBorrow, 0, true});
+    p.uses.push_back({1, UseKind::FieldWrite, 0});
+    p.uses.push_back({1, UseKind::FieldWrite, 1});
+    p.uses.push_back({1, UseKind::LocalBorrow, 0, true});
+    for (std::size_t budget : {72u, 127u}) {
+      d = analyze(p, budget);
+      need(d[0].storage == Storage::StackCandidate &&
+           d[1].storage == Storage::PreserveAllocation, "mixed alignment padding");
+    }
+    d = analyze(p, 128);
+    need(d[0].storage == Storage::StackCandidate &&
+         d[1].storage == Storage::StackCandidate, "mixed alignment exact fit");
+    // Reversing the alignments changes required padding.
+    p.allocations[0] = record("p", 8, 64);
+    p.allocations[1] = record("q", 8, 8);
+    d = analyze(p, 72);
+    need(d[0].storage == Storage::StackCandidate &&
+         d[1].storage == Storage::StackCandidate, "descending alignment exact fit");
+    // A rejected slot must not consume space needed by later candidates.
+    p.allocations[0] = record("p", 8, 8);
+    p.allocations[1] = record("q", 8, 64);
+    p.allocations.push_back(record("r", 8, 8));
+    p.uses.push_back({2, UseKind::FieldWrite, 0});
+    p.uses.push_back({2, UseKind::FieldWrite, 1});
+    p.uses.push_back({2, UseKind::LocalBorrow, 0, true});
+    d = analyze(p, 72);
+    need(d[0].storage == Storage::StackCandidate &&
+         d[1].storage == Storage::PreserveAllocation &&
+         d[2].storage == Storage::StackCandidate, "rejection preserves frame budget");
+    // Maximum-size arithmetic: the first slot exhausts all but 7 bytes.
+    const auto huge = std::numeric_limits<std::size_t>::max();
+    p.allocations[0] = record("p", huge - 7, 8);
+    d = analyze(p, huge);
+    need(d[0].storage == Storage::StackCandidate &&
+         d[1].storage == Storage::PreserveAllocation &&
+         d[2].storage == Storage::PreserveAllocation, "maximum budget no wrap");
+    // Real candidate classifier: every relationship, including cycles,
+    // preserves both endpoints regardless of scalar-only use records.
+    for (unsigned graph=0; graph<512; ++graph) {
+      Program q;
+      q.complete_effect_graph=true;
+      q.allocations={record("a"),record("b"),record("c")};
+      bool connected[3]={false,false,false};
+      for (std::size_t i=0;i<3;++i) {
+        q.uses.push_back({i,UseKind::FieldWrite,0});
+        q.uses.push_back({i,UseKind::FieldWrite,1});
+        for(std::size_t j=0;j<3;++j) if(graph & (1u<<(i*3+j))) {
+          q.retains.push_back({i,j,0}); connected[i]=connected[j]=true;
+        }
+      }
+      auto result=analyze(q);
+      for(std::size_t i=0;i<3;++i)
+        need(result[i].storage==(connected[i]?Storage::PreserveAllocation:Storage::ScalarCandidate),
+             "retention endpoint preservation");
+      q.complete_effect_graph=false;
+      for(const auto& decision:analyze(q))
+        need(decision.storage==Storage::PreserveAllocation,"partial graph preservation");
+    }
+    p=base();p.retains={{0,1,0}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains={{1,0,0}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains={{0,0,2}};
+    invalid([&] { (void)analyze(p); });
+    p=base();p.retains.resize(4097,{0,0,0});
+    invalid([&] { (void)analyze(p); });
     p = base(); p.allocations.push_back(record("p"));
     invalid([&] { (void)analyze(p); });
     p = base(); p.allocations[0].alignment = 3;

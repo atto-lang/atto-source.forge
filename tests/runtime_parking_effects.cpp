@@ -1,4 +1,5 @@
 #include "include/atto/runtime_parking_effects.hpp"
+#include "runtime_parking_effects_four_node.hpp"
 #include <algorithm>
 #include <iostream>
 using namespace atto;
@@ -84,5 +85,53 @@ int main() {
   rows=infer_parking(graph);
   std::fill(rows.begin(),rows.end(),facts(7));
   check(infer_parking(graph)==expected);
+  // Exhaustive shared three-callable parity domain, independent closure oracle.
+  std::size_t checked=0, one_hop_counterexamples=0;
+  for(unsigned topology=0;topology<512;++topology) {
+    std::vector<CallableParking> small(3);
+    bool reach[3][3]{};
+    for(unsigned i=0;i<3;++i) for(unsigned j=0;j<3;++j) {
+      const bool edge=bool(topology&(1u<<(3*i+j)));
+      if(edge) small[i].calls.push_back(j);
+      reach[i][j]=i==j || edge;
+    }
+    for(unsigned k=0;k<3;++k) for(unsigned i=0;i<3;++i) for(unsigned j=0;j<3;++j)
+      reach[i][j]=reach[i][j] || (reach[i][k] && reach[k][j]);
+    for(unsigned labels=0;labels<512;++labels) {
+      unsigned local[3]={labels&7u,(labels>>3)&7u,(labels>>6)&7u};
+      for(unsigned i=0;i<3;++i) small[i].direct=facts(local[i]);
+      auto actual=infer_parking(small);
+      for(unsigned i=0;i<3;++i) {
+        unsigned bits=0, one_hop=local[i];
+        for(unsigned j=0;j<3;++j) {
+          if(reach[i][j]) bits|=local[j];
+          if(topology&(1u<<(3*i+j))) one_hop|=local[j];
+        }
+        check(actual[i]==facts(bits));
+        check(actual[i].requires_resumable_frame()==(bits!=0));
+        check(actual[i].requires_suspend_annotation()==bool(bits&1));
+        check(actual[i].safe_with_exclusive_loan()==(bits==0));
+        one_hop_counterexamples+=one_hop!=bits;
+        ++checked;
+      }
+    }
+    for(unsigned external=0;external<8;++external) {
+      auto unresolved=small;
+      for(unsigned i=0;i<3;++i) {
+        unresolved[i].direct=empty;
+        if(external&(1u<<i)) unresolved[i].calls.push_back(std::nullopt);
+      }
+      auto actual=infer_parking(unresolved);
+      for(unsigned i=0;i<3;++i) {
+        bool unknown=false;
+        for(unsigned j=0;j<3;++j) unknown|=reach[i][j] && bool(external&(1u<<j));
+        check(actual[i]==facts(unknown?4:0));
+        ++checked;
+      }
+    }
+  }
+  check(checked==798720 && one_hop_counterexamples>0);
+  std::cout<<"PASS: exhaustive parking rows="<<checked<<", one-hop counterexamples="<<one_hop_counterexamples<<'\n';
+  verify_four_node_parking();
   std::cout<<"PASS: Forge parking effect graph, 256 oracle trials, 64 effect pairs, exact budgets and locality\n";
 }

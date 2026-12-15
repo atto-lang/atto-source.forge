@@ -45,7 +45,7 @@ std::string emit_asm(const Program& p,Arch arch) {
 // process/FFI zero GC. Add actor-owned bounded arenas, 32-bit relative
 // handles with generation fences, checked borrow/drop and cancellation/
 // supervisor retirement proofs before advertising full zero-GC AOT.
-std::string emit_runtime_asm(const Program& p,Arch arch) {
+static std::string emit_runtime_asm_impl(const Program& p,Arch arch,bool cache_layout) {
   if (arch != Arch::X86_64 && arch != Arch::ARM64)
     throw std::runtime_error("unsupported architecture");
   verify(p);
@@ -62,7 +62,7 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
   std::size_t slot_count=0;
   for (std::size_t i=0;i<p.instructions.size();++i) {
     const auto op=p.instructions[i].op;
-    if (op!=Op::Parameter && op!=Op::Return) offsets[i]=8u*slot_count++;
+    if (cache_layout || (op!=Op::Parameter && op!=Op::Return)) offsets[i]=8u*slot_count++;
   }
   const std::size_t bytes=((slot_count*8u+15u)/16u)*16u;
   if (bytes>32768u) throw std::runtime_error("runtime native frame budget exceeded");
@@ -78,13 +78,14 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
       };
       const auto operand=[&](int index) -> std::string {
         const auto& value=p.instructions[static_cast<std::size_t>(index)];
-        if (value.op==Op::Parameter) return params[static_cast<std::size_t>(value.value)];
+        if (!cache_layout && value.op==Op::Parameter) return params[static_cast<std::size_t>(value.value)];
         return slot(index);
       };
       if (ins.op==Op::Constant) {
         out<<"  movabs $"<<ins.value<<", %rax\n"
            <<"  movq %rax, "<<slot(static_cast<int>(i))<<"\n";
       } else if (ins.op==Op::Parameter) {
+        if (cache_layout) out<<"  movq "<<params[static_cast<std::size_t>(ins.value)]<<", "<<slot(static_cast<int>(i))<<"\n";
         continue;
       } else if (ins.op==Op::Return) {
         out<<"  movq "<<operand(ins.a)<<", %rax\n";
@@ -162,6 +163,77 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
   out<<".size oresforge_entry, .-oresforge_entry\n";
   out<<(arch==Arch::X86_64?".section .note.GNU-stack,\"\",@progbits\n":".section .note.GNU-stack,\"\",%progbits\n");
   return out.str();
+}
+
+std::string emit_runtime_asm(const Program& p,Arch arch) {
+  return emit_runtime_asm_impl(p,arch,false);
+}
+std::string emit_cache_scalar_asm(const Program& p) {
+  return emit_runtime_asm_impl(p,Arch::X86_64,true);
+}
+
+static std::string emit_actor_scalar_asm(const Program& p,Arch arch,bool multiblock) {
+  if(arch!=Arch::X86_64) throw std::runtime_error("actor leaf requires x86_64");
+  verify(p);
+  if(p.instructions.size()>(multiblock?1024u:128u))
+    throw std::runtime_error(multiblock?"actor blocks exceed 1024-work admission limit":
+                                        "actor leaf exceeds 128-work admission limit");
+  for(const auto& ins:p.instructions)
+    if(ins.op==Op::Div) throw std::runtime_error("actor leaf division unsupported");
+  // SysV: ctx, out, four i64 parameters. Spill all live arguments before
+  // the admission call; it may cooperatively park on this native stack.
+  // A single bounded leaf is precharged before any arithmetic or result
+  // publication. A failed admission/trap leaves the output untouched.
+  // Output, four arguments and context occupy the first 48 bytes.
+  const std::size_t bytes=((48+p.instructions.size()*8+15)/16)*16+8;
+  std::ostringstream out;
+  const char* symbol=multiblock?"oresforge_actor_blocks":"oresforge_actor_leaf";
+  out<<".text\n.globl "<<symbol<<"\n.type "<<symbol<<",@function\n"
+     <<symbol<<":\n  testq %rdi, %rdi\n  jz .Lactor_invalid\n"
+     <<"  testq %rsi, %rsi\n  jz .Lactor_invalid\n  subq $"<<bytes<<", %rsp\n"
+     <<"  movq %rsi, 0(%rsp)\n  movq %rdx, 8(%rsp)\n  movq %rcx, 16(%rsp)\n"
+     <<"  movq %r8, 24(%rsp)\n  movq %r9, 32(%rsp)\n  movq %rdi, 40(%rsp)\n";
+  const auto slot=[](std::size_t i){return std::to_string(48+i*8)+"(%rsp)";};
+  for(std::size_t i=0;i<p.instructions.size();++i) {
+    // All live SSA values and context survive caller-clobbered registers
+    // and a parked native continuation. Return is charged like any op.
+    if(i%128==0) {
+      const auto weight=std::min<std::size_t>(128,p.instructions.size()-i);
+      out<<"  movq 40(%rsp), %rdi\n  movl $"<<weight<<", %esi\n"
+         <<"  call oresforge_actor_admit_work@PLT\n  testl %eax, %eax\n  jnz .Lactor_denied\n";
+    }
+    const auto& ins=p.instructions[i];
+    if(ins.op==Op::Constant) out<<"  movabs $"<<ins.value<<", %rax\n";
+    else if(ins.op==Op::Parameter) out<<"  movq "<<8+8*ins.value<<"(%rsp), %rax\n";
+    else if(ins.op==Op::Return) {
+      out<<"  movq "<<slot(static_cast<std::size_t>(ins.a))<<", %rax\n"
+         <<"  movq 0(%rsp), %rdx\n  movq %rax, (%rdx)\n  xorl %eax, %eax\n"
+         <<"  jmp .Lactor_done\n";
+      continue;
+    } else {
+      out<<"  movq "<<slot(static_cast<std::size_t>(ins.a))<<", %rax\n";
+      switch(ins.op) {
+        case Op::Add: out<<"  addq ";break;
+        case Op::Sub: out<<"  subq ";break;
+        case Op::Mul: out<<"  imulq ";break;
+        default: throw std::runtime_error("unexpected actor leaf opcode");
+      }
+      out<<slot(static_cast<std::size_t>(ins.b))<<", %rax\n  jo .Lactor_overflow\n";
+    }
+    out<<"  movq %rax, "<<slot(i)<<"\n";
+  }
+  out<<".Lactor_denied:\n  movl $1, %eax\n  jmp .Lactor_done\n"
+     <<".Lactor_overflow:\n  movl $2, %eax\n.Lactor_done:\n  addq $"<<bytes<<", %rsp\n  ret\n"
+     <<".Lactor_invalid:\n  movl $3, %eax\n  ret\n"
+     <<".size "<<symbol<<", .-"<<symbol<<"\n.section .note.GNU-stack,\"\",@progbits\n";
+  return out.str();
+}
+
+std::string emit_actor_leaf_asm(const Program& p,Arch arch) {
+  return emit_actor_scalar_asm(p,arch,false);
+}
+std::string emit_actor_blocks_asm(const Program& p,Arch arch) {
+  return emit_actor_scalar_asm(p,arch,true);
 }
 
 }

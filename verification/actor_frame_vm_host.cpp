@@ -76,6 +76,20 @@ int main() {
         });
         require(bad.retired());
     }
+    {
+        Frames guarded(5, 1);
+        rejects<std::logic_error>([&] { (void)fact.execute(guarded, 99, 0); });
+        require(!guarded.retired() && !guarded.poisoned());
+        Frames::Turn turn(guarded);
+        std::thread foreign([&] {
+            rejects<std::logic_error>([&] { (void)fact.execute(guarded, 99, 0); });
+        });
+        foreign.join();
+        require(!guarded.retired() && fact.execute(guarded, 0, 5)==120);
+        rejects<std::invalid_argument>([&] { (void)fact.execute(guarded, 99, 0); });
+        require(guarded.retired());
+        rejects<std::logic_error>([&] { (void)fact.execute(guarded, 0, 5); });
+    }
     rejects<std::invalid_argument>([] { (void)VM({}); });
     rejects<std::invalid_argument>([] { (void)VM({Fn{{I{Op::Call, 0, 1}, I{Op::Return}}}}); });
     rejects<std::invalid_argument>([] { (void)VM({Fn{{I{Op::BranchArgumentLe, 0, 0}, I{Op::Return}}}}); });
