@@ -56,5 +56,5 @@ int main(int argc,char**argv){using namespace oresforge; if(argc!=3&&argc!=5)ret
  }
  bool excessive=false;try{IncrementalSession too_large(4u*1024u*1024u+1);}
  catch(const std::invalid_argument&){excessive=true;}require(excessive);
- std::cout<<"FORGE_SESSION_BUDGET_PASS lanes=4\\n";
+ std::cout<<"FORGE_SESSION_BUDGET_PASS lanes=4\n";
  std::cout<<"INCREMENTAL_FORGE|semantic-runtime-asm|arch-fenced|rollback|format-hit|cross-arch-frontend-reuse\n";}
