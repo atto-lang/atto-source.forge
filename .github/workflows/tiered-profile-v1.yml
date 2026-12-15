@@ -1,0 +1,34 @@
+name: Forge checked tier profile bounded refinement
+on:
+  pull_request:
+    paths:
+      - 'compiler/ir.cpp'
+      - 'compiler/ir.hpp'
+      - 'runtime/BatchedCooperation.hpp'
+      - 'jit/tiered.cpp'
+      - 'jit/tiered.hpp'
+      - 'tests/tiered_profile_v1.cpp'
+      - '.github/workflows/tiered-profile-v1.yml'
+permissions:
+  contents: read
+jobs:
+  tier-profile-host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Compile and execute bounded checked interpreter tier profile
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git rev-parse HEAD^{tree}
+          for opt in -O0 -O2; do
+            g++ -std=c++20 "$opt" -Wall -Wextra -Wconversion -Wpedantic -Werror -I. compiler/ir.cpp jit/tiered.cpp tests/tiered_profile_v1.cpp -o "$RUNNER_TEMP/tier"
+            "$RUNNER_TEMP/tier"
+          done
+          git diff --exit-code HEAD --

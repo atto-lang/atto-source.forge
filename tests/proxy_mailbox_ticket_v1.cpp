@@ -1,4 +1,5 @@
 #include "atto/proxy_mailbox_ticket_v1.hpp"
+#include <type_traits>
 #include <array>
 #include <barrier>
 #include <cassert>
@@ -9,6 +10,9 @@
 #include <vector>
 #include <cstdio>
 using namespace atto::ipc;
+static_assert(!std::is_copy_constructible_v<host_ticket>);
+static_assert(!std::is_move_constructible_v<host_ticket>);
+static_assert(std::is_copy_constructible_v<host_ticket_ptr>);
 static receipt_identity route(std::uint64_t id, std::uint64_t incarnation = 14) {
     return {1, 11, 12, 13, incarnation, 17, 15, id, 1};
 }

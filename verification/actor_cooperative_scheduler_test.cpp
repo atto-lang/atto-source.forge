@@ -3,6 +3,7 @@
 #include "compiler/frontend.hpp"
 #include "runtime/ActorScalarPlan.hpp"
 #include <array>
+#include <cstdio>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -701,6 +702,86 @@ int main() {
     },2,8,1);
     completed=false; small.send(tiny,one);
     assert(small.run_one() && completed); small.stop_all();
+  }
+  // Real actor turn: precharge before repair, yield on full dispatch,
+  // cancellation before retry cannot advance the physical scan.
+  {
+    using Store=oreslang::OwnedVersionedLeftRightSnapshotV1<std::uint64_t,2>;
+    Store store(41);
+    auto original=store.try_read(0);assert(original);
+    assert(store.try_publish_if(*original,42)==Store::Publish::published);
+    ActorCooperativeScheduler scheduler(1);
+    unsigned reached=0;
+    auto ref=scheduler.spawn(704,128*1024,2048,[&](auto& d,auto,auto&){
+      for(unsigned i=0;i<4;++i)(void)d.charge_work(127);
+      (void)d.charge_work(3); // 511 of 512, next weight 2 must park
+      auto result=d.repair_metadata(store);
+      assert(result==Store::BudgetStep::pending);
+      ++reached;
+    },2,8,600);
+    scheduler.send(ref,one);assert(scheduler.run_one()&&reached==0);
+    scheduler.stop_actor(704);
+    assert(scheduler.run_one()&&reached==0&&scheduler.live_actors()==0);
+    // If cancelled work had scanned slot 0, this would repair instead.
+    assert(store.try_step_budgeted(1)==Store::BudgetStep::pending);
+    auto other=scheduler.spawn(705,128*1024,2048,[&](auto& d,auto,auto&){
+      assert(d.repair_metadata(store)==Store::BudgetStep::repaired);
+      ++reached;
+    },2,8,2);
+    scheduler.send(other,one);assert(scheduler.run_one()&&reached==1);
+    auto latest=store.try_read(0);assert(latest&&latest->value()==42);
+    assert(store.try_publish_if(*latest,43)==Store::Publish::published);
+    scheduler.stop_all();
+    assert(store.try_step()==Store::Step::repaired);
+    // Successful resumed dispatch, not just cancellation.
+    assert(store.try_publish_if(*store.try_read(0),44)==Store::Publish::published);
+    auto resumed=scheduler.spawn(706,128*1024,2048,[&](auto& d,auto,auto&){
+      for(unsigned i=0;i<4;++i)(void)d.charge_work(127);
+      (void)d.charge_work(3);
+      assert(d.repair_metadata(store)==Store::BudgetStep::pending);
+      ++reached;
+    },2,8,600);
+    scheduler.send(resumed,one);assert(scheduler.run_one()&&reached==1);
+    assert(scheduler.run_one()&&reached==2);
+    assert(store.try_step_budgeted(1)==Store::BudgetStep::repaired);
+    scheduler.stop_all();
+    std::puts("FORGE_METERED_REPAIR_PASS");
+  }
+  // Actual scheduler maintenance: round robin between two stores while
+  // messages and completion dispatch remain live. No actor fuel bypass:
+  // this is a separate fixed host allowance, never a guest callback.
+  {
+    using Store=oreslang::OwnedVersionedLeftRightSnapshotV1<std::uint64_t,2>;
+    auto a=std::make_shared<Store>(0),b=std::make_shared<Store>(0);
+    auto a0=a->try_read(0),b0=b->try_read(0);
+    assert(a->try_publish_if(*a0,1)==Store::Publish::published);
+    assert(b->try_publish_if(*b0,1)==Store::Publish::published);
+    ActorCooperativeScheduler scheduler(1);
+    scheduler.set_metadata_maintenance(0,a);
+    scheduler.set_metadata_maintenance(3,b);
+    rejected([&]{scheduler.set_metadata_maintenance(0,b);});
+    rejected([&]{scheduler.set_metadata_maintenance(4,b);});
+    rejected([&]{scheduler.retire_shared_space();});
+    unsigned calls=0;
+    auto ref=scheduler.spawn(707,128*1024,2048,[&](auto&,auto,auto&){
+      ++calls;
+      rejected([&]{scheduler.clear_metadata_maintenance(0);});
+    });
+    scheduler.send(ref,one);assert(scheduler.run_one()&&calls==1);
+    assert(a->try_publish_if(*a->try_read(0),2)==Store::Publish::repair_pending);
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::repair_pending);
+    using Pump=oreslang::runtime::OwnerCompletionPump<2>;
+    Pump pump;auto ticket=pump.reserve();assert(ticket&&pump.complete(*ticket,9));
+    assert(scheduler.run_one_or_completion(pump,std::chrono::milliseconds(0),[](auto v){assert(v==9);})==ActorCooperativeScheduler::DispatchResult::Completion);
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::repair_pending);
+    scheduler.send(ref,one);assert(scheduler.run_one()&&calls==2);
+    assert(a->try_publish_if(*a->try_read(0),2)==Store::Publish::published);
+    assert(!scheduler.run_one()); // idle driver still services b
+    assert(b->try_publish_if(*b->try_read(0),2)==Store::Publish::published);
+    std::weak_ptr<Store> life=a;a.reset();assert(!life.expired());
+    scheduler.clear_metadata_maintenance(0);assert(life.expired());
+    scheduler.clear_metadata_maintenance(3);scheduler.stop_all();
+    std::puts("FORGE_FAIR_METADATA_MAINTENANCE_PASS");
   }
   // All live actors must have retired their stack and heap reservations.
   assert(process_budget.reserved() == baseline_reserved);

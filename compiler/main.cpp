@@ -32,6 +32,25 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if (argc>1 && std::string_view(argv[1])=="--permission-check=runtime") {
+    if (argc!=4 || std::string_view(argv[2])!="--check" ||
+        std::string_view(argv[3]).starts_with("-") ||
+        !std::string_view(argv[3]).ends_with(".atto")) {
+      std::cerr<<"E_ARGS: check transport requires exactly one .atto input\n";
+      return 2;
+    }
+    try {
+      // Existing stage-0 check semantics: evaluate bounded, pure, closed
+      // constant IR to check arithmetic; no runtime or actor entry, no output.
+      const auto program=oresforge::parse_source(read_file(argv[3]));
+      (void)oresforge::interpret(program);
+      return 0;
+    } catch (const std::exception& e) {
+      // Legacy errors do not distinguish unsupported from semantic rejection.
+      std::cerr<<"oresforge: "<<e.what()<<'\n';
+      return 2;
+    }
+  }
   if(argc>1 && std::string_view(argv[1])=="--typed-overflow-recovery-v1"){
     if(argc!=3){std::cerr<<"E_TYPED_OVERFLOW_V1: expected one source path\n";return 2;}
     try{
@@ -257,6 +276,15 @@ int main(int argc,char** argv) {
       const auto assembly=oresforge::calls::emit_stack_guarded_asm(program,arch);
       std::cout<<assembly;
       std::cout.flush();
+      return 0;
+    }
+    if (argc==4 && std::string(argv[1])=="emit-identity-wrapper-asm-v1") {
+      const auto arch=oresforge::parse_arch(argv[2]);
+      auto program=oresforge::calls::parse(read_file(argv[3]));
+      const auto count=oresforge::calls::elide_identity_wrappers(program);
+      const auto assembly=oresforge::calls::emit_asm(program,arch);
+      std::cout<<assembly;std::cout.flush();
+      std::cerr<<"SCALAR_WRAPPER_ELISION_V1 count="<<count<<"\n";
       return 0;
     }
     if (argc==4 && std::string(argv[1])=="emit-call-asm") {

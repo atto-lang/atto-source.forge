@@ -3,6 +3,8 @@
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
+#include "compiler/raw_fence_v1.hpp"
+#include "compiler/pipe_template_segments_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include <algorithm>
@@ -174,10 +176,28 @@ class Parser {
     const auto start=at_;
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
     auto c=static_cast<unsigned char>(source_[at_]);
+    // Admit raw fences only in narrow value-start contexts. Stage-0 cannot
+    // lower String values, so never reinterpret an admitted raw fence as operators.
+    if (c=='|' && (tok_.kind==Kind::End || tok_.text=="return" ||
+        tok_.text=="=" || tok_.text==":=" || tok_.text=="(" || tok_.text==",")) {
+      const auto raw=source_syntax::scan_raw_fence(source_,start);
+      using Status=source_syntax::RawFenceStatus;
+      if(raw.status==Status::limit)
+        throw std::runtime_error("E_RAW_FENCE_LIMIT at byte "+std::to_string(start));
+      if(raw.status==Status::unterminated)
+        throw std::runtime_error("E_UNTERMINATED_RAW_STRING at byte "+std::to_string(start));
+      if(raw.status==Status::accepted)
+        throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: raw fence requires typed String IR at byte "+std::to_string(start));
+    }
     if (source_syntax::quote(static_cast<char>(c))) {
       at_=source_syntax::scan_quoted(source_,start);
       tok_={Kind::Quoted,source_.substr(start,at_-start),start};
       return;
+    }
+    if (c=='@' && atto::pipe_template_v1::has_opener(source_,start)) {
+      atto::pipe_template_v1::Budget budget;
+      (void)atto::pipe_template_v1::scan_segments(source_,start,0,budget,false);
+      throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: pipe template requires typed String IR at byte "+std::to_string(start));
     }
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
@@ -188,6 +208,10 @@ class Parser {
       at_+=source_.substr(at_,2)=="<-" ? 2 : 3;
       tok_={Kind::Punct,source_.substr(start,at_-start),start}; return;
     }
+    // Recognize canonical Unicode effect markers before identifier lexing.
+    // Comments and quoted values have already been handled above.
+    if (source_.substr(start,3)=="\xE2\xA7\x96" || source_.substr(start,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(start));
     const auto scalar=atto::forge::scalar::unicode_at(source_,at_);
     if (scalar.width && atto::forge::scalar::portable_name_start(scalar.value)) {
       at_ += scalar.width;
@@ -1152,6 +1176,15 @@ Program parse_runtime_source(std::string_view source) {
   return Parser(source,true).parse();
 }
 
+IncrementalSession::IncrementalSession(std::size_t budget) : budget_(budget) {
+  if (budget>max_budget_) throw std::invalid_argument("E_INCREMENTAL_BUDGET: maximum 4 MiB");
+}
+
+std::size_t IncrementalSession::retained_bytes() const {
+  if (!prior_) return 0;
+  return prior_->source.size()+prior_->program.instructions.size()*sizeof(Instruction)+prior_->assembly.size();
+}
+
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
   // Only exact source from a successful generation may bypass parsing.
   const bool exact=!cold && prior_ && prior_->source==source;
@@ -1162,7 +1195,7 @@ IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, b
       prior_->program==program;
   auto assembly=reuse_asm ? prior_->assembly : emit_runtime_asm(program,arch);
   // Account retained payload without overflowing intermediate arithmetic.
-  constexpr std::size_t budget=4u*1024u*1024u;
+  const auto budget=budget_;
   if (source.size()<=budget &&
       program.instructions.size()<=(budget-source.size())/sizeof(Instruction) &&
       assembly.size()<=budget-source.size()-program.instructions.size()*sizeof(Instruction)) {

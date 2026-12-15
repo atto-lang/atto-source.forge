@@ -1,5 +1,8 @@
 #pragma once
 #include "codegen/native.hpp"
+#include "runtime/LeftRightSnapshotV1.h"
+#include <memory>
+#include <optional>
 #include <cstdint>
 #include <cstddef>
 #include <type_traits>
@@ -17,7 +20,7 @@ namespace oresforge::calls {
 // legacy scalar IR; no misleading claims about the general Oreslang ABI.
 enum class Kind {
   Constant, Parameter, Add, Sub, Mul, Less, LessEqual, Greater,
-  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq, ShiftLeft, ShiftLogicalRight, ShiftArithmeticRight
+  GreaterEqual, Equal, NotEqual, If, Call, Boolean, Not, Ternary, And, Or, BooleanXor, Div, Trap, ResultCall, BindResult, Local, Ok, Some, None, OptionIf, OptionCall, BoolCall, IntegerXor, OptionMatch, OptionPayload, ResultMatch, ResultPayload, BoolIf, IntegerAnd, BoolParameter, ConditionalReturn, BoolConditionalReturn, Remainder, BindInt, IntLocal, Modulus, AddChain, AndChain, BindSeq, ShiftLeft, ShiftLogicalRight, ShiftArithmeticRight, OptionBindInt
 };
 // Provisional scalar native status ABI. Two INTEGER-class eightbytes on
 // SysV x86-64: value in RAX, error code in RDX. No heap allocation.
@@ -78,6 +81,8 @@ struct Function {
   // Host-only index-root source provenance; never used by guest lowering.
   std::map<int,std::string> index_local_names{};
   std::map<int,IndexLocalKind> index_local_kinds{};
+  // Source visibility retained for explicit closed-world optimization.
+  bool source_public = false;
 };
 struct Module {
   std::vector<Function> functions;
@@ -89,6 +94,8 @@ Module parse_compact_scalar_chains(std::string_view source);
 Module parse_index_root(std::string_view source);
 Module parse_index_cfg_root(std::string_view source);
 void verify(const Module& program);
+// Opt-in scalar-only identity forwarding; does not change ordinary emission.
+std::size_t elide_identity_wrappers(Module& program);
 std::int64_t interpret(const Module& program, std::span<const std::int64_t> args);
 // Only the explicitly typed Result<int,Error> entry may use this API.
 // A nonzero status is an Err payload, not an escaping ordinary throw.
@@ -99,6 +106,9 @@ std::string emit_asm(const Module& program, Arch arch);
 // Explicit trusted-host zero-argument scalar provider. Host authenticates
 // the selected package identity and artifact; this is not package lookup.
 std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version, std::string_view ns, std::string_view decl, Arch arch);
+// Explicit common zero-argument status/out ABI; trusted aligned output pointer.
+std::string emit_portable_provider_asm(std::string_view source, std::string_view package,
     std::string_view version, std::string_view ns, std::string_view decl, Arch arch);
 // Independently compiled closed consumer, trusted explicit bindings.
 std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch);
@@ -117,17 +127,50 @@ struct ObjectGeneration {
   std::size_t compiled=0,reused=0;
   bool retained=false;
 };
+// Read-only successful-build receipt, not the cache itself. A generation
+// counts successful builds, including warm hits. No borrowed guest pointers.
+struct BuildMetadata {
+  std::uint64_t generation=0, compiled=0, reused=0, retained=0, partitions=0;
+  bool operator==(const BuildMetadata&) const = default;
+};
+class LinkedObjectObservation final {
+  friend class LinkedObjectSession;
+  using Store=oreslang::LeftRightSnapshotV1<BuildMetadata,2>;
+  mutable Store store_{BuildMetadata{}};
+  std::uint64_t generation_=0; // one session writer only
+  void prepare() {
+    if(generation_==UINT64_MAX)throw std::runtime_error("E_FORGE_OBJECT: observation exhausted");
+    const auto step=store_.try_step();
+    if(step!=Store::Step::idle&&step!=Store::Step::repaired)
+      throw std::runtime_error("E_FORGE_OBJECT: observation repair pending");
+  }
+  void commit(const ObjectGeneration& result) noexcept {
+    static_assert(sizeof(std::size_t)<=sizeof(std::uint64_t));
+    const BuildMetadata next{generation_+1,result.compiled,result.reused,
+      result.retained?1u:0u,result.objects.size()};
+    // Only the session owns the writer; prepare has completed prior repair.
+    if(store_.try_publish(next)!=Store::Publish::published)std::terminate();
+    ++generation_;
+  }
+public:
+  // Two trusted slots. Failure means collision/exhaustion, never a partial view.
+  std::optional<BuildMetadata> read(std::size_t slot) const noexcept {return store_.try_read(slot);}
+};
 class LinkedObjectSession {
   using Assembler=std::function<std::vector<std::uint8_t>(std::string_view)>;
   using Validator=std::function<void(const ObjectGeneration&)>;
   Assembler assemble_;
   ObjectGeneration build_impl(std::string_view source,bool cold,const Validator& validate);
   bool building_=false;
+  std::shared_ptr<LinkedObjectObservation> observation_;
   std::map<std::string,std::vector<std::uint8_t>> prior_;
 public:
-  explicit LinkedObjectSession(Assembler assembler):assemble_(std::move(assembler)){
+  explicit LinkedObjectSession(Assembler assembler,bool observe=false):assemble_(std::move(assembler)),
+    observation_(observe?std::make_shared<LinkedObjectObservation>():nullptr){
     if(!assemble_)throw std::invalid_argument("assembler required");
   }
+  // Copy the read-only handle on the session owner thread before sharing it.
+  std::shared_ptr<const LinkedObjectObservation> observation() const noexcept {return observation_;}
   LinkedObjectSession(const LinkedObjectSession&)=delete;
   LinkedObjectSession& operator=(const LinkedObjectSession&)=delete;
   ObjectGeneration build(std::string_view source,bool cold=false);
