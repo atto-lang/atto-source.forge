@@ -5,6 +5,16 @@
 using namespace atto::forge::scalar;
 
 int main() {
+  for (std::string_view source : {"rt fail", "rt\tfail", "rt\nfail",
+      "rt /* outer /* nested */ */ fail", "rt // comment\n fail",
+      "return 42; rt fail"}) {
+    const auto rejected = tokenize(source);
+    assert(rejected.error == LexError::removed_rt_fail);
+    assert(rejected.error_offset == source.find("rt"));
+  }
+  for (std::string_view source : {"// rt fail\n42", "/* rt fail /* nested */ */ 42",
+      "\"rt fail\"", "rt_failure", "fail", "rt + fail", "rt /* fail */ other"})
+    assert(tokenize(source).ok());
   const std::string source = "pub fnc main(): int { return -9223372036854775808 + 3 * (8/2)%7; }";
   auto l = tokenize(source);
   assert(l.ok());
