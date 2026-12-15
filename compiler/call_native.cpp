@@ -481,10 +481,32 @@ class Parser {
     return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
   }
   // Closed Option return guard chain: lower a terminating guard to the
-  // existing typed, lazy OptionIf. No tagged locals, loops or fallthrough
+  // existing typed, lazy OptionIf. Immutable int locals only; no tagged locals, loops or fallthrough
   // paths are admitted; every suffix must still terminate with Option<int>.
   int option_terminal_body(std::size_t d) {
     depth(d);
+    if (token_.text=="let" || token_.text=="const" || token_.text=="val") {
+      next();
+      expect("int");
+      const auto name=identifier();
+      if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
+         name=="const" || name=="let" || name=="val" || name=="mut" ||
+         name=="set" || name=="fnc" || name=="pub" || name=="define" ||
+         name=="if" || name=="then" || name=="else" || name=="fi" ||
+         name=="do" || name=="return" || name=="while" || name=="loop" ||
+         name=="break" || name=="continue" || name=="Some" || name=="None" ||
+         int_locals_.contains(name) || names_.contains(name) ||
+         std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+        fail("invalid or duplicate Option int local");
+      expect("=");
+      const int init=expr(d+1);
+      require_integer(init);
+      expect(";");
+      int_locals_.emplace(name,IntBinding{init,false});
+      const int suffix=option_terminal_body(d+1);
+      int_locals_.erase(name);
+      return add(Kind::OptionBindInt,0,{}, {init,suffix});
+    }
     if (take("if")) {
       const int predicate=logical_or(d+1);
       require_boolean(predicate);
@@ -1583,6 +1605,13 @@ struct Evaluator {
     const auto& n=fn.nodes.at(static_cast<std::size_t>(id));
     if(n.kind==Kind::None)return {0,0};
     if(n.kind==Kind::Some)return {visit(fn,n.children[0],args,depth,local),1};
+    if(n.kind==Kind::OptionBindInt) {
+      const auto value=visit(fn,n.children[0],args,depth,local);
+      local.payloads.emplace(n.children[0],value);
+      const auto result=option_visit(fn,n.children[1],args,depth,local);
+      local.payloads.erase(n.children[0]);
+      return result;
+    }
     if(n.kind==Kind::OptionIf) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return option_visit(fn,n.children[pred?1u:2u],args,depth,local);
@@ -1778,7 +1807,7 @@ struct Native {
       out<<"  movq "<<value_slot(static_cast<int>(n.value))<<", %rax\n";
     } else if(n.kind==Kind::BindSeq) {
       for(int child:n.children)emit_node(fn,child);
-    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt) {
+    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt||n.kind==Kind::OptionBindInt) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
     } else if(n.kind==Kind::Trap) {
@@ -2157,7 +2186,7 @@ void verify(const Module& m) {
       throw std::runtime_error("invalid callable return/root");
     const auto root_kind=fn.nodes[static_cast<std::size_t>(fn.result)].kind;
     const auto option_kind=[](Kind k) {
-      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall;
+      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall||k==Kind::OptionBindInt;
     };
     const auto result_kind=[](Kind k) {
       return k==Kind::Trap||k==Kind::ResultCall||k==Kind::Ok;
@@ -2189,7 +2218,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::OptionBindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -2286,6 +2315,13 @@ void verify(const Module& m) {
           if(child_bool(j)||option_kind(k)||result_kind(k)||k==Kind::BindResult)
             throw std::runtime_error("invalid compact binding sequence operand type");
         }
+      }
+      if(n.kind==Kind::OptionBindInt) {
+        const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
+        if(!fn.returns_scalar_option || n.value!=0 || child_bool(0) ||
+           option_kind(k) || result_kind(k) || k==Kind::BindResult ||
+           !option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind))
+          throw std::runtime_error("invalid Option int binding");
       }
       if(n.kind==Kind::BindInt) {
         if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
@@ -2403,7 +2439,8 @@ void verify(const Module& m) {
       const auto* p=parent_id<0?nullptr:&fn.nodes[static_cast<std::size_t>(parent_id)];
       if(option_kind(n.kind)) {
         const bool permitted=p ? ((p->kind==Kind::OptionIf && p->children[0]!=static_cast<int>(i)) ||
-                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)))
+                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)) ||
+                                  (p->kind==Kind::OptionBindInt && p->children[1]==static_cast<int>(i)))
                                : fn.returns_scalar_option;
         if(!permitted)throw std::runtime_error("scalar Option value requires typed terminal return or match subject");
       }
@@ -2443,7 +2480,7 @@ void verify(const Module& m) {
         int current=static_cast<int>(i);
         for(int owner_id=parent[i];owner_id>=0;owner_id=parent[static_cast<std::size_t>(owner_id)]) {
           const auto& owner=fn.nodes[static_cast<std::size_t>(owner_id)];
-          if(owner.kind==Kind::BindInt && owner.children[0]==n.value && owner.children[1]==current) {
+          if((owner.kind==Kind::BindInt || owner.kind==Kind::OptionBindInt) && owner.children[0]==n.value && owner.children[1]==current) {
             dominated=true;
             break;
           }
