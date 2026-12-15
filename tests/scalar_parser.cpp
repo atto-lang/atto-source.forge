@@ -51,6 +51,14 @@ int main() {
     assert(parsed.redundant_mut_offsets.size()==(std::string_view(declaration).starts_with("val mut")?1u:0u));
     if(!parsed.redundant_mut_offsets.empty())assert(parsed.redundant_mut_offsets.front()==source.find("mut"));
   }
+  for(const auto* declaration:{"const x=1;","@x=1;","@ mut x=1;","val x=1;","val mut x=1;"}){
+    const std::string source=std::string("fnc main():int{")+declaration+"set x<-42;return x;}";
+    const auto parsed=parse_source(source);
+    assert(!parsed.ok()&&parsed.error==ParseError::immutable_reassignment);
+    assert(parsed.error_offset==source.find("set x")+4);
+  }
+  assert(parse_source("fnc main():int{@x=1;set x< -42;return x;}").error!=ParseError::immutable_reassignment);
+  assert(parse_source("fnc main():int{@x=1;set x<-;return x;}").error!=ParseError::immutable_reassignment);
   for(const auto* body:{"@x=1;set x<-42;return x;","@mut x=1;@ x=42;return x;",
       "const @x=42;return x;","@ x;return 42;","@ x=42;return @x;","mut @x=42;return x;",
       "val mut mut x=42;return x;","int @ x:int=42;return x;"}){

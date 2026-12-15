@@ -32,7 +32,7 @@ struct Node {
   std::vector<LoopExit> exits{};
 };
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -42,6 +42,7 @@ enum class ParseError {
     case ParseError::source_bidi: return "E_SOURCE_BIDI";
     case ParseError::bool_operand: return "E_BOOL_OPERAND";
     case ParseError::duplicate_local: return "E_DUPLICATE_LOCAL";
+    case ParseError::immutable_reassignment: return "E_IMMUTABLE";
     case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
@@ -2046,6 +2047,22 @@ class Parser {
       if(strict_&&name("while")){
         if(!strict_loop(mutable_types,effects,depth+1))return std::nullopt;
         continue;
+      }
+      // A complete explicit scalar replacement of a fixed binding is a
+      // semantic denial, not an unsupported statement. This does not admit
+      // any new mutable local or transfer path.
+      if(!strict_&&current().kind==Kind::name&&text()=="set"&&pos_+2<tokens_.size()&&
+         tokens_[pos_+1].kind==Kind::name&&tokens_[pos_+2].kind==Kind::left_arrow){
+        const auto& target=tokens_[pos_+1];
+        const auto key=source_.substr(target.offset,target.length);
+        if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==key;})){
+          const auto target_offset=target.offset;
+          pos_+=3;
+          auto rhs=expr(0);
+          if(!rhs||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+          fail(ParseError::immutable_reassignment);out_.error_offset=target_offset;
+          return std::nullopt;
+        }
       }
       // Ordinary fixed locals share the checked val lowering. Do not
       // expand the strict refinement or mutable SSA admission boundary.
