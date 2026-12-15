@@ -45,7 +45,7 @@ std::string emit_asm(const Program& p,Arch arch) {
 // process/FFI zero GC. Add actor-owned bounded arenas, 32-bit relative
 // handles with generation fences, checked borrow/drop and cancellation/
 // supervisor retirement proofs before advertising full zero-GC AOT.
-std::string emit_runtime_asm(const Program& p,Arch arch) {
+static std::string emit_runtime_asm_impl(const Program& p,Arch arch,bool cache_layout) {
   if (arch != Arch::X86_64 && arch != Arch::ARM64)
     throw std::runtime_error("unsupported architecture");
   verify(p);
@@ -62,7 +62,7 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
   std::size_t slot_count=0;
   for (std::size_t i=0;i<p.instructions.size();++i) {
     const auto op=p.instructions[i].op;
-    if (op!=Op::Parameter && op!=Op::Return) offsets[i]=8u*slot_count++;
+    if (cache_layout || (op!=Op::Parameter && op!=Op::Return)) offsets[i]=8u*slot_count++;
   }
   const std::size_t bytes=((slot_count*8u+15u)/16u)*16u;
   if (bytes>32768u) throw std::runtime_error("runtime native frame budget exceeded");
@@ -78,13 +78,14 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
       };
       const auto operand=[&](int index) -> std::string {
         const auto& value=p.instructions[static_cast<std::size_t>(index)];
-        if (value.op==Op::Parameter) return params[static_cast<std::size_t>(value.value)];
+        if (!cache_layout && value.op==Op::Parameter) return params[static_cast<std::size_t>(value.value)];
         return slot(index);
       };
       if (ins.op==Op::Constant) {
         out<<"  movabs $"<<ins.value<<", %rax\n"
            <<"  movq %rax, "<<slot(static_cast<int>(i))<<"\n";
       } else if (ins.op==Op::Parameter) {
+        if (cache_layout) out<<"  movq "<<params[static_cast<std::size_t>(ins.value)]<<", "<<slot(static_cast<int>(i))<<"\n";
         continue;
       } else if (ins.op==Op::Return) {
         out<<"  movq "<<operand(ins.a)<<", %rax\n";
@@ -162,6 +163,13 @@ std::string emit_runtime_asm(const Program& p,Arch arch) {
   out<<".size oresforge_entry, .-oresforge_entry\n";
   out<<(arch==Arch::X86_64?".section .note.GNU-stack,\"\",@progbits\n":".section .note.GNU-stack,\"\",%progbits\n");
   return out.str();
+}
+
+std::string emit_runtime_asm(const Program& p,Arch arch) {
+  return emit_runtime_asm_impl(p,arch,false);
+}
+std::string emit_cache_scalar_asm(const Program& p) {
+  return emit_runtime_asm_impl(p,Arch::X86_64,true);
 }
 
 static std::string emit_actor_scalar_asm(const Program& p,Arch arch,bool multiblock) {
