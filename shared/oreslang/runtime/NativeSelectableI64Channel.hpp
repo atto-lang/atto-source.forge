@@ -311,8 +311,9 @@ public:
         return try_write_result(value) == WriteStatus::Written;
     }
 
-    // Fixed-storage input, all-or-nothing publication. Snapshot callbacks
-    // before mutation; failed snapshots must not publish a partial batch.
+    // Fixed-storage input, all-or-nothing publication. Snapshot immutable
+    // callback handles before mutation. Delivery (including target copying)
+    // occurs after commit; failures retire the waiter and are diagnostic only.
     // Empty batches succeed only while open and do not notify readers.
     template <std::size_t N>
     WriteStatus try_write_batch(const std::array<std::int64_t, N>& values) {
