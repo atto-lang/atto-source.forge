@@ -8,6 +8,7 @@
 #include <deque>
 #include <limits>
 #include <stdexcept>
+#include <string>
 #include <thread>
 
 using oreslang::runtime::NativeSelectableI64Channel;
@@ -94,17 +95,28 @@ static void notification_and_failure() {
     assert(c.try_write_batch(std::array<std::int64_t, 2>{lo, hi}) == W::Written);
     assert(calls == 1 && c.has_notification_failure() && !reader.active());
     assert(c.try_read() == lo && c.try_read() == hi);
+    // A separate channel proves the copy failure itself is recorded,
+    // rather than accidentally observing the earlier invocation failure.
+    C fresh;
     bool armed = false;
-    auto waiter = c.subscribe_readable(ThrowCopy(armed));
+    auto waiter = fresh.subscribe_readable(ThrowCopy(armed));
+    unsigned delivered = 0;
+    auto survivor = fresh.subscribe_readable([&](const C::Subscription&) {
+        ++delivered;
+        assert(fresh.size() == 2);
+    });
     armed = true;
-    bool caught = false;
-    try { (void)c.try_write_batch(std::array<std::int64_t, 2>{1, 2}); }
-    catch (const std::runtime_error&) { caught = true; }
-    assert(caught && c.size() == 0 && waiter.active());
+    assert(fresh.try_write_batch(std::array<std::int64_t, 2>{1, 2}) == W::Written);
+    assert(fresh.size() == 2 && !waiter.active() && survivor.active());
+    assert(delivered == 1 && fresh.has_notification_failure());
+    bool exact = false;
+    try { std::rethrow_exception(fresh.notification_failure()); }
+    catch (const std::runtime_error& e) { exact = std::string(e.what()) == "copy failure"; }
+    assert(exact);
     armed = false;
-    assert(waiter.close());
-    assert(c.try_write(42));
-    assert(c.try_read() == 42);
+    assert(!waiter.close() && survivor.close());
+    assert(fresh.try_read() == 1 && fresh.try_read() == 2);
+    assert(fresh.try_write(42) && fresh.try_read() == 42);
 }
 
 static void close_races() {

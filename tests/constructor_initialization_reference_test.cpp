@@ -63,6 +63,41 @@ int main() {
     require(!fresh_write(Facts{2,1},15,4,x) && x.must==high && x.may==high);
     require(!read(Facts{2,1},15,0));
     require(fresh_write(x,~Mask{0},1,x) && x.must==(high|1) && x.may==(high|1));
+    // Independent concrete oracle for merging already-abstracted CFG states.
+    // Each bit is absent, maybe, or definite, giving 3^4 valid facts.
+    std::uint64_t merges=0, publications=0, incomplete_equal=0;
+    for (Mask am=0;am<16;++am) for (Mask ap=0;ap<16;++ap) {
+        if ((am&~ap)!=0) continue;
+        const Facts a{am,ap};
+        for (Mask bm=0;bm<16;++bm) for (Mask bp=0;bp<16;++bp) {
+            if ((bm&~bp)!=0) continue;
+            const Facts b{bm,bp};
+            Facts joined{99,99};
+            require(merge(a,b,15,joined));
+            Mask expected_must=15, expected_may=0;
+            bool all_complete=true;
+            for (Mask concrete=0;concrete<16;++concrete) {
+                const bool in_a=(concrete&am)==am && (concrete&~ap)==0;
+                const bool in_b=(concrete&bm)==bm && (concrete&~bp)==0;
+                if (!in_a && !in_b) continue;
+                expected_must&=concrete; expected_may|=concrete;
+                all_complete &= concrete==15;
+            }
+            require(joined.must==expected_must && joined.may==expected_may);
+            require(complete(joined,15)==all_complete);
+            ++merges; ++publications;
+            if (equal_join(joined,15) && !all_complete) ++incomplete_equal;
+        }
+    }
+    require(merges==6561 && publications==6561 && incomplete_equal==15);
+    Facts unchanged{7,9};
+    require(!merge(Facts{2,1},Facts{0,0},15,unchanged));
+    require(unchanged.must==7 && unchanged.may==9);
+    require(!complete(Facts{16,16},15));
+    require(!complete(Facts{0,0},15));
+    require(complete(Facts{~Mask{0},~Mask{0}},~Mask{0}));
+    std::cout<<"FORGE_CONSTRUCTOR_ABSTRACT_MERGE merges="<<merges
+             <<" publications="<<publications<<" equal_but_incomplete="<<incomplete_equal<<"\n";
     std::cout<<"FORGE_CONSTRUCTOR_INIT_REFERENCE states="<<states<<" queries="<<queries
              <<" sequences="<<sequences<<" equal="<<equal<<" controls="<<bad_read<<","<<bad_write<<","<<bad_transfer<<"\n";
 }
