@@ -32,6 +32,12 @@ class host_ticket final {
     std::int64_t result_ = 0;
     host_ticket(std::shared_ptr<void> owner, receipt_identity route)
         : owner_(std::move(owner)), route_(route) {}
+public:
+    // A ticket is an identity-bearing capability, not a copyable state value.
+    host_ticket(const host_ticket&) = delete;
+    host_ticket& operator=(const host_ticket&) = delete;
+    host_ticket(host_ticket&&) = delete;
+    host_ticket& operator=(host_ticket&&) = delete;
 };
 using host_ticket_ptr = std::shared_ptr<host_ticket>;
 struct host_ticket_admission_result {
