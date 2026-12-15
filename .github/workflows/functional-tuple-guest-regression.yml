@@ -1,0 +1,45 @@
+name: Canonical functional tuple guest regression
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc
+            cxx: g++
+            opt: O0
+          - cc: clang
+            cxx: clang++
+            opt: O2
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact checkout and fixture
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          test "$(git hash-object tests/fixtures/net-native-tuple-corpus-v1.json)" = d9c3aa4bdb6df10b0a97d384fc5a0d9e7ab09aec
+          echo "EXACT_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Build actual compiler and execute native guests
+        run: |
+          set -euo pipefail
+          cmake -S . -B build -DBUILD_TESTING=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          cmake --build build --target forge_functional --parallel 2
+          sha256sum build/forge_functional
+          python3 tests/net_native_tuple_shared.py --compiler build/forge_functional --cxx ${{ matrix.cxx }} --include include --opt ${{ matrix.opt }} | tee "$RUNNER_TEMP/shared.log"
+          test "$(grep -c '^SHARED_TUPLE_PASS ' "$RUNNER_TEMP/shared.log")" = 23
+          grep -Fx 'SHARED_TUPLE_CORPUS_PASS positive=13 negative=8 overflow=2' "$RUNNER_TEMP/shared.log"
