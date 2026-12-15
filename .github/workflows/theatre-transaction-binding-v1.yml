@@ -1,0 +1,28 @@
+name: Theatre transaction wire reference (HOST ONLY)
+on:
+  pull_request:
+    paths:
+      - 'verification/theatre_transaction_binding_v1.cpp'
+      - '.github/workflows/theatre-transaction-binding-v1.yml'
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact head and execute host witness
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -O2 -Wall -Wextra -Werror -fsanitize=undefined verification/theatre_transaction_binding_v1.cpp -lcrypto -o "$RUNNER_TEMP/tx"
+            "$RUNNER_TEMP/tx" | tee "$RUNNER_TEMP/result"
+            grep -Fx 'FORGE_TX_HOST_PASS subsets=40 permutations=126 guest_atto=0' "$RUNNER_TEMP/result"
+          done

@@ -10,6 +10,7 @@
 namespace atto::forge::array_layout {
 
 enum class Kind { aos, soa, aosoa };
+enum class QuotaProfile { occupied, aligned_reservation };
 
 [[nodiscard]] inline bool valid_kind(Kind kind) noexcept {
   return kind == Kind::aos || kind == Kind::soa || kind == Kind::aosoa;
@@ -69,11 +70,15 @@ struct Plan {
     const auto start = checked_add(p.offset, *displacement);
     if (!start || *start % p.alignment != 0) return std::nullopt;
     const auto end = checked_add(*start, p.bytes);
-    if (!end || *end > allocation_bytes) return std::nullopt;
+    if (!end || occupied_bytes > allocation_bytes || *end > occupied_bytes) return std::nullopt;
     return start;
   }
 
   std::uint32_t tile_lanes = 1;
+  // End of the last physical segment, excluding allocator trailing padding.
+  std::uint64_t occupied_bytes = 0;
+  QuotaProfile quota_profile = QuotaProfile::aligned_reservation;
+  std::uint64_t charged_bytes = 0;
 
  private:
   static std::optional<std::uint64_t> checked_add(
@@ -91,7 +96,7 @@ struct Plan {
 
   friend std::optional<Plan> make_plan(
       const std::vector<FieldSpec>&, std::uint64_t, Kind, std::uint32_t,
-      std::uint64_t, std::uint64_t);
+      std::uint64_t, std::uint64_t, QuotaProfile);
 };
 
 [[nodiscard]] inline bool power_of_two(std::uint64_t value) noexcept {
@@ -132,7 +137,10 @@ struct Plan {
     std::uint64_t max_bytes = static_cast<std::uint64_t>(
         std::numeric_limits<std::int64_t>::max()),
     std::uint64_t max_offset = static_cast<std::uint64_t>(
-        std::numeric_limits<std::int64_t>::max())) {
+        std::numeric_limits<std::int64_t>::max()),
+    QuotaProfile quota_profile = QuotaProfile::aligned_reservation) {
+  if (quota_profile != QuotaProfile::occupied && quota_profile != QuotaProfile::aligned_reservation)
+    return std::nullopt;
   if (!valid_kind(kind) || fields.empty() || fields.size() > 64 || max_bytes > max_offset)
     return std::nullopt;
   if (kind == Kind::aosoa && !valid_aosoa_lanes(lanes))
@@ -141,6 +149,7 @@ struct Plan {
 
   Plan plan;
   plan.kind = kind;
+  plan.quota_profile = quota_profile;
   plan.rows = rows;
   plan.tile_lanes = lanes;
   for (const auto& field : fields) {
@@ -170,6 +179,7 @@ struct Plan {
     const auto bytes = checked_mul(*stride, rows);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = *bytes;
   } else if (kind == Kind::soa) {
     for (const auto& field : fields) {
       const auto start = align_up(cursor, field.alignment);
@@ -184,6 +194,7 @@ struct Plan {
     const auto bytes = align_up(cursor, plan.allocation_alignment);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = cursor;
   } else {
     for (const auto& field : fields) {
       const auto start = align_up(cursor, field.alignment);
@@ -205,9 +216,14 @@ struct Plan {
     const auto bytes = checked_mul(*stride, tile_count);
     if (!bytes) return std::nullopt;
     plan.allocation_bytes = *bytes;
+    plan.occupied_bytes = *bytes;
   }
 
-  if (plan.allocation_bytes > max_bytes ||
+  // The physical reservation must still fit max_offset, even when charging
+  // occupied extent. This profile is accounting, not an allocator change.
+  plan.charged_bytes = quota_profile == QuotaProfile::occupied
+      ? plan.occupied_bytes : plan.allocation_bytes;
+  if (plan.charged_bytes > max_bytes ||
       plan.allocation_bytes > max_offset)
     return std::nullopt;
   return plan;

@@ -12,6 +12,8 @@ on:
       - 'compiler/ir.hpp'
       - 'compiler/frontend.hpp'
       - 'compiler/frontend.cpp'
+      - 'include/atto/checked_i64.hpp'
+      - 'include/atto/decimal_i64.hpp'
       - 'compiler/call_native.cpp'
       - 'compiler/call_native.hpp'
       - 'tests/linked_object_session.cpp'
@@ -49,7 +51,7 @@ jobs:
       - name: Execute real compiler candidate
         run: |
           set -eu
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp tests/incremental_session.cpp -o /tmp/atto-forge-session
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp tests/incremental_session.cpp -o /tmp/atto-forge-session
           /tmp/atto-forge-session /tmp/atto-forge-cold.s /tmp/atto-forge-edit.s
           printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(int64_t);' 'int main(void){return (int)oresforge_entry(41);}' > /tmp/atto-forge-host.c
           for name in cold edit; do
@@ -58,9 +60,9 @@ jobs:
             if [ "$name" = cold ]; then test "$rc" = 42; else test "$rc" = 43; fi
           done
           echo INCREMENTAL_FORGE_NATIVE_42_43
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/compiler_cache_envelope.cpp -lcrypto -o /tmp/atto-forge-envelope
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/compiler_cache_envelope.cpp -lcrypto -o /tmp/atto-forge-envelope
           /tmp/atto-forge-envelope
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/persistent_assembly.cpp -lcrypto -o /tmp/atto-forge-persistent
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp tests/persistent_assembly.cpp -lcrypto -o /tmp/atto-forge-persistent
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
           compiler="$(sha256sum /tmp/atto-forge-persistent | cut -d' ' -f1)"
@@ -72,7 +74,7 @@ jobs:
             echo "PERSISTENT_FORGE_NATIVE|$lane|$rc"
           done
           cmp "$work/cold.s" "$work/warm.s"
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_assembly_api.cpp -lcrypto -o /tmp/atto-forge-api
           mkdir -m 700 "$work/api"
           compiler="$(sha256sum /tmp/atto-forge-api | cut -d' ' -f1)"
           for lane in cold warm edit; do
@@ -87,7 +89,7 @@ jobs:
             readelf -W -l "$exe" | awk '$1 == "GNU_STACK" { seen++; if ($7 != "RW") bad=1 } END { exit !(seen==1 && !bad) }'
           done
           echo 'FORGE_NATIVE_NONEXEC_STACK=8_VERIFIED'
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_namespace_provider.cpp -lcrypto -o "$work/provider"
           mkdir -m 700 "$work/provider-cache"
           compiler="$(sha256sum "$work/provider" | cut -d' ' -f1)"
           printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(int64_t,int64_t);' 'int main(void){return (int)oresforge_entry(5,8);}' > "$work/provider.c"
@@ -99,9 +101,9 @@ jobs:
             echo "FORGE_PROVIDER_NATIVE|$lane|$rc"
           done
           cmp "$work/provider-cold.s" "$work/provider-warm.s"
-          c++ -std=c++20 -I. compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
+          c++ -std=c++20 -I. -Iinclude compiler/call_native.cpp tests/linked_object_session.cpp -o "$work/linked-session"
           timeout 120 "$work/linked-session"
-          c++ -std=c++20 -I. compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_linked_objects.cpp -lcrypto -o "$work/persistent-linked"
+          c++ -std=c++20 -I. -Iinclude compiler/frontend.cpp compiler/ir.cpp codegen/native.cpp compiler/cache_envelope.cpp compiler/call_native.cpp compiler/persistent_assembly.cpp tests/persistent_linked_objects.cpp -lcrypto -o "$work/persistent-linked"
           timeout 120 "$work/persistent-linked"
       - name: Exercise actual CMake linked object target
         run: |

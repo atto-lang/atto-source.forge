@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include "compiler/pipe_template_segments_v1.hpp"
 
 namespace oresforge::source_syntax {
 // Lexical boundary only. Typed String/template IR and guest execution remain
@@ -124,6 +125,13 @@ inline std::size_t interpolation(std::string_view s,std::size_t at,
         } else ++i;
       }
       if(comments) fail("unterminated interpolation comment",start);
+      continue;
+    }
+    if(s[i]=='@' && atto::pipe_template_v1::has_opener(s,i)) {
+      atto::pipe_template_v1::Budget budget{substitutions};
+      i=atto::pipe_template_v1::scan_segments(s,i,depth+1,budget,false).end;
+      substitutions=static_cast<unsigned>(budget.holes);
+      has_code=true;
       continue;
     }
     if(quote(s[i])) {has_code=true;i=quoted(s,i,depth+1,substitutions);continue;}

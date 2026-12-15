@@ -9,6 +9,7 @@
 #include "runtime/OwnerCompletionPump.hpp"
 #include "runtime/SharedSpaceDispatch.hpp"
 #include <chrono>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -134,12 +135,42 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     ready(*it->second);
   }
 
+  // Trusted host opt-in: four fixed maintenance registrations, one slot
+  // examination and at most one fixed-size copy per driver invocation.
+  // Store ownership is retained by the scheduler; no borrowed reader
+  // ticket or arbitrary callback crosses a dispatch boundary.
+  static constexpr std::size_t metadata_maintenance_capacity=4;
+  template<class T,std::size_t N>
+  void set_metadata_maintenance(std::size_t slot,
+      std::shared_ptr<oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>> store) {
+    require_owner(); require_outside_dispatch();
+    if(slot>=metadata_maintenance_capacity || !store)
+      throw std::invalid_argument("invalid metadata maintenance registration");
+    dispatch_.run([&]{
+      auto& entry=maintenance_[slot];
+      if(entry.store)throw std::logic_error("metadata maintenance slot occupied");
+      entry.store=std::move(store);
+      entry.step=[](void* p) noexcept {
+        using Store=oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>;
+        (void)static_cast<Store*>(p)->try_step_budgeted(1);
+      };
+    });
+  }
+  void clear_metadata_maintenance(std::size_t slot) {
+    require_owner(); require_outside_dispatch();
+    if(slot>=metadata_maintenance_capacity)
+      throw std::invalid_argument("invalid metadata maintenance slot");
+    dispatch_.run([&]{maintenance_[slot]={};});
+  }
+  // Separate host dispatch maintenance allowance, not actor lifetime fuel.
+  // run_one() continues to report actor work only. An idle driver that wants
+  // repair progress must keep polling; this does not create a wake source.
   // Processes one ready actor exactly once; one message per turn even if
   // other mail is queued. A suspended task retains stack-local state.
   bool run_one() {
     require_owner();
     require_outside_dispatch();
-    return dispatch_.run([&]{ return run_one_inside_gate(); });
+    return dispatch_.run([&]{ service_metadata_maintenance(); return run_one_inside_gate(); });
   }
 
  private:
@@ -159,12 +190,23 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
           (void)actor.stack.start_task([&actor](ActorStackDomain& domain) {
             std::uint64_t processed = 0; // lives on the guarded actor stack
             while (!actor.stopping) {
-              auto message = actor.mailbox.receive();
-              if (message) {
+              auto outcome = actor.mailbox.poll_delivery(actor.mailbox.ref());
+              if (auto* message = std::get_if<Mailbox::Delivery>(&outcome)) {
+                // The receipt lives on the resumable stack. Handler-local
+                // destructors run before this catch/ACK, even on cancellation.
+                // Trusted handlers must not retain the borrowed span beyond
+                // their invocation or start unfenced external operations.
                 actor.in_handler=true;
                 if constexpr (CoverageCapacity != 0)
                   Coverage::template hit<coverage_v1::Event::Enter>(actor.coverage_bank);
-                actor.handler(domain, *message, processed);
+                try {
+                  actor.handler(domain, message->value(), processed);
+                } catch (...) {
+                  if (!message->acknowledge_released()) std::terminate();
+                  actor.in_handler=false;
+                  throw;
+                }
+                if (!message->acknowledge_released()) std::terminate();
                 if constexpr (CoverageCapacity != 0)
                   Coverage::template hit<coverage_v1::Event::Return>(actor.coverage_bank);
                 actor.in_handler=false;
@@ -238,6 +280,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
       std::chrono::milliseconds timeout, F&& consume) {
     if (!pump.can_dispatch_here()) throw std::logic_error("completion pump owner or dispatch unavailable");
     if (timeout.count() < 0) throw std::invalid_argument("negative completion wait");
+    service_metadata_maintenance();
     using Pump=oreslang::runtime::OwnerCompletionPump<N,G>;
     using Result=typename Pump::Result;
     auto poll = [&](std::chrono::milliseconds delay) {
@@ -290,6 +333,7 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     if (actor.draining) return;
     actor.accepting = false;
     actor.draining = true;
+    actor.mailbox.close_graceful();
     ready(actor);
   }
 
@@ -347,6 +391,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     require_owner(); require_outside_dispatch();
     if (!live_.empty() || ready_count_ != 0)
       throw std::logic_error("shared space scheduler not quiescent");
+    for(const auto& entry:maintenance_)
+      if(entry.store)throw std::logic_error("metadata maintenance still registered");
     dispatch_.retire_participant();
   }
 
@@ -379,6 +425,17 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
   std::vector<std::uint64_t> runnable_;
   std::size_t ready_head_ = 0, ready_count_ = 0;
   bool prefer_completion_=true, completion_dispatch_active_=false;
+  struct MaintenanceEntry { std::shared_ptr<void> store; void(*step)(void*) noexcept=nullptr; };
+  std::array<MaintenanceEntry,metadata_maintenance_capacity> maintenance_{};
+  std::size_t maintenance_cursor_=0;
+  void service_metadata_maintenance() noexcept {
+    for(std::size_t n=0;n<metadata_maintenance_capacity;++n){
+      const auto i=maintenance_cursor_;
+      maintenance_cursor_=(i+1)%metadata_maintenance_capacity;
+      auto& entry=maintenance_[i];
+      if(entry.store){entry.step(entry.store.get());return;}
+    }
+  }
 
   void retire_actor(typename decltype(live_)::iterator it) {
     Actor& actor = *it->second;
@@ -386,6 +443,8 @@ template<std::size_t CoverageCapacity = 0> class BasicActorCooperativeScheduler 
     // stop rejects a running/suspended continuation. Counters live in Actor,
     // not its scrubbed stack. Only after successful stop publish the receipt,
     // and only then erase the actor/bank. A failed stop cannot qualify.
+    if (!actor.mailbox.ready_for_physical_retirement())
+      throw std::logic_error("actor retirement blocked by physical mailbox debt");
     actor.stack.stop();
     purge_ready(actor.id);
     if constexpr (CoverageCapacity != 0) coverage_.retire(actor.id, actor.coverage_bank);
