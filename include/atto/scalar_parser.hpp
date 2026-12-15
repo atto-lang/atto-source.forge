@@ -2092,7 +2092,9 @@ class Parser {
       }
       if(bindings_.size()>=(strict_?32:max_ordinary_bindings)||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
       auto n=text();++pos_;
-      if(!strict_&&immutable&&n=="bool"){
+      // An already consumed int @ prefix cannot be overridden by a second
+      // type token. In particular, bool is not an alternate binding name.
+      if(!strict_&&immutable&&!typed_sigil&&n=="bool"){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         n=text();++pos_;
         if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;})){fail(ParseError::duplicate_local);return std::nullopt;}
