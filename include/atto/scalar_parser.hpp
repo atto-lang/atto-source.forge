@@ -119,6 +119,7 @@ struct Parsed {
   std::optional<PointPlacement> point_placement;
   std::optional<FlatPlacement> flat_placement;
   bool leading_scalar_closure = false; // provenance only; emission revalidates the DAG
+  std::vector<std::size_t> redundant_mut_offsets{}; // warning-only source provenance
   std::size_t unresolved_identifier_length = 0; // only exact primary name lookup failure
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
@@ -2049,9 +2050,15 @@ class Parser {
       // Ordinary fixed locals share the checked val lowering. Do not
       // expand the strict refinement or mutable SSA admission boundary.
       const bool ordinary_type_first=!strict_&&current().kind==Kind::name&&text()=="int";
-      const bool ordinary_const=!strict_&&!ordinary_type_first&&name("const");
-      if(ordinary_const) (void)name("mut");
-      const bool immutable=ordinary_type_first||ordinary_const||name("val");
+      const bool typed_sigil=ordinary_type_first&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::at;
+      if(typed_sigil) pos_+=2;
+      const bool ordinary_const=!strict_&&!ordinary_type_first&&(name("const")||take(Kind::at));
+      if(ordinary_const||typed_sigil) (void)name("mut");
+      const bool val=!ordinary_type_first&&!ordinary_const&&name("val");
+      if(!strict_&&val&&current().kind==Kind::name&&text()=="mut"){
+        out_.redundant_mut_offsets.push_back(current().offset);++pos_;
+      }
+      const bool immutable=ordinary_type_first||ordinary_const||val;
       const bool mut=!immutable&&strict_&&name("let");
       if(!immutable&&!mut){
         if(!strict_||current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals)break;
@@ -2079,7 +2086,8 @@ class Parser {
         bindings_.emplace_back(n,p->node);effects.push_back(p->node);continue;
       }
       std::optional<Refinement> want;
-      if(take(Kind::colon)||(!strict_&&name("as"))){
+      if(typed_sigil) want=annotation("int");
+      else if(take(Kind::colon)||(!strict_&&name("as"))){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         want=annotation(text());++pos_;if(!want){fail(ParseError::syntax);return std::nullopt;}
       }else if(current().kind!=Kind::equals){
@@ -3350,7 +3358,7 @@ public:
       out_.root=*root;return std::move(out_);
     }
     std::vector<std::string_view> aliases;
-    auto root = strict_||!helpers_.empty()||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
+    auto root = strict_||!helpers_.empty()||current().kind==Kind::at||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
     if (!root || current().kind != Kind::end) {
       fail(ParseError::syntax);
       return std::move(out_);
@@ -3532,6 +3540,7 @@ struct ScalarCallableSchedule {
     // Reuse complete existing quantity admission; leading declarations
     // prevent recursion. No runtime catalog or alternate guest emitter.
     auto result=parse_source(expanded);
+    for(auto& offset:result.redundant_mut_offsets) offset=offset>=prefix.size()?offset-prefix.size():0;
     if(!result.ok()){
       if(result.error_offset<prefix.size())result.unresolved_identifier_length=0;
       result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
