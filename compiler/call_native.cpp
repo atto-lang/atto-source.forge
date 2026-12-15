@@ -426,9 +426,7 @@ class Parser {
       expect("<");expect("int");expect(">");
       current_->returns_scalar_option=true;
       expect("{");
-      if (!take("^")) expect("return");
-      current_->result=option_return(0);
-      expect(";");
+      current_->result=option_terminal_body(0);
     } else {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
@@ -481,6 +479,27 @@ class Parser {
         fail("unsupported closed Option status operand");
     const auto children=trap_status_match_children(subject,yes,no,wants_ok);
     return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
+  }
+  // Closed Option return guard chain: lower a terminating guard to the
+  // existing typed, lazy OptionIf. No tagged locals, loops or fallthrough
+  // paths are admitted; every suffix must still terminate with Option<int>.
+  int option_terminal_body(std::size_t d) {
+    depth(d);
+    if (take("if")) {
+      const int predicate=logical_or(d+1);
+      require_boolean(predicate);
+      expect("then");
+      if (!take("^")) expect("return");
+      const int yes=option_return(d+1);
+      expect(";");
+      expect("fi");
+      const int no=option_terminal_body(d+1);
+      return add(Kind::OptionIf,0,{}, {predicate,yes,no});
+    }
+    if (!take("^")) expect("return");
+    const int value=option_return(d+1);
+    expect(";");
+    return value;
   }
   int option_return(std::size_t d) {
     depth(d);
