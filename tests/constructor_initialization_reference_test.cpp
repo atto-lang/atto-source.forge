@@ -96,6 +96,31 @@ int main() {
     require(!complete(Facts{16,16},15));
     require(!complete(Facts{0,0},15));
     require(complete(Facts{~Mask{0},~Mask{0}},~Mask{0}));
+    // Exhaustively check the in-place tracker used by the placement parser.
+    std::uint64_t order_cases=0, accepted_orders=0;
+    for (unsigned length=0, limit=1;length<=5;++length,limit*=5) {
+        for (unsigned encoded=0;encoded<limit;++encoded) {
+            unsigned digits=encoded;
+            std::array<unsigned,5> occurrences{};
+            Facts actual{0,0};
+            bool accepted=true;
+            for(unsigned i=0;i<length;++i) {
+                const unsigned slot=digits%5; digits/=5;
+                ++occurrences[slot];
+                if(accepted) {
+                    const Facts before=actual;
+                    accepted=fresh_write(actual,15,Mask{1}<<slot,actual);
+                    if(!accepted) require(actual.must==before.must && actual.may==before.may);
+                }
+            }
+            const bool expected=occurrences==std::array<unsigned,5>{1,1,1,1,0};
+            require((accepted && complete(actual,15))==expected);
+            ++order_cases;
+            if(expected) ++accepted_orders;
+        }
+    }
+    require(order_cases==3906 && accepted_orders==24);
+    std::cout<<"FORGE_PLACEMENT_FIELD_ORDER cases="<<order_cases<<" accepted="<<accepted_orders<<"\n";
     std::cout<<"FORGE_CONSTRUCTOR_ABSTRACT_MERGE merges="<<merges
              <<" publications="<<publications<<" equal_but_incomplete="<<incomplete_equal<<"\n";
     std::cout<<"FORGE_CONSTRUCTOR_INIT_REFERENCE states="<<states<<" queries="<<queries
