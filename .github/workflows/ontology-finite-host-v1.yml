@@ -1,0 +1,40 @@
+name: Finite ontology Forge host certificate
+on:
+  pull_request:
+    paths:
+      - 'include/atto/ontology/**'
+      - 'tests/ontology_typed_domains_v1_test.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/ontology-finite-host-v1.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  host-only:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify pinned public source identities
+        run: |
+          set -euo pipefail
+          test "$(git hash-object include/atto/ontology/FiniteOntologyIr.hpp)" = a040b6ad0d24324a86e934c19a04a1cdf3a09758
+          test "$(git hash-object include/atto/ontology/FiniteOntologyCertificate.hpp)" = adf49d9edb54b4095182799dddbcd38dce51bd02
+          test "$(git hash-object tests/ontology_typed_domains_v1_test.cpp)" = a94b934023ea7672aab2cb1323c9401a60321305
+      - name: Execute optimized native and sanitized host qualification
+        run: |
+          set -euo pipefail
+          g++ -std=c++20 -O2 -Wall -Wextra -Wconversion -Wpedantic -Werror -Iinclude/atto/ontology tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/ontology-gcc"
+          "$RUNNER_TEMP/ontology-gcc"
+          clang++ -std=c++20 -O1 -g -Wall -Wextra -Wconversion -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude/atto/ontology tests/ontology_typed_domains_v1_test.cpp -o "$RUNNER_TEMP/ontology-clang"
+          "$RUNNER_TEMP/ontology-clang"
+      - name: Qualify CMake host-only test registration
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/ontology-build" -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/ontology-build" --target oresforge_ontology_typed_domains_v1_test
+          ctest --test-dir "$RUNNER_TEMP/ontology-build" -R '^forge_ontology_typed_domains_v1_host_only$' --output-on-failure --no-tests=error
