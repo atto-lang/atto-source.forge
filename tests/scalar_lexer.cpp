@@ -37,7 +37,8 @@ int main() {
   assert(tokenize("// trailing comment without newline").ok());
   assert(tokenize("//" + std::string(max_source_bytes - 2, '/')).ok());
   assert(tokenize("/* */").tokens.size() == 1);
-  assert(!tokenize("fnc main(){return @;}").ok());
+  const auto sigil=tokenize("@ x");
+  assert(sigil.ok()&&sigil.tokens.front().kind==Kind::at&&sigil.tokens.front().offset==0);
   const std::string nul("1\0" "2", 3);
   auto bad = tokenize(std::string_view(nul));
   assert(bad.error == LexError::unsupported_byte && bad.error_offset == 1);

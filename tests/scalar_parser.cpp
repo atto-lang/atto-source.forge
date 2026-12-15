@@ -42,7 +42,20 @@ int main() {
   assert(parse_source("fnc main():int{val pipeline = 42; return pipeline;}").ok());
   assert(parse_source("fnc main():int{return 40 | 2;}").ok());
   assert(parse_source("pub susp fnc main():int{return 1 pipe 2;}").error == ParseError::suspension_unsupported);
-  assert(parse_source("fnc main():int{return 1 pipe @;}").error == ParseError::lexical);
+  assert(parse_source("fnc main():int{return 1 pipe @;}").error == ParseError::unsupported_continuous_pipe);
+  for(const auto* declaration:{"@x=42;","@ x=42;","@ x:int=42;","@ int x=42;","int @x=42;",
+      "@mut x=42;","@ mut x=42;","@ mut x:int=42;","int @ mut x=42;","val mut x=42;"}){
+    const std::string source=std::string("fnc main():int{")+declaration+"return x;}";
+    const auto parsed=parse_source(source);
+    assert(parsed.ok()&&validate_ast(parsed));
+    assert(parsed.redundant_mut_offsets.size()==(std::string_view(declaration).starts_with("val mut")?1u:0u));
+    if(!parsed.redundant_mut_offsets.empty())assert(parsed.redundant_mut_offsets.front()==source.find("mut"));
+  }
+  for(const auto* body:{"@x=1;set x<-42;return x;","@mut x=1;@ x=42;return x;",
+      "const @x=42;return x;","@ x;return 42;","@ x=42;return @x;","mut @x=42;return x;",
+      "val mut mut x=42;return x;","int @ x:int=42;return x;"}){
+    assert(!parse_source(std::string("fnc main():int{")+body+"}").ok());
+  }
   // Contiguous double-angle I/O is a distinct unsupported expression,
   // not a numeric shift. Preserve exact byte offsets and strict rejection.
   for (const auto* source : {
@@ -352,6 +365,28 @@ int main() {
   }) assert(!parse_source(bad_signature).ok());
   // Public helpers remain closed scalar calls in the executable lane.
   assert(parse_source("pub fnc pick(int x): int {if x eq 1 then return 42; else return 0; fi} pub fnc main(): int {return pick(1);}").ok());
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return 0; fi return 1;}",
+    "pub fnc main():int {if 1 == 0 then return 0; else if 0 == 1 then return 1; fi fi return 42;}"
+  }){const auto p=parse_source(source);assert(p.ok()&&validate_ast(p));}
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 0 then return 0; fi fi}",
+    "pub fnc main():int {if 1 == 1 then return 42; return 0; fi return 1;}",
+    "pub fnc main():int {if 1 == 1 then return 42; else return 0; fi return 1;}"
+  })assert(!parse_source(source).ok());
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then return 42; fi return 0;}",
+    "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return 1;}",
+    "pub fnc pick(int x):int {if x == 1 then if x > 0 then return 42; fi return 0; fi return 3;} pub fnc main():int{return pick(1);}"
+  }){const auto p=parse_source(source);assert(p.ok()&&validate_ast(p));}
+  for(const auto* source:{
+    "pub fnc main():int {if 1 == 1 then return 42; fi}",
+    "pub fnc main():int {if 1 == 1 then return 42; return 0;}",
+    "pub fnc main():int {if 1 == 1 then return 42; fi return 0; return 1;}",
+    "pub fnc main():int {if 1 == 1 then return 42; else return 0;}"
+  })assert(!parse_source(source).ok());
   assert(!parse_source("pub fnc main(int x): int {return x;}").ok());
   assert(!parse_source("pub fnc pick(int x): int {return x;} pub fnc pick(int y): int {return y;} pub fnc main(): int {return pick(42);}").ok());
   assert(!parse_source("type Bounded = int where self >= 0 and self <= 42; pub fnc pick(Bounded x): int {return x;} pub fnc main(): int {return pick(42);}").ok());

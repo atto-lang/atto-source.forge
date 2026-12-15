@@ -1,0 +1,51 @@
+name: Forge native stack envelope independent path reference
+on:
+  pull_request:
+    paths:
+      - 'compiler/native_stack_envelope.hpp'
+      - 'compiler/native_stack_budget.hpp'
+      - 'verification/native_stack_envelope_path_reference.cpp'
+      - 'verification/formal/native-stack-envelope-path.smt2'
+      - '.github/workflows/native-stack-envelope-path-reference.yml'
+permissions:
+  contents: read
+jobs:
+  host-reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+      - name: Exact header and independent path oracle (host only)
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object compiler/native_stack_envelope.hpp)" = fe294eee0f8cf17c865523ada4a0502bbe4d61ff
+          test "$(git hash-object compiler/native_stack_budget.hpp)" = 0b4af85238a5e9e0e14581a788dc223c0f0e2d90
+          test "$(git hash-object verification/native_stack_envelope_path_reference.cpp)" = 98334ea76ba61c81d2aceec14e838f23399437fd
+          test "$(git hash-object verification/formal/native-stack-envelope-path.smt2)" = a2cd6036a1e73819f7f16446ead776afddc5712b
+          c++ --version
+          z3 --version
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          timeout 60 z3 verification/formal/native-stack-envelope-path.smt2 > "$RUNNER_TEMP/actual"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          c++ -std=c++20 -Wall -Wextra -Werror -O2 -I. verification/native_stack_envelope_path_reference.cpp -o "$RUNNER_TEMP/envelope-opt"
+          c++ -std=c++20 -Wall -Wextra -Werror -O1 -g -fsanitize=undefined -fno-sanitize-recover=all -I. verification/native_stack_envelope_path_reference.cpp -o "$RUNNER_TEMP/envelope-ubsan"
+          expected='path_cases=207360 arithmetic=265 budget_cases=512 invalid_denials=11 omitted_outgoing_mutant=86240'
+          for lane in opt ubsan; do
+            actual=$(timeout 60 "$RUNNER_TEMP/envelope-$lane")
+            test "$actual" = "$expected"
+            printf 'FORGE_STACK_PATH_REFERENCE_PASS %s %s\n' "$lane" "$actual"
+          done
+          git diff --exit-code HEAD --

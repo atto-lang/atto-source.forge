@@ -5,6 +5,7 @@
 #include "atto/reusable_slot.hpp"
 #include "atto/point_placement.hpp"
 #include "atto/flat_placement.hpp"
+#include "atto/constructor_initialization.hpp"
 #include "atto/decimal_i64.hpp"
 #include "atto/exact_quantity_scale.hpp"
 #include <algorithm>
@@ -118,6 +119,8 @@ struct Parsed {
   std::optional<PointPlacement> point_placement;
   std::optional<FlatPlacement> flat_placement;
   bool leading_scalar_closure = false; // provenance only; emission revalidates the DAG
+  std::vector<std::size_t> redundant_mut_offsets{}; // warning-only source provenance
+  std::size_t unresolved_identifier_length = 0; // only exact primary name lookup failure
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
   }
@@ -1294,7 +1297,10 @@ class Parser {
       }
     }
     if(current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::lparen&&!refinements_.empty()){fail(ParseError::refinement_call);return std::nullopt;}
-    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){fail(ParseError::unbound_local);return std::nullopt;}
+    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){
+      if(out_.error==ParseError::none)out_.unresolved_identifier_length=current().length;
+      fail(ParseError::unbound_local);return std::nullopt;
+    }
     fail(ParseError::syntax);
     return std::nullopt;
   }
@@ -1835,15 +1841,66 @@ class Parser {
     }
     return expr(0);
   }
-  std::optional<std::size_t> returning(int depth){
+  // Parse immutable scalar return control flow into a bounded temporary
+  // tree, then lower fallthrough edges to a shared lazy continuation.
+  // A zero flow index denotes fallthrough, never an AST node.
+  struct ReturnFlow {
+    bool terminal=false, total=false;
+    std::size_t value=0, yes=0, no=0, next=0;
+  };
+  std::optional<std::size_t> ordinary_flow(std::vector<ReturnFlow>& flow,int depth,bool branch){
     if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
-    if(!strict_&&name("if")){
+    const auto boundary=[&](){return branch&&current().kind==Kind::name&&(text()=="else"||text()=="fi");};
+    if(boundary())return std::size_t{0};
+    if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+    if(name("if")){
       const auto incoming=facts();auto p=guard_or(incoming,0);
       if(!p||!name("then")){fail(ParseError::syntax);return std::nullopt;}
-      auto y=returning(depth+1);if(!y||!name("else")){fail(ParseError::syntax);return std::nullopt;}
-      auto n=returning(depth+1);if(!n||!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      auto y=ordinary_flow(flow,depth+1,true);
+      if(!y||!*y){fail(ParseError::syntax);return std::nullopt;}
       set_facts(incoming);
-      return append(Node{Op::choose,p->node,*y,static_cast<i64>(*n)});
+      std::size_t no=0;
+      if(name("else")){
+        auto n=ordinary_flow(flow,depth+1,true);
+        if(!n||!*n){fail(ParseError::syntax);return std::nullopt;}
+        no=*n;
+      }
+      if(!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      set_facts(incoming);
+      const bool total=flow[*y].total&&flow[no].total;
+      std::size_t next=0;
+      if(!total){
+        auto tail=ordinary_flow(flow,depth+1,branch);
+        if(!tail)return std::nullopt;
+        next=*tail;
+      }
+      if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+      flow.push_back(ReturnFlow{false,total||flow[next].total,p->node,*y,no,next});
+      return flow.size()-1;
+    }
+    if(!name("return")&&!take(Kind::caret)){fail(ParseError::syntax);return std::nullopt;}
+    auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;
+    flow.push_back(ReturnFlow{true,true,*root,0,0,0});
+    return flow.size()-1;
+  }
+  std::optional<std::size_t> lower_ordinary_flow(const std::vector<ReturnFlow>& flow,std::size_t i,
+      std::optional<std::size_t> continuation){
+    if(i==0)return continuation;
+    const auto& f=flow[i];
+    if(f.terminal)return f.value;
+    if(f.next){continuation=lower_ordinary_flow(flow,f.next,continuation);if(!continuation)return std::nullopt;}
+    auto y=lower_ordinary_flow(flow,f.yes,continuation);
+    auto n=lower_ordinary_flow(flow,f.no,continuation);
+    if(!y||!n){fail(ParseError::syntax);return std::nullopt;}
+    return append(Node{Op::choose,f.value,*y,static_cast<i64>(*n)});
+  }
+  std::optional<std::size_t> returning(int depth){
+    if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
+    if(!strict_&&current().kind==Kind::name&&text()=="if"){
+      std::vector<ReturnFlow> flow(1);
+      auto root=ordinary_flow(flow,depth,false);
+      if(!root||!flow[*root].total){fail(ParseError::syntax);return std::nullopt;}
+      return lower_ordinary_flow(flow,*root,std::nullopt);
     }
     if(strict_&&name("if")){
       auto incoming=facts();bool old=guarded_;guarded_=true;
@@ -1993,9 +2050,15 @@ class Parser {
       // Ordinary fixed locals share the checked val lowering. Do not
       // expand the strict refinement or mutable SSA admission boundary.
       const bool ordinary_type_first=!strict_&&current().kind==Kind::name&&text()=="int";
-      const bool ordinary_const=!strict_&&!ordinary_type_first&&name("const");
-      if(ordinary_const) (void)name("mut");
-      const bool immutable=ordinary_type_first||ordinary_const||name("val");
+      const bool typed_sigil=ordinary_type_first&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::at;
+      if(typed_sigil) pos_+=2;
+      const bool ordinary_const=!strict_&&!ordinary_type_first&&(name("const")||take(Kind::at));
+      if(ordinary_const||typed_sigil) (void)name("mut");
+      const bool val=!ordinary_type_first&&!ordinary_const&&name("val");
+      if(!strict_&&val&&current().kind==Kind::name&&text()=="mut"){
+        out_.redundant_mut_offsets.push_back(current().offset);++pos_;
+      }
+      const bool immutable=ordinary_type_first||ordinary_const||val;
       const bool mut=!immutable&&strict_&&name("let");
       if(!immutable&&!mut){
         if(!strict_||current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals)break;
@@ -2023,7 +2086,8 @@ class Parser {
         bindings_.emplace_back(n,p->node);effects.push_back(p->node);continue;
       }
       std::optional<Refinement> want;
-      if(take(Kind::colon)||(!strict_&&name("as"))){
+      if(typed_sigil) want=annotation("int");
+      else if(take(Kind::colon)||(!strict_&&name("as"))){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         want=annotation(text());++pos_;if(!want){fail(ParseError::syntax);return std::nullopt;}
       }else if(current().kind!=Kind::equals){
@@ -2805,7 +2869,22 @@ class Parser {
         if((i&&!k(Kind::comma))||!w(spellings[i])||!w(decl.fields[i].first))return bad();
       }
       if(!k(Kind::rparen)||!k(Kind::lbrace))return bad();
-      for(const auto& f:decl.fields)if(!w("self")||!k(Kind::dot)||!w(f.first)||!k(Kind::equals)||!w(f.first)||!k(Kind::semicolon))return bad();
+      // Each initializer is still a pure copy of its own formal. Track
+      // nominal field slots, not declaration order or number of statements.
+      namespace init=oresforge::constructor_init;
+      const init::Mask required=(init::Mask{1}<<decl.fields.size())-1;
+      init::Facts facts{0,0};
+      while(current().kind!=Kind::rbrace){
+        if(!w("self")||!k(Kind::dot)||current().kind!=Kind::name)return bad();
+        const auto field=std::find_if(decl.fields.begin(),decl.fields.end(),
+          [&](const auto& f){return f.first==text();});
+        if(field==decl.fields.end())return bad();
+        const auto bit=init::Mask{1}<<static_cast<std::size_t>(field-decl.fields.begin());
+        ++pos_;
+        if(!k(Kind::equals)||!w(field->first)||!k(Kind::semicolon)||
+           !init::fresh_write(facts,required,bit,facts))return bad();
+      }
+      if(!init::complete(facts,required))return bad();
       if(!k(Kind::rbrace)||!k(Kind::rbrace))return bad();
       plan.owners.push_back(std::move(decl));
     }
@@ -2913,8 +2992,20 @@ class Parser {
        !w("int")||!w("x")||!k(Kind::semicolon)||!w("int")||!w("y")||!k(Kind::semicolon)||
        !k(Kind::rbrace)||!w("with")||!k(Kind::lbrace)||!w("constructor")||
        !k(Kind::lparen)||!w("int")||!w("x")||!k(Kind::comma)||!w("int")||!w("y")||
-       !k(Kind::rparen)||!k(Kind::lbrace)||!w("self")||!k(Kind::dot)||!w("x")||!k(Kind::equals)||!w("x")||!k(Kind::semicolon)||
-       !w("self")||!k(Kind::dot)||!w("y")||!k(Kind::equals)||!w("y")||!k(Kind::semicolon)||!k(Kind::rbrace)||!k(Kind::rbrace)||
+       !k(Kind::rparen)||!k(Kind::lbrace))return bad();
+    namespace init=oresforge::constructor_init;
+    init::Facts facts{0,0};
+    while(current().kind!=Kind::rbrace){
+      if(!w("self")||!k(Kind::dot))return bad();
+      init::Mask bit=0;
+      std::string_view field;
+      if(name("x")){bit=1;field="x";}
+      else if(name("y")){bit=2;field="y";}
+      else return bad();
+      if(!k(Kind::equals)||!w(field)||!k(Kind::semicolon)||
+         !init::fresh_write(facts,3,bit,facts))return bad();
+    }
+    if(!init::complete(facts,3)||!k(Kind::rbrace)||!k(Kind::rbrace)||
        !w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
        !w("let")||!w("Storage")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||!w("s")||!k(Kind::equals)||
        !op("alloc")||!w("Point")||!k(Kind::semicolon)||
@@ -3267,7 +3358,7 @@ public:
       out_.root=*root;return std::move(out_);
     }
     std::vector<std::string_view> aliases;
-    auto root = strict_||!helpers_.empty()||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
+    auto root = strict_||!helpers_.empty()||current().kind==Kind::at||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
     if (!root || current().kind != Kind::end) {
       fail(ParseError::syntax);
       return std::move(out_);
@@ -3449,7 +3540,11 @@ struct ScalarCallableSchedule {
     // Reuse complete existing quantity admission; leading declarations
     // prevent recursion. No runtime catalog or alternate guest emitter.
     auto result=parse_source(expanded);
-    if(!result.ok())result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    for(auto& offset:result.redundant_mut_offsets) offset=offset>=prefix.size()?offset-prefix.size():0;
+    if(!result.ok()){
+      if(result.error_offset<prefix.size())result.unresolved_identifier_length=0;
+      result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    }
     return result;
   }
   // Preserve the existing constructor diagnostic from #51 without

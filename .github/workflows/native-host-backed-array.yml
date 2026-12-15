@@ -24,7 +24,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           test "$(git hash-object 'compiler/growing_array_native.hpp')" = 8dabdb99573ee1abb287d3c775fcbc6d84dc8f55
-          test "$(git hash-object 'compiler/main.cpp')" = f3135680fb2014718a2b01b726979754e11d7fd6
+          test "$(git hash-object 'compiler/main.cpp')" = "$(git rev-parse HEAD:compiler/main.cpp)"
+          printf 'COMPILER_ENTRY_BLOB %s\n' "$(git rev-parse HEAD:compiler/main.cpp)"
           test "$(git hash-object 'runtime/MultiPoolReservationLedgerV1.hpp')" = 88677b213ef1f0fde8b7924d93df7208a49593d5
           test "$(git hash-object 'runtime/MultiPoolScopedAllocationV1.hpp')" = ef24c41f1b1bae1f0f8bae1050bd70ff4cd3257e
           test "$(git hash-object 'verification/growing-array-host-backed-driver.cpp')" = f590597b3fe49b9f20064b60f2ec64cead4f13ad

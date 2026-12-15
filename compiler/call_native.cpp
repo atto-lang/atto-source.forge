@@ -214,6 +214,9 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
+    // Canonical Unicode suspension markers are effects, never scalar names.
+    if (text_.substr(begin,3)=="\xE2\xA7\x96" || text_.substr(begin,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(begin));
     const auto scalar=unicode_at(text_,begin);
     if (scalar.width && portable_name_start(scalar.value)) {
       at_=begin+scalar.width;
@@ -425,9 +428,7 @@ class Parser {
       expect("<");expect("int");expect(">");
       current_->returns_scalar_option=true;
       expect("{");
-      if (!take("^")) expect("return");
-      current_->result=option_return(0);
-      expect(";");
+      current_->result=option_terminal_body(0);
     } else {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
@@ -480,6 +481,27 @@ class Parser {
         fail("unsupported closed Option status operand");
     const auto children=trap_status_match_children(subject,yes,no,wants_ok);
     return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
+  }
+  // Closed Option return guard chain: lower a terminating guard to the
+  // existing typed, lazy OptionIf. No tagged locals, loops or fallthrough
+  // paths are admitted; every suffix must still terminate with Option<int>.
+  int option_terminal_body(std::size_t d) {
+    depth(d);
+    if (take("if")) {
+      const int predicate=logical_or(d+1);
+      require_boolean(predicate);
+      expect("then");
+      if (!take("^")) expect("return");
+      const int yes=option_return(d+1);
+      expect(";");
+      expect("fi");
+      const int no=option_terminal_body(d+1);
+      return add(Kind::OptionIf,0,{}, {predicate,yes,no});
+    }
+    if (!take("^")) expect("return");
+    const int value=option_return(d+1);
+    expect(";");
+    return value;
   }
   int option_return(std::size_t d) {
     depth(d);
@@ -2035,6 +2057,26 @@ struct Native {
     emit_tail();
     return out.str();
   }
+  // Shared status/out ABI. The fifth SysV argument is the output pointer.
+  // The verified scalar function has no parameters in this profile.
+  std::string build_portable_provider(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %r8\n"
+       <<"  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  cmpq $65537, %r9\n  je .Lportable_overflow\n"
+       <<"  cmpq $65538, %r9\n  je .Lportable_divzero\n"
+       <<"  testq %r9, %r9\n  jne .Lportable_invalid\n"
+       <<"  testq %rdx, %rdx\n  jne .Lportable_invalid\n"
+       <<"  movq %rax, (%r10)\n  xorl %eax, %eax\n  ret\n"
+       <<".Lportable_overflow:\n  movl $1, %eax\n  ret\n"
+       <<".Lportable_divzero:\n  movl $2, %eax\n  ret\n"
+       <<".Lportable_invalid:\n  movl $3, %eax\n  ret\n"
+       <<".size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build_qualified(std::string_view name) {
     out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
        <<name<<":\n  pushq %rdi\n"
@@ -2553,16 +2595,22 @@ static std::string qualified_provider_name(std::string_view package,
   constexpr std::string_view hex="0123456789abcdef";
   for(auto field:{package,version,ns,decl}){
     name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+    for(char raw:field){const auto byte=static_cast<unsigned char>(raw);name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
   name+="_forge_outcome0";
   return name;
 }
-std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
-    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
-  const auto name=qualified_provider_name(package,version,ns,decl,arch);
+static std::string emit_provider_impl(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch,bool portable) {
+  auto name=qualified_provider_name(package,version,ns,decl,arch);
+  if(portable){
+    constexpr std::string_view suffix="_forge_outcome0";
+    if(!name.ends_with(suffix))throw std::runtime_error("E_QUALIFIED_PROVIDER: ABI suffix");
+    name.resize(name.size()-suffix.size());
+    name+="_portable_i64a0";
+  }
   if(source.size()>4096||source.find('\0')!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
   const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
@@ -2581,7 +2629,15 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
   if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
      entry.returns_scalar_option||entry.returns_scalar_result)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
-  return Native{m}.build_qualified(name);
+  return portable?Native{m}.build_portable_provider(name):Native{m}.build_qualified(name);
+}
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,false);
+}
+std::string emit_portable_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,true);
 }
 
 std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
@@ -2683,6 +2739,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  if(observation_)observation_->prepare();
   const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
@@ -2704,6 +2761,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
+  if(observation_)observation_->commit(result);
   return result;
 }
 
