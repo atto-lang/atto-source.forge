@@ -1,0 +1,22 @@
+name: UTF8 scalar range proof and mutants
+on:
+  pull_request:
+    paths: ['verification/formal/utf8-canonical-ranges.smt2','verification/formal/verify-utf8-canonical-ranges.mjs','.github/workflows/utf8-canonical-ranges.yml']
+  push:
+    branches: [main]
+    paths: ['verification/formal/utf8-canonical-ranges.smt2','verification/formal/verify-utf8-canonical-ranges.mjs','.github/workflows/utf8-canonical-ranges.yml']
+permissions:
+  contents: read
+jobs:
+  abstract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends z3
+          node verification/formal/verify-utf8-canonical-ranges.mjs
