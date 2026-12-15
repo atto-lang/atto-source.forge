@@ -7,6 +7,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <cstdlib>
+#include <thread>
 #include <unistd.h>
 #include <sys/wait.h>
 namespace fs=std::filesystem;
@@ -213,5 +214,33 @@ int main(){
      &&recovered_budget.objects==budget_stable.objects&&budget_calls==before_hit,"object budget rollback");
  }
  std::cout<<"FORGE_LINKED_VALIDATION_FENCE|warm_reject=pass|empty_validator=pass|empty_object=pass|oversize_object=pass|rollback=pass\n";
+ // Actual compiler consumer, with detached read-only handle and a reader
+ // on a different thread during real candidate validation.
+ std::shared_ptr<const LinkedObjectObservation> detached;
+ {
+   LinkedObjectSession observed(assemble,true);
+   detached=observed.observation();
+   require(detached&&detached->read(0)==BuildMetadata{}&&!detached->read(2),"initial observation");
+   auto first=observed.build_checked(f+g+m,[&](const ObjectGeneration& candidate){
+     guest(candidate,42);
+     std::thread reader([&]{require(detached->read(1)==BuildMetadata{},"premature observation");});
+     reader.join();
+   });
+   require(first.retained&&detached->read(0)==BuildMetadata{1,4,0,1,4},"cold observation");
+   bool denied=false;
+   try{(void)observed.build_checked(edit,[&](const ObjectGeneration& candidate){
+     guest(candidate,43);
+     require(detached->read(0)==BuildMetadata{1,4,0,1,4},"candidate leaked");
+     throw std::runtime_error("observation reject");
+   });}catch(const std::runtime_error& ex){denied=std::string_view(ex.what())=="observation reject";}
+   require(denied&&detached->read(0)==BuildMetadata{1,4,0,1,4},"rejected observation");
+   auto warm=observed.build(f+g+m);
+   require(warm.reused==4&&detached->read(0)==BuildMetadata{2,0,4,1,4},"warm observation");
+   auto edited=observed.build_checked(edit,[&](const ObjectGeneration& candidate){guest(candidate,43);});
+   require(edited.compiled==1&&detached->read(0)==BuildMetadata{3,1,3,1,4},"edit observation");
+ }
+ require(detached->read(1)==BuildMetadata{3,1,3,1,4},"detached lifetime");
+ require(!s.observation(),"default observation disabled");
+ std::cout<<"FORGE_LINKED_OBSERVATION_PASS guest=42/43 rejected=unchanged warm=published detached=valid\n";
  std::cout<<"FORGE_LINKED_OBJECT|reorder=0/4|edit=1/3|abi=2/2|guest=42/43|overflow=65537\n";
 }

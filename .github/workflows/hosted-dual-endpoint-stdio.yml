@@ -1,0 +1,25 @@
+name: Hosted dual and triple endpoint guest qualification
+on:
+  pull_request:
+    paths: ['include/atto/**','contracts/unicode/**','tools/forge_scalar.cpp','CMakeLists.txt','tests/hosted*stdio*v1.sh','tests/fixtures/stdio-dual-endpoint-v1/**','.github/workflows/hosted-dual-endpoint-stdio.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: |
+          set -euo pipefail
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build build --target forge_scalar -j2
+          test -c /dev/full
+          bash tests/hosted_static_stdio_v1.sh build/forge_scalar g++
+          bash tests/hosted-dual-endpoint-stdio-v1.sh build/forge_scalar g++
+          bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar g++
+          bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar clang++

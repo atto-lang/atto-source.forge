@@ -54,6 +54,9 @@ static std::uintptr_t physical_stack_pointer() {
 int main() {
   ActorStackDomain a(1, 128*1024, 4096), b(2, 128*1024, 4096);
   int host_local = 0;
+  const auto host_sp = reinterpret_cast<void*>(physical_stack_pointer());
+  assert(!a.contains_stack_address(host_sp));
+  assert(!b.contains_stack_address(host_sp));
   ActorHeapHandle a_handle, b_handle;
   std::uintptr_t a_addr=0, b_addr=0;
   must_fail([&]{ a.allocate(8); });
@@ -62,6 +65,10 @@ int main() {
     a_addr=physical_stack_pointer();
     assert(actor.contains_stack_address(reinterpret_cast<void*>(a_addr)));
     assert(!b.contains_stack_address(reinterpret_cast<void*>(a_addr)));
+#if !ORESFORGE_ACTOR_ASAN
+    assert(actor.contains_stack_address(&local));
+    assert(!b.contains_stack_address(&local));
+#endif
     a_handle=actor.allocate(sizeof(local));
     actor.write(a_handle, 0, &local, sizeof(local));
     must_fail([&]{ b.allocate(1); });
@@ -73,6 +80,10 @@ int main() {
     b_addr=physical_stack_pointer();
     assert(actor.contains_stack_address(reinterpret_cast<void*>(b_addr)));
     assert(!a.contains_stack_address(reinterpret_cast<void*>(b_addr)));
+#if !ORESFORGE_ACTOR_ASAN
+    assert(actor.contains_stack_address(&local));
+    assert(!a.contains_stack_address(&local));
+#endif
     b_handle=actor.allocate(sizeof(local));
     actor.write(b_handle, 0, &local, sizeof(local));
     must_fail([&]{ actor.read(a_handle,0,&local,sizeof(local)); });

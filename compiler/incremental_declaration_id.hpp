@@ -30,7 +30,7 @@ inline bool scope_valid(S s, bool file) {
     if (file && (!s.ends_with(".atto") || s.find_first_of("\\:")!=S::npos)) return false;
     size_t p=0;
     while (true) {
-        size_t q=s.find(file?'/':'.',p); auto part=s.substr(p,q==S::npos?q:q-p);
+        size_t q=s.find(file?'/':'.',p); auto part=s.substr(p,q==S::npos?S::npos:q-p);
         if (part.empty() || part=="." || part=="..") return false;
         if (!file) {
             if (!alpha(static_cast<unsigned char>(part.front()))) return false;
