@@ -764,6 +764,11 @@ if(BUILD_TESTING)
   add_executable(oresforge_actor_arena_tests verification/actor_arena_test.cpp)
   target_link_libraries(oresforge_actor_arena_tests PRIVATE oresforge_core)
   add_test(NAME oresforge_actor_arena COMMAND oresforge_actor_arena_tests)
+  add_executable(oresforge_actor_arena_copy_tests verification/actor_arena_copy_test.cpp)
+  target_include_directories(oresforge_actor_arena_copy_tests PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+  target_compile_features(oresforge_actor_arena_copy_tests PRIVATE cxx_std_20)
+  target_link_libraries(oresforge_actor_arena_copy_tests PRIVATE Threads::Threads)
+  add_test(NAME oresforge_actor_arena_staged_copy_host COMMAND oresforge_actor_arena_copy_tests)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
   add_test(NAME oresforge_cli_source_budget
     COMMAND "${Python3_EXECUTABLE}"
