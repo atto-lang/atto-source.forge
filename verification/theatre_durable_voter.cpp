@@ -137,7 +137,59 @@ static int effect_verify(unsigned resource,uint64_t epoch,int64_t delta,const Ef
         EVP_MD_CTX_free(c);EVP_PKEY_free(k);if(!ok)return 0;
     }return 1;
 }
+// Decode records explicitly. Native struct padding is outside the wire format.
+static int accept_frame(unsigned r, int64_t delta, const unsigned char *frame, size_t len){
+    if(!frame || len != 195) return 0;
+    EffectProof p[3];
+    for(size_t i=0;i<3;i++){
+        p[i].id=frame[i*65];
+        memcpy(p[i].sig,frame+i*65+1,64);
+    }
+    return effect_verify(r,1,delta,p,3);
+}
+
+static void raft_effect_frames(void){
+    static const char *digests[]={
+        "3f8ac2c086d65c3e8b6b9e07e9ea3efee1964c52865eb12b87ad7f1fda3c720d",
+        "06a02143214095152c72cc8bc98c6beaf511edf329aadd629b8741a17af65f43",
+        "59f6920e9431d9bf89c18cdbbab89adad462a3241d4c7b1ba8b6d80b60326c93"
+    };
+    const int64_t deltas[]={-7,7,0};
+    for(unsigned r=1;r<=3;r++){
+        int64_t delta=deltas[r-1];
+        unsigned char frame[196]={0}, digest[32];
+        for(unsigned id=3;id<=5;id++){
+            unsigned char b[115], *record=frame+65*(id-3);
+            record[0]=(unsigned char)id;
+            size_t n=effect_message(b,r,1,delta,1,id), sn=64;
+            EVP_PKEY *k=priv(id);
+            EVP_MD_CTX *ctx=EVP_MD_CTX_new();
+            need(k && ctx && EVP_DigestSignInit(ctx,NULL,NULL,NULL,k)==1);
+            need(EVP_DigestSign(ctx,record+1,&sn,b,n)==1 && sn==64);
+            EVP_MD_CTX_free(ctx);
+            EVP_PKEY_free(k);
+        }
+        unsigned len=0;
+        need(EVP_Digest(frame,195,digest,&len,EVP_sha256(),NULL)==1 && len==32);
+        char hex[65];
+        for(unsigned i=0;i<32;i++) snprintf(hex+2*i,3,"%02x",(unsigned)digest[i]);
+        need(!strcmp(hex,digests[r-1]));
+        need(accept_frame(r,delta,frame,195));
+        need(!accept_frame(r,delta,frame,196));
+        for(size_t i=0;i<195;i++){
+            need(!accept_frame(r,delta,frame,i));
+            frame[i]^=1;
+            need(!accept_frame(r,delta,frame,195));
+            frame[i]^=1;
+        }
+        need(accept_frame(r,delta,frame,195));
+        memcpy(frame+65,frame,65);
+        need(!accept_frame(r,delta,frame,195));
+    }
+}
+
 static void effect_proof_test(void){
+    raft_effect_frames();
     static const unsigned char golden[64]={0x68,0x00,0x64,0x38,0x13,0x0e,0xf2,0x1b,0x60,0x8e,0xa4,0xd8,0x59,0x98,0x87,0x05,0xf4,0x97,0xe4,0x75,0x20,0xa0,0x9e,0x9b,0xa8,0x11,0x06,0x3d,0x49,0x0c,0xfb,0x1f,0x90,0xd1,0xbb,0x2e,0x39,0xd4,0xd6,0xb4,0x04,0x16,0xb3,0xd4,0x75,0x04,0xfe,0x00,0x8b,0xdf,0xf2,0x54,0xa8,0x9b,0x02,0x1f,0x5e,0xff,0xaf,0xd5,0xc2,0x48,0x10,0x06};
     EffectProof all[5],p[5];
     for(unsigned i=0;i<5;i++){
