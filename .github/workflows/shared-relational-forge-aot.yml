@@ -40,4 +40,5 @@ jobs:
           set -euo pipefail
           node --version
           "$CC" --version
-          node tests/shared-relational-forge-aot.mjs "$RUNNER_TEMP/rel-build/oresforge"
+          node tests/shared-relational-forge-aot.mjs "$RUNNER_TEMP/rel-build/oresforge" | tee "$RUNNER_TEMP/rel.log"
+          grep -Fx 'RELATIONAL_FORGE_NATIVE_PASS positive=10 negative=2' "$RUNNER_TEMP/rel.log"
