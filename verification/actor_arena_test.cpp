@@ -60,8 +60,8 @@ static int destruction_outcome(int scenario) {
 #endif
 int main() {
   std::atomic<std::uint64_t> invalid_owner_counter{7};
-  rejects([&] { (void)claim_actor_domain(invalid_owner_counter, 0, 1); });
-  rejects([&] { (void)claim_actor_domain(invalid_owner_counter, 1, 0); });
+  rejects([&] { (void)oresforge::runtime::detail::claim_actor_domain(invalid_owner_counter, 0, 1); });
+  rejects([&] { (void)oresforge::runtime::detail::claim_actor_domain(invalid_owner_counter, 1, 0); });
   ensure(invalid_owner_counter.load() == 7);
 #if defined(__unix__) || defined(__APPLE__)
   ensure(destruction_outcome(0) == 77);
@@ -165,11 +165,11 @@ int main() {
   std::atomic<std::uint64_t> near_end{max_id - 1};
   ensure(claim_actor_domain(near_end, 1, 1) == max_id - 1);
   ensure(near_end.load() == max_id);
-  rejects([&] { (void)claim_actor_domain(near_end, 1, 1); });
-  rejects([&] { (void)claim_actor_domain(near_end, 1, 1); });
+  rejects([&] { (void)oresforge::runtime::detail::claim_actor_domain(near_end, 1, 1); });
+  rejects([&] { (void)oresforge::runtime::detail::claim_actor_domain(near_end, 1, 1); });
   ensure(near_end.load() == max_id);  // must never wrap to zero or one
   std::atomic<std::uint64_t> invalid_zero{0};
-  rejects([&] { (void)claim_actor_domain(invalid_zero, 1, 1); });
+  rejects([&] { (void)oresforge::runtime::detail::claim_actor_domain(invalid_zero, 1, 1); });
   ensure(invalid_zero.load() == 0);
 
   constexpr int Workers = 8, PerWorker = 1250;

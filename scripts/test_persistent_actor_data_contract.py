@@ -202,9 +202,10 @@ class PersistentActorPolicyTest(unittest.TestCase):
             def raced_fstat(fd):
                 nonlocal calls
                 calls += 1
+                snapshot = native_fstat(fd)
                 if calls == 2:
                     os.replace(replacement, path)
-                return native_fstat(fd)
+                return snapshot
             with patch("verify_persistent_actor_data_contract.os.fstat",
                        side_effect=raced_fstat):
                 with self.assertRaisesRegex(ContractError, "path changed during read"):
