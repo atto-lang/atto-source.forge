@@ -1,4 +1,5 @@
 #pragma once
+#include "runtime/OwnedVersionedLeftRightSnapshotV1.h"
 
 // Native Forge host-runtime substrate: Linux x86-64 only. This is NOT
 // isolation from malicious native code, source-actor lowering or self-hosting.
@@ -8,6 +9,7 @@
 
 #include "runtime/ActorIncarnationMemoryV1.hpp"
 #include "runtime/CooperationBudget.hpp"
+#include "runtime/CarrierLifetimeIdentity.hpp"
 #include <optional>
 #include <array>
 #include <atomic>
@@ -71,7 +73,7 @@ class ActorStackDomain final {
   ActorStackDomain(std::uint64_t actor_id, std::size_t stack_bytes,
                    std::size_t heap_bytes, std::optional<std::uint64_t> lifetime_fuel=std::nullopt,
                    ActorMemoryAggregateBudgetV1& aggregate=ActorMemoryAggregateBudgetV1::process())
-      : actor_id_(actor_id), owner_thread_(std::this_thread::get_id()), aggregate_(aggregate) {
+      : actor_id_(actor_id), owner_thread_(), aggregate_(aggregate) {
     if (actor_id == 0 || stack_bytes < kMinStackBytes ||
         stack_bytes > kMaxStackBytes || heap_bytes == 0 ||
         heap_bytes > kMaxHeapBytes)
@@ -138,7 +140,7 @@ class ActorStackDomain final {
   ~ActorStackDomain() noexcept {
     // Destroying a live stack from its own execution context would unmap
     // return addresses. Concurrent destruction also requires owner fencing.
-    if (std::this_thread::get_id()!=owner_thread_ || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
+    if (!owner_thread_.matches_current() || active_ == this || in_turn_ || state_ == TaskState::Suspended) std::terminate();
     scrub_and_unmap();
   }
 
@@ -202,6 +204,16 @@ class ActorStackDomain final {
         throw std::logic_error("cooperation dispatch did not reset");
     }
     return result==CooperationBudget::Admission::Poll;
+  }
+  // Trusted host maintenance operation. Precharge one slot inspection
+  // and one possible fixed-size replica copy as separate operation units.
+  // charge_work may park or cancel BEFORE touching the store. The store
+  // is owned for the full callback lifetime; no reader lease crosses yield.
+  template<class T,std::size_t N>
+  [[nodiscard]] auto repair_metadata(oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>& store)
+      -> typename oreslang::OwnedVersionedLeftRightSnapshotV1<T,N>::BudgetStep {
+    (void)charge_work(2);
+    return store.try_step_budgeted(1);
   }
   void yield() {
     require_turn();
@@ -311,7 +323,7 @@ class ActorStackDomain final {
   }
   static inline thread_local ActorStackDomain* active_ = nullptr;
   std::uint64_t actor_id_, incarnation_ = 0;
-  const std::thread::id owner_thread_;
+  const CarrierLifetimeIdentity owner_thread_;
   // Caller-owned scope budget must outlive this domain, as for logical frames.
   ActorMemoryAggregateBudgetV1& aggregate_;
   std::size_t page_size_ = 0, stack_size_ = 0, map_size_ = 0;
@@ -361,7 +373,7 @@ class ActorStackDomain final {
     alive_ = false;
   }
   void require_owner() const {
-    if (std::this_thread::get_id() != owner_thread_)
+    if (!owner_thread_.matches_current())
       throw std::logic_error("actor stack cannot migrate between carriers");
   }
   void require_turn() const {

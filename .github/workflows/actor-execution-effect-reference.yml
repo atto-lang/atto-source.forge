@@ -1,0 +1,35 @@
+name: Forge actor execution effect reference
+on:
+  pull_request:
+    paths:
+      - 'tests/actor_execution_effect_reference_test.cpp'
+      - '.github/workflows/actor-execution-effect-reference.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'tests/actor_execution_effect_reference_test.cpp'
+      - '.github/workflows/actor-execution-effect-reference.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reference:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact shared C++ reference
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object --no-filters -- 'tests/actor_execution_effect_reference_test.cpp')" = 25bdbde0ac5f96812b0bfb782a1c4a96d436ea35
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O2 'tests/actor_execution_effect_reference_test.cpp' -o "$RUNNER_TEMP/forge-reference"
+          "$RUNNER_TEMP/forge-reference"
+          g++ -std=c++17 -Wall -Wextra -Wpedantic -Werror -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -no-pie 'tests/actor_execution_effect_reference_test.cpp' -o "$RUNNER_TEMP/forge-reference-san"
+          "$RUNNER_TEMP/forge-reference-san"
+          test -z "$(git status --porcelain=v1 --untracked-files=all)"

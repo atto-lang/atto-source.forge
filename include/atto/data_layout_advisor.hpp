@@ -1,6 +1,8 @@
 #pragma once
 
 #include <algorithm>
+#include <bit>
+#include <limits>
 #include <cstdint>
 #include <optional>
 
@@ -50,6 +52,7 @@ struct Decision {
          shape.minimum_field_bytes <= std::numeric_limits<std::uint32_t>::max() &&
          shape.minimum_field_bytes <= shape.record_bytes &&
          shape.fields > 0 && shape.fields <= 1024 &&
+         shape.minimum_field_bytes <= shape.record_bytes / shape.fields &&
          shape.hot_fields > 0 && shape.hot_fields <= shape.fields;
 }
 
@@ -73,12 +76,14 @@ struct Decision {
       if (fixed_lanes != 0) return std::nullopt;
       return Decision{Kind::soa, 1, Reason::fixed_contract, false};
     case Contract::fixed_aosoa:
-      if (fixed_lanes < 2 || fixed_lanes > target.max_lanes)
+      if (fixed_lanes > target.max_lanes || !std::has_single_bit(fixed_lanes))
         return std::nullopt;
       return Decision{Kind::aosoa, fixed_lanes, Reason::fixed_contract, false};
     case Contract::infer:
       if (fixed_lanes != 0) return std::nullopt;
       break;
+    default:
+      return std::nullopt;
   }
 
   if (access.object_major == 0 && access.field_major == 0)
@@ -94,7 +99,7 @@ struct Decision {
 
   const std::uint32_t natural_lanes =
       target.vector_bytes / static_cast<std::uint32_t>(shape.minimum_field_bytes);
-  const std::uint32_t lanes = std::min(natural_lanes, target.max_lanes);
+  const std::uint32_t lanes = std::bit_floor(std::min(natural_lanes, target.max_lanes));
   if (lanes < 2)
     return Decision{Kind::soa, 1, Reason::field_major_access, true};
 

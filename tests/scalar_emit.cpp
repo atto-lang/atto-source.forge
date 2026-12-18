@@ -25,7 +25,8 @@ int main() {
   const auto fixed=emit_cpp_source("fnc main():int{val int x=42;return x;}");
   assert(fixed);
   for (const auto* declaration : {"int x=42;", "const int x=42;",
-      "const x:int=42;", "const x as int=42;", "const mut int x=42;"}) {
+      "const x:int=42;", "const x as int=42;", "const mut int x=42;",
+      "@x=42;", "@ x:int=42;", "int @x=42;", "@mut x=42;", "val mut x=42;"}) {
     const auto input=std::string("fnc main():int{")+declaration+"return x;}";
     assert(emit_cpp_source(input)==fixed);
   }

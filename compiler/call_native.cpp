@@ -4,6 +4,7 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/wrapper_graph.hpp"
 #include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
@@ -213,6 +214,9 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
+    // Canonical Unicode suspension markers are effects, never scalar names.
+    if (text_.substr(begin,3)=="\xE2\xA7\x96" || text_.substr(begin,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(begin));
     const auto scalar=unicode_at(text_,begin);
     if (scalar.width && portable_name_start(scalar.value)) {
       at_=begin+scalar.width;
@@ -372,6 +376,7 @@ class Parser {
     names_[name]=index;
     module_.functions.push_back({name,{},{}});
     current_=&module_.functions.back();
+    current_->source_public=public_;
     local_name_.clear(); local_source_=-1; payload_bindings_.clear(); int_locals_.clear();
     expect("(");
     if (token_.text!=")") {
@@ -423,9 +428,7 @@ class Parser {
       expect("<");expect("int");expect(">");
       current_->returns_scalar_option=true;
       expect("{");
-      if (!take("^")) expect("return");
-      current_->result=option_return(0);
-      expect(";");
+      current_->result=option_terminal_body(0);
     } else {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
@@ -478,6 +481,49 @@ class Parser {
         fail("unsupported closed Option status operand");
     const auto children=trap_status_match_children(subject,yes,no,wants_ok);
     return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
+  }
+  // Closed Option return guard chain: lower a terminating guard to the
+  // existing typed, lazy OptionIf. Immutable int locals only; no tagged locals, loops or fallthrough
+  // paths are admitted; every suffix must still terminate with Option<int>.
+  int option_terminal_body(std::size_t d) {
+    depth(d);
+    if (token_.text=="let" || token_.text=="const" || token_.text=="val") {
+      next();
+      expect("int");
+      const auto name=identifier();
+      if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
+         name=="const" || name=="let" || name=="val" || name=="mut" ||
+         name=="set" || name=="fnc" || name=="pub" || name=="define" ||
+         name=="if" || name=="then" || name=="else" || name=="fi" ||
+         name=="do" || name=="return" || name=="while" || name=="loop" ||
+         name=="break" || name=="continue" || name=="Some" || name=="None" ||
+         int_locals_.contains(name) || names_.contains(name) ||
+         std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+        fail("invalid or duplicate Option int local");
+      expect("=");
+      const int init=expr(d+1);
+      require_integer(init);
+      expect(";");
+      int_locals_.emplace(name,IntBinding{init,false});
+      const int suffix=option_terminal_body(d+1);
+      int_locals_.erase(name);
+      return add(Kind::OptionBindInt,0,{}, {init,suffix});
+    }
+    if (take("if")) {
+      const int predicate=logical_or(d+1);
+      require_boolean(predicate);
+      expect("then");
+      // Only closed terminating branches are admitted. The recursive
+      // continuation consumes its own return but never the enclosing fi.
+      const int yes=option_terminal_body(d+1);
+      expect("fi");
+      const int no=option_terminal_body(d+1);
+      return add(Kind::OptionIf,0,{}, {predicate,yes,no});
+    }
+    if (!take("^")) expect("return");
+    const int value=option_return(d+1);
+    expect(";");
+    return value;
   }
   int option_return(std::size_t d) {
     depth(d);
@@ -1561,6 +1607,13 @@ struct Evaluator {
     const auto& n=fn.nodes.at(static_cast<std::size_t>(id));
     if(n.kind==Kind::None)return {0,0};
     if(n.kind==Kind::Some)return {visit(fn,n.children[0],args,depth,local),1};
+    if(n.kind==Kind::OptionBindInt) {
+      const auto value=visit(fn,n.children[0],args,depth,local);
+      local.payloads.emplace(n.children[0],value);
+      const auto result=option_visit(fn,n.children[1],args,depth,local);
+      local.payloads.erase(n.children[0]);
+      return result;
+    }
     if(n.kind==Kind::OptionIf) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return option_visit(fn,n.children[pred?1u:2u],args,depth,local);
@@ -1756,7 +1809,7 @@ struct Native {
       out<<"  movq "<<value_slot(static_cast<int>(n.value))<<", %rax\n";
     } else if(n.kind==Kind::BindSeq) {
       for(int child:n.children)emit_node(fn,child);
-    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt) {
+    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt||n.kind==Kind::OptionBindInt) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
     } else if(n.kind==Kind::Trap) {
@@ -2033,6 +2086,26 @@ struct Native {
     emit_tail();
     return out.str();
   }
+  // Shared status/out ABI. The fifth SysV argument is the output pointer.
+  // The verified scalar function has no parameters in this profile.
+  std::string build_portable_provider(std::string_view name) {
+    out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
+       <<name<<":\n  pushq %r8\n"
+       <<"  xorl %edi, %edi\n  xorl %esi, %esi\n  xorl %edx, %edx\n  xorl %ecx, %ecx\n  xorl %r8d, %r8d\n"
+       <<"  call "<<symbol(static_cast<std::size_t>(program.entry))<<"\n  popq %r10\n"
+       <<"  cmpq $65537, %r9\n  je .Lportable_overflow\n"
+       <<"  cmpq $65538, %r9\n  je .Lportable_divzero\n"
+       <<"  testq %r9, %r9\n  jne .Lportable_invalid\n"
+       <<"  testq %rdx, %rdx\n  jne .Lportable_invalid\n"
+       <<"  movq %rax, (%r10)\n  xorl %eax, %eax\n  ret\n"
+       <<".Lportable_overflow:\n  movl $1, %eax\n  ret\n"
+       <<".Lportable_divzero:\n  movl $2, %eax\n  ret\n"
+       <<".Lportable_invalid:\n  movl $3, %eax\n  ret\n"
+       <<".size "<<name<<", .-"<<name<<"\n";
+    for(std::size_t i=0;i<program.functions.size();++i)emit_function(i);
+    emit_tail();
+    return out.str();
+  }
   std::string build_qualified(std::string_view name) {
     out<<".text\n.globl "<<name<<"\n.type "<<name<<", @function\n"
        <<name<<":\n  pushq %rdi\n"
@@ -2115,7 +2188,7 @@ void verify(const Module& m) {
       throw std::runtime_error("invalid callable return/root");
     const auto root_kind=fn.nodes[static_cast<std::size_t>(fn.result)].kind;
     const auto option_kind=[](Kind k) {
-      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall;
+      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall||k==Kind::OptionBindInt;
     };
     const auto result_kind=[](Kind k) {
       return k==Kind::Trap||k==Kind::ResultCall||k==Kind::Ok;
@@ -2147,7 +2220,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::OptionBindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -2244,6 +2317,13 @@ void verify(const Module& m) {
           if(child_bool(j)||option_kind(k)||result_kind(k)||k==Kind::BindResult)
             throw std::runtime_error("invalid compact binding sequence operand type");
         }
+      }
+      if(n.kind==Kind::OptionBindInt) {
+        const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
+        if(!fn.returns_scalar_option || n.value!=0 || child_bool(0) ||
+           option_kind(k) || result_kind(k) || k==Kind::BindResult ||
+           !option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind))
+          throw std::runtime_error("invalid Option int binding");
       }
       if(n.kind==Kind::BindInt) {
         if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
@@ -2361,7 +2441,8 @@ void verify(const Module& m) {
       const auto* p=parent_id<0?nullptr:&fn.nodes[static_cast<std::size_t>(parent_id)];
       if(option_kind(n.kind)) {
         const bool permitted=p ? ((p->kind==Kind::OptionIf && p->children[0]!=static_cast<int>(i)) ||
-                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)))
+                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)) ||
+                                  (p->kind==Kind::OptionBindInt && p->children[1]==static_cast<int>(i)))
                                : fn.returns_scalar_option;
         if(!permitted)throw std::runtime_error("scalar Option value requires typed terminal return or match subject");
       }
@@ -2401,7 +2482,7 @@ void verify(const Module& m) {
         int current=static_cast<int>(i);
         for(int owner_id=parent[i];owner_id>=0;owner_id=parent[static_cast<std::size_t>(owner_id)]) {
           const auto& owner=fn.nodes[static_cast<std::size_t>(owner_id)];
-          if(owner.kind==Kind::BindInt && owner.children[0]==n.value && owner.children[1]==current) {
+          if((owner.kind==Kind::BindInt || owner.kind==Kind::OptionBindInt) && owner.children[0]==n.value && owner.children[1]==current) {
             dominated=true;
             break;
           }
@@ -2476,6 +2557,60 @@ ScalarOutcome interpret_effect(const Module& m,std::span<const std::int64_t> arg
     return {0,0,failure.status};
   }
 }
+std::size_t elide_identity_wrappers(Module& m) {
+  verify(m);
+  std::vector<std::vector<std::size_t>> edges(m.functions.size());
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    if(f.returns_bool||f.returns_scalar_result||f.returns_scalar_option||
+       std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})||
+       !f.index_local_names.empty()||!f.index_local_kinds.empty())
+      throw std::runtime_error("E_WRAPPER_PROFILE");
+    // Narrow scalar expression trees only. Exclude local initialization,
+    // conditional handlers, variants, and special execution paths.
+    for(const auto& n:f.nodes) {
+      switch(n.kind) {
+        case Kind::Constant:case Kind::Parameter:case Kind::Add:
+        case Kind::Sub:case Kind::Mul: break;
+        case Kind::Call:
+          if(n.callee==m.entry||!n.trailing_immediates.empty())
+            throw std::runtime_error("E_WRAPPER_PROFILE");
+          edges[i].push_back(static_cast<std::size_t>(n.callee));
+          break;
+        default:throw std::runtime_error("E_WRAPPER_PROFILE");
+      }
+    }
+  }
+  // The native emitter has an observable depth trap at 128. In this
+  // verified <=64-vertex closed DAG neither original nor rewrite hits it.
+  if(!wrapper_graph_v1::admitted(edges))throw std::runtime_error("E_WRAPPER_PROFILE");
+  std::vector<int> targets(m.functions.size(),-1);
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    const auto& n=f.nodes.at(static_cast<std::size_t>(f.result));
+    if(static_cast<int>(i)==m.entry||f.source_public||n.kind!=Kind::Call||
+       !n.actual_labels.empty()||!n.formal_sources.empty()||
+       n.children.size()!=f.parameters.size()||
+       !edges.at(static_cast<std::size_t>(n.callee)).empty())continue;
+    bool identity=true;
+    for(std::size_t j=0;j<n.children.size();++j) {
+      const auto& a=f.nodes.at(static_cast<std::size_t>(n.children[j]));
+      identity &= a.kind==Kind::Parameter && a.value==static_cast<std::int64_t>(j);
+    }
+    if(identity)targets[i]=n.callee;
+  }
+  // Work on a copy; failed post-validation cannot publish a partial rewrite.
+  Module next=m;
+  std::size_t count=0;
+  for(auto& f:next.functions)for(auto& n:f.nodes) {
+    if(n.kind!=Kind::Call||!n.actual_labels.empty()||!n.formal_sources.empty())continue;
+    const int target=targets.at(static_cast<std::size_t>(n.callee));
+    if(target>=0){n.callee=target;n.name=next.functions.at(static_cast<std::size_t>(target)).name;++count;}
+  }
+  verify(next);
+  m=std::move(next);
+  return count;
+}
 std::string emit_asm(const Module& m,Arch arch) {
   if(arch!=Arch::X86_64)
     throw std::runtime_error("native callable backend currently supports x86_64 only");
@@ -2497,16 +2632,22 @@ static std::string qualified_provider_name(std::string_view package,
   constexpr std::string_view hex="0123456789abcdef";
   for(auto field:{package,version,ns,decl}){
     name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+    for(char raw:field){const auto byte=static_cast<unsigned char>(raw);name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
   name+="_forge_outcome0";
   return name;
 }
-std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
-    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
-  const auto name=qualified_provider_name(package,version,ns,decl,arch);
+static std::string emit_provider_impl(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch,bool portable) {
+  auto name=qualified_provider_name(package,version,ns,decl,arch);
+  if(portable){
+    constexpr std::string_view suffix="_forge_outcome0";
+    if(!name.ends_with(suffix))throw std::runtime_error("E_QUALIFIED_PROVIDER: ABI suffix");
+    name.resize(name.size()-suffix.size());
+    name+="_portable_i64a0";
+  }
   if(source.size()>4096||source.find('\0')!=std::string_view::npos)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: source budget");
   const std::string header="namespace "+std::string(ns)+";\npub fnc "+std::string(decl)+"(): int { return ";
@@ -2525,7 +2666,15 @@ std::string emit_qualified_provider_asm(std::string_view source, std::string_vie
   if(m.functions.size()!=1||!entry.parameters.empty()||entry.returns_bool||
      entry.returns_scalar_option||entry.returns_scalar_result)
     throw std::runtime_error("E_QUALIFIED_PROVIDER: unexpected typed entry");
-  return Native{m}.build_qualified(name);
+  return portable?Native{m}.build_portable_provider(name):Native{m}.build_qualified(name);
+}
+std::string emit_qualified_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,false);
+}
+std::string emit_portable_provider_asm(std::string_view source, std::string_view package,
+    std::string_view version,std::string_view ns,std::string_view decl,Arch arch) {
+  return emit_provider_impl(source,package,version,ns,decl,arch,true);
 }
 
 std::string emit_qualified_consumer_asm(std::string_view source,std::span<const std::string> bindings,Arch arch) {
@@ -2627,6 +2776,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  if(observation_)observation_->prepare();
   const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
@@ -2648,6 +2798,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
+  if(observation_)observation_->commit(result);
   return result;
 }
 
