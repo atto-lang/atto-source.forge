@@ -1,0 +1,55 @@
+name: AttoXP shared scalar delivery admission
+on:
+  pull_request:
+    paths: ['contracts/attoxp-delivery-v1/**', '.github/workflows/attoxp-delivery-v1.yml', 'tests/attoxp-delivery-v1.test.mjs', 'src/test/java/dev/oreslang/AttoXPDeliveryGuestTest.java']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and fixture
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object --no-filters contracts/attoxp-delivery-v1/admission.atto)" = bc8464391d7019722a81f5de32646a8b40d7e7b9
+      - name: Build official Forge compiler and execute native guest controls
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-delivery -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-delivery --target oresforge -j2
+          compiler="$PWD/build-delivery/oresforge"
+          sha256sum "$compiler"
+          src="$PWD/contracts/attoxp-delivery-v1/admission.atto"
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          cat > "$tmp/driver.cpp" <<'CPP'
+          #include <cstdint>
+          #include <iostream>
+          extern "C" std::int64_t oresforge_entry();
+          int main(){std::cout << oresforge_entry() << '\n';}
+          CPP
+          run_guest() {
+            "$compiler" emit-call-asm x86_64 "$1" > "$tmp/guest.s"
+            test -s "$tmp/guest.s"
+            c++ -Wall -Wextra -Werror -x assembler "$tmp/guest.s" -x c++ "$tmp/driver.cpp" -o "$tmp/guest"
+            timeout 10 "$tmp/guest" > "$tmp/observed"
+            printf '%s\n' "$2" > "$tmp/expected"
+            cmp "$tmp/expected" "$tmp/observed"
+          }
+          run_guest "$src" 42
+          for name in live permitted actor_matches generation_matches revision_matches; do
+            test "$(grep -oF "flag($name)" "$src" | wc -l)" -eq 1
+            sed "s/flag($name)/1/" "$src" > "$tmp/mutant.atto"
+            run_guest "$tmp/mutant.atto" 1
+          done
+          echo 'ATTOXP_DELIVERY_FORGE_PASS cases=42 mutants=5'

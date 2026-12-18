@@ -1,0 +1,8 @@
+pub fnc main(): int {
+  using telemetry.span("outer") as outer {
+    using telemetry.span("inner") as inner {}
+    using telemetry.span("after-inner") as after_inner {}
+  }
+  using telemetry.span("after-outer") as after_outer {}
+  return 42;
+}

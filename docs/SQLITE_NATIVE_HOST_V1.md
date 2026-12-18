@@ -1,0 +1,3 @@
+# Forge opt-in SQLite native host
+
+Port of LLVM #1898 (exact three CMake/C++ host files from a16da4e5fd0acfaf923029492719348496838cff), pinned public atto-db provider. Distinct from legacy Oreslang Forge #269: that PR is a trusted event-sourced command inbox with atomic multi-event journal; this is the shared bounded mutation and ordered ACK host. No replacement of event journal, no compiler lowering, no default guest import or native code generation. Host calls require trusted owner/path and authenticated completion; synchronous serialized calls, explicit transport drainage. No new default build dependency. Source CI builds standalone profile.

@@ -1,0 +1,27 @@
+name: Cooperative physical mailbox receipt (HOST_ONLY)
+on:
+  pull_request:
+    paths: ['runtime/**', 'verification/actor_cooperative_mailbox_receipts.cpp', '.github/workflows/cooperative-mailbox-receipts.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  scheduler:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Run native scheduler receipt fixture
+        env:
+          CXX: ${{ matrix.cxx }}
+        run: |
+          set -euo pipefail
+          "$CXX" -std=c++20 -O2 -Wall -Wextra -pthread -I . runtime/actor.cpp verification/actor_cooperative_mailbox_receipts.cpp -o /tmp/scheduler
+          timeout 120 /tmp/scheduler

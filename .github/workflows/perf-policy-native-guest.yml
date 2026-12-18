@@ -1,0 +1,36 @@
+name: Forge native scalar profiling policy guests
+on:
+  pull_request:
+    paths:
+      - 'core/perf_policy.atto'
+      - 'tests/perf_policy_native_guest.mjs'
+      - 'tests/fixtures/perf-policy-v1/vectors.tsv'
+      - 'compiler/**'
+      - 'codegen/**'
+      - 'CMakeLists.txt'
+      - '.github/workflows/perf-policy-native-guest.yml'
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  native-policy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify integration tree
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          git rev-parse HEAD 'HEAD^{tree}'
+          git hash-object core/perf_policy.atto tests/fixtures/perf-policy-v1/vectors.tsv tests/perf_policy_native_guest.mjs
+      - name: Build actual Forge compiler
+        run: |
+          cmake -S . -B build-perf -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-perf --target oresforge --parallel 2
+      - name: Execute 53 native scalar guests at two host driver optimization levels
+        run: node tests/perf_policy_native_guest.mjs build-perf/oresforge

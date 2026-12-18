@@ -1,0 +1,41 @@
+name: Forge checked byte-span arithmetic
+on:
+  pull_request:
+    paths:
+      - 'include/atto/byte_buffer_v1.hpp'
+      - 'tests/byte_buffer_v1.cpp'
+      - 'verification/formal/byte_buffer_refinement.py'
+      - '.github/workflows/byte-span-arithmetic.yml'
+permissions:
+  contents: read
+jobs:
+  smt:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Check exact source and named proof results
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object include/atto/byte_buffer_v1.hpp tests/byte_buffer_v1.cpp verification/formal/byte_buffer_refinement.py
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          python3 verification/formal/byte_buffer_refinement.py > /tmp/byte-span.smt2
+          z3 /tmp/byte-span.smt2 > /tmp/actual
+          for bits in 32 64; do
+            for width in 1 2 4; do
+              printf 'bounds-equivalence-%s-%s\nunsat\nlast-byte-in-span-%s-%s\nunsat\nexact-fit-%s-%s\nsat\n' "$bits" "$width" "$bits" "$width" "$bits" "$width"
+            done
+          done > /tmp/expected
+          for width in 1 2 4; do
+            for endian in little big; do printf 'round-trip-%s-%s\nunsat\n' "$endian" "$width"; done
+          done >> /tmp/expected
+          diff -u /tmp/expected /tmp/actual
+          echo 'PASS: 24 named byte-span arithmetic checks'

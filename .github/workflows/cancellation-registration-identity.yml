@@ -1,0 +1,41 @@
+name: Cancellation registration identity
+on:
+  push:
+    paths: ['formal/CancellationRegistrationIdentity.smt2', '.github/workflows/cancellation-registration-identity.yml']
+  pull_request:
+    paths: ['formal/CancellationRegistrationIdentity.smt2', '.github/workflows/cancellation-registration-identity.yml']
+permissions:
+  contents: read
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Install solver
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 --version
+      - name: Verify ordered proof transcript
+        env:
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SOURCE_SHA"
+          test "$(git hash-object formal/CancellationRegistrationIdentity.smt2)" = 69afe14d9cf8b6c89a72ab41420d7e1b1b9653ec
+          timeout 60s z3 -smt2 formal/CancellationRegistrationIdentity.smt2 2> "$RUNNER_TEMP/proof.err" | tee "$RUNNER_TEMP/proof.out"
+          test ! -s "$RUNNER_TEMP/proof.err"
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          labels=["historical id cannot collide UNSAT","exhausted stored registration denied UNSAT","denial cannot advance counter UNSAT","reserved stored identity denied UNSAT","late revoker never requires identity UNSAT","retired observer never stored or delivered UNSAT","cancelled late observer respects revocation barrier UNSAT","other authority unchanged UNSAT","final stored registration SAT","late revoker at exhaustion SAT","mutant wrap collides with historical id SAT","mutant exhaustion rejects immediate cleanup SAT"]
+          expected=[v for l in labels for v in (l,l.split()[-1].lower())]
+          if (Path(os.environ["RUNNER_TEMP"])/"proof.out").read_text().splitlines()!=expected:
+              raise SystemExit("unexpected transcript")
+          print("CANCELLATION_REGISTRATION_IDENTITY_PASS 8 UNSAT 4 SAT")
+          PY
+          git diff --exit-code HEAD --

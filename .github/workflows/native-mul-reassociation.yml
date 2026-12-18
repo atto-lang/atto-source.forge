@@ -1,0 +1,28 @@
+name: Actual checked multiplication reassociation
+on:
+  pull_request:
+    paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'tests/checked-mul-reassociation-forge.mjs', '.github/workflows/native-mul-reassociation.yml']
+  push:
+    branches: [main]
+    paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'tests/checked-mul-reassociation-forge.mjs', '.github/workflows/native-mul-reassociation.yml']
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build and execute actual guest regression
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object tests/checked-mul-reassociation-forge.mjs)" = b12970e51d80f66d26cbfdb82234bfcfed8256e8
+          cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+          ATTO_COMPILER="$RUNNER_TEMP/build/oresforge" node tests/checked-mul-reassociation-forge.mjs | tee "$RUNNER_TEMP/native.log"
+          grep -Fx 'FORGE_MUL_ASM_PASS cases=432 returns=248 traps=184 distinct=22' "$RUNNER_TEMP/native.log"
+          git diff --exit-code HEAD --
