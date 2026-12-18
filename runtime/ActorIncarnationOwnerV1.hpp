@@ -4,6 +4,7 @@
 // compiler-backed .atto actor scheduler, FFI boundary or OS stack isolation.
 #include "runtime/ActorIncarnationMemoryV1.hpp"
 #include "runtime/actor_arena.hpp"
+#include "runtime/OwnerScopeSignalV1.hpp"
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -27,19 +28,23 @@ class ActorIncarnationOwnerV1 final {
     ActorIncarnationOwnerV1& host_;
     const ActorRef actor_;
     const ActorArena::Turn physical_;
-    Turn(ActorIncarnationOwnerV1& host, ActorRef actor, ActorArena::Turn physical)
-        : host_(host), actor_(std::move(actor)), physical_(physical) {}
+    const OwnerScopeSignalV1& signal_;
+    Turn(ActorIncarnationOwnerV1& host, ActorRef actor, ActorArena::Turn physical,
+         const OwnerScopeSignalV1& signal)
+        : host_(host), actor_(std::move(actor)), physical_(physical), signal_(signal) {}
    public:
     Turn(const Turn&) = delete;
     Turn& operator=(const Turn&) = delete;
     ActorRef actor() const { return actor_; }
+    OwnerScopeSignalV1::Handle cancellation_handle() const noexcept { return signal_.handle(); }
+    bool is_cancelled() const noexcept { return !signal_.admits(); }
 
     // All native access is charged to the exact live physical actor turn.
     // No raw memory pointer, callback, or scheduler continuation escapes.
     ActorMemoryHeapHandle heap_alloc(std::size_t bytes) {
       return host_.with_memory(*this, [&](auto& mem, const auto& id) {
         return mem.alloc(id, bytes);
-      });
+      }, true);
     }
     void heap_write(const ActorMemoryHeapHandle& h, std::size_t offset,
                     std::span<const std::uint8_t> bytes) {
@@ -61,13 +66,13 @@ class ActorIncarnationOwnerV1 final {
     ActorMemoryExecution begin_frames() {
       return host_.with_memory(*this, [](auto& mem, const auto& id) {
         return mem.begin(id);
-      });
+      }, true);
     }
     ActorMemoryFrameHandle frame_push(const ActorMemoryExecution& e,
                                       std::size_t bytes) {
       return host_.with_memory(*this, [&](auto& mem, const auto& id) {
         return mem.push(id, e, bytes);
-      });
+      }, true);
     }
     void frame_write(const ActorMemoryExecution& e,
                      const ActorMemoryFrameHandle& h, std::size_t offset,
@@ -148,7 +153,16 @@ class ActorIncarnationOwnerV1 final {
   // CONTROL revokes mailbox authority immediately and defers reclamation
   // until the carrier finishes this exact turn.
   template <typename Handler>
-  bool dispatch_one(const ActorRef& actor, Handler&& handler) {
+  bool dispatch_one(const ActorRef& actor, Handler&& handler, const Turn* lexical_parent = nullptr) {
+    // Inheritance is explicit and synchronous, not automatic for mailbox
+    // messages or unrelated actors. Validate exact live parent and carrier
+    // before touching the child's mailbox. STOP remains a separate policy.
+    if (lexical_parent) {
+      lexical_parent->host_.with_memory(*lexical_parent,
+          [](auto&, const auto&) {}, true);
+    }
+    // A failed signal allocation/depth check cannot consume DATA.
+    OwnerScopeSignalV1 signal(lexical_parent ? &lexical_parent->signal_ : nullptr);
     ActorArena::Turn physical{};
     std::optional<std::vector<std::uint8_t>> message;
     {
@@ -181,7 +195,7 @@ class ActorIncarnationOwnerV1 final {
 
     std::exception_ptr failure;
     {
-      Turn context(*this, actor, physical);
+      Turn context(*this, actor, physical, signal);
       try {
         std::invoke(std::forward<Handler>(handler), context,
                     std::span<const std::uint8_t>(*message));
@@ -209,6 +223,7 @@ class ActorIncarnationOwnerV1 final {
         // owner must remain quarantined until process/supervisor isolation.
         quarantined_ = true;
       }
+      signal.finish(); // exact turn signal is terminal even if exit quarantines
       if (ended) {
         in_turn_ = false;
         carrier_ = {};
@@ -284,7 +299,7 @@ class ActorIncarnationOwnerV1 final {
 
   template <typename Operation>
   std::invoke_result_t<Operation, ActorIncarnationMemoryV1&, const ActorRef&>
-  with_memory(const Turn& turn, Operation&& op) {
+  with_memory(const Turn& turn, Operation&& op, bool admission = false) {
     std::scoped_lock lock(gate_);
     if (!in_turn_ || stopping_ || quarantined_ || !memory_ ||
         carrier_ != std::this_thread::get_id() ||
@@ -294,6 +309,12 @@ class ActorIncarnationOwnerV1 final {
         turn.actor_.generation != current_.generation ||
         !mailbox_.authorizes(turn.actor_))
       throw std::logic_error("stale, off-carrier or stopped physical actor turn");
+    // The atomic load is the admission linearization point. A racing
+    // cancellation may occur after a successful admission; the admitted
+    // operation may finish. Existing access and cleanup remain authorized
+    // on the original carrier. STOP still revokes ALL access as before.
+    if (admission && !turn.signal_.admits())
+      throw std::logic_error("cancelled physical actor turn admission");
     return std::forward<Operation>(op)(*memory_, turn.actor_);
   }
 
