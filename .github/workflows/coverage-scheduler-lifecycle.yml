@@ -1,0 +1,59 @@
+name: Forge actor coverage lifecycle exact-head host tests
+on:
+  push:
+    paths:
+      - 'runtime/**'
+      - 'verification/coverage_scheduler*'
+      - '.github/workflows/coverage-scheduler-lifecycle.yml'
+  pull_request:
+    paths:
+      - 'runtime/**'
+      - 'verification/coverage_scheduler*'
+      - '.github/workflows/coverage-scheduler-lifecycle.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Exact source head
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD^{tree}
+      - name: Native actual scheduler and policy, GCC and Clang
+        run: |
+          set -euo pipefail
+          for cxx in g++ clang++; do
+            for opt in 0 2; do
+              "$cxx" -std=c++20 -O"$opt" -Wall -Wextra -Werror -I. -pthread verification/coverage_scheduler_lifecycle_test.cpp runtime/actor.cpp -o /tmp/scheduler-coverage
+              timeout 30 /tmp/scheduler-coverage
+              "$cxx" -std=c++20 -O"$opt" -Wall -Wextra -Wconversion -Wpedantic -Werror -I. verification/coverage_scheduler_lifecycle_policy_test.cpp -o /tmp/scheduler-policy
+              timeout 30 /tmp/scheduler-policy
+            done
+          done
+      - name: Actual scheduler and policy sanitizers
+        run: |
+          set -euo pipefail
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. -pthread verification/coverage_scheduler_lifecycle_test.cpp runtime/actor.cpp -o /tmp/scheduler-coverage-san
+          timeout 30 /tmp/scheduler-coverage-san
+          clang++ -std=c++20 -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -I. verification/coverage_scheduler_lifecycle_policy_test.cpp -o /tmp/scheduler-policy-san
+          timeout 30 /tmp/scheduler-policy-san
+      - name: Actual scheduler mutation controls
+        run: python3 verification/coverage_scheduler_mutations.py
+      - name: Abstract transaction proof and negative controls
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y z3
+          z3 verification/coverage_scheduler_transaction_v1.smt2 >/tmp/scheduler-proof
+          printf '%s\n' unsat unsat unsat unsat unsat unsat sat sat unsat unsat unsat unsat unsat unsat sat sat | diff - /tmp/scheduler-proof

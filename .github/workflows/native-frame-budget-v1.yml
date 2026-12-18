@@ -1,0 +1,64 @@
+name: Forge native frame budget accounting (scoped model and native regressions)
+on:
+  pull_request:
+    paths:
+      - 'verification/formal/native-frame-budget-v1.smt2'
+      - 'compiler/call_native.cpp'
+      - 'compiler/*stack*.hpp'
+      - 'verification/formal/native-frame-scope-v2.smt2'
+      - 'verification/native_stack_floor_v1.py'
+      - 'tests/native_stack_envelope_compiler.cpp'
+      - 'CMakeLists.txt'
+      - '.github/workflows/native-frame-budget-v1.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prove:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends z3
+      - name: Verify exact model and transcript
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          # Historical pin and scope audit: docs/NATIVE_FRAME_BUDGET_PROVENANCE_V2.md.
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 171981ee3735392269b3d22bff90f93611f30c42
+          test "$(git hash-object --no-filters compiler/native_stack_envelope.hpp)" = fe294eee0f8cf17c865523ada4a0502bbe4d61ff
+          test "$(git hash-object --no-filters compiler/native_stack_budget.hpp)" = 0b4af85238a5e9e0e14581a788dc223c0f0e2d90
+          test "$(git hash-object --no-filters compiler/call_native_stack_envelope.hpp)" = 2740396c3e455d2357ca87314a258806127d44f9
+          test "$(git hash-object --no-filters tests/native_stack_envelope_compiler.cpp)" = 7773ede0a4f09b97106f9193d5ee8691b1260fa7
+          test "$(git hash-object --no-filters verification/native_stack_floor_v1.py)" = 8ba3c24c647b3865188b806d78a11496ba4a4532
+          proof=verification/formal/native-frame-budget-v1.smt2
+          test "$(git hash-object --no-filters "$proof")" = 32330670d49323f985eaab1291fa6bb4534f7f38
+          printf '%s\n' unsat unsat unsat unsat unsat sat sat sat unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/expected"
+          z3 --version
+          timeout 60s z3 -smt2 "$proof" > "$RUNNER_TEMP/actual" 2> "$RUNNER_TEMP/errors"
+          test ! -s "$RUNNER_TEMP/errors"
+          diff -u "$RUNNER_TEMP/expected" "$RUNNER_TEMP/actual"
+          cat "$RUNNER_TEMP/actual"
+          echo 'FORGE_FRAME_BUDGET_PASS model_only=1 unsat=9 sat=5'
+          git diff --exit-code HEAD --
+          scope=verification/formal/native-frame-scope-v2.smt2
+          test "$(git hash-object --no-filters "$scope")" = 15e24c0304ac0e6b8d8124b92158daa8b5109a7b
+          printf '%s\n' unsat unsat unsat unsat sat sat > "$RUNNER_TEMP/scope-expected"
+          timeout 60s z3 -smt2 "$scope" > "$RUNNER_TEMP/scope-actual" 2> "$RUNNER_TEMP/scope-errors"
+          test ! -s "$RUNNER_TEMP/scope-errors"
+          diff -u "$RUNNER_TEMP/scope-expected" "$RUNNER_TEMP/scope-actual"
+          cat "$RUNNER_TEMP/scope-actual"
+      - name: Execute compiler-linked envelope and actual guarded native guests
+        run: |
+          set -euo pipefail
+          cmake -S . -B "$RUNNER_TEMP/frame-build" -DCMAKE_CXX_COMPILER=g++ -DATTO_FORGE_SANITIZERS=ON -DBUILD_TESTING=ON
+          cmake --build "$RUNNER_TEMP/frame-build" --target oresforge native_stack_envelope_compiler_test --parallel 2
+          ctest --test-dir "$RUNNER_TEMP/frame-build" -R '^(native_stack_envelope_compiler_test|oresforge_native_stack_floor_v1)$' --no-tests=error -V
+          git diff --exit-code HEAD --

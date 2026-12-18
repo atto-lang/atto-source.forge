@@ -1,0 +1,48 @@
+name: Forge native scalar frame layout proof
+on:
+  pull_request:
+    paths:
+      - 'compiler/call_native.cpp'
+      - 'verification/formal/native-frame-layout-v1.smt2'
+      - '.github/workflows/native-frame-layout-v1.yml'
+permissions:
+  contents: read
+jobs:
+  frame-proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify exact source and replay frame arithmetic model
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"
+          # Explicit formula anchors are maintenance guards, not a C++ proof.
+          grep -Fq 'kMaxNodesPerFunction = 256' compiler/call_native.cpp
+          grep -Fq 'kMaxStackDepth = 128' compiler/call_native.cpp
+          grep -Fq 'kEntryArgs = 4' compiler/call_native.cpp
+          grep -Fq 'kInternalArgs = 8' compiler/call_native.cpp
+          grep -Fq '8u*(static_cast<std::size_t>(id)+kInternalArgs+2u)' compiler/call_native.cpp
+          grep -Fq '8u*(static_cast<std::size_t>(id)+1u)' compiler/call_native.cpp
+          grep -Fq 'const std::size_t slots=kInternalArgs+1u+fn.nodes.size();' compiler/call_native.cpp
+          grep -Fq 'const std::size_t bytes=((slots*8u+15u)/16u)*16u;' compiler/call_native.cpp
+          grep -Fq 'movq %r8, -72(%rbp)' compiler/call_native.cpp
+          grep -Fq 'const auto stack_bytes=((extra*8u+15u)/16u)*16u;' compiler/call_native.cpp
+          model=verification/formal/native-frame-layout-v1.smt2
+          test "$(git hash-object "$model")" = 646eb8762e98910767f31843a1812263dbb488ad
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          z3 --version
+          actual="$(timeout 60 z3 -smt2 "$model")"
+          test "$(printf '%s\n' "$actual" | paste -sd ' ' -)" = 'unsat unsat unsat unsat unsat unsat sat sat'
+          echo 'FORGE_FRAME_LAYOUT_PASS unsat=6 sat=2 scope=abstract-frame-geometry'
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          git log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'
+          test -z "$(git status --porcelain --untracked-files=all)"

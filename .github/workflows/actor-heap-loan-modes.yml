@@ -1,0 +1,42 @@
+name: Actor heap loan mode native refinement
+on:
+  pull_request:
+    paths:
+      - 'runtime/arena/ActorOwnedI64Heap.*'
+      - 'verification/actor_heap_loan_modes.c'
+      - 'verification/actor_heap_receipt_set.c'
+      - '.github/workflows/actor-heap-loan-modes.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run actual native heap contract
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cc }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          ulimit -c 0
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='%H %T'
+          git hash-object runtime/arena/ActorOwnedI64Heap.c runtime/arena/ActorOwnedI64Heap.h verification/actor_heap_loan_modes.c
+          "$CC" -std=c11 -O"$OPT" -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I. verification/actor_heap_loan_modes.c runtime/arena/ActorOwnedI64Heap.c -o /tmp/heap-loan-modes
+          /tmp/heap-loan-modes | tee /tmp/actual
+          grep -Fx 'ACTOR_HEAP_LOAN_MODES denials=13 retirement=1' /tmp/actual
+          git hash-object verification/actor_heap_receipt_set.c
+          "$CC" -std=c11 -O"$OPT" -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I. verification/actor_heap_receipt_set.c runtime/arena/ActorOwnedI64Heap.c -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=free -o /tmp/heap-receipt-set
+          /tmp/heap-receipt-set | tee /tmp/receipt-actual
+          grep -Fx 'ACTOR_HEAP_RECEIPT_SET issued=16576 reads=16512 denials=3 fences=64 hot_alloc=0 hot_free=0' /tmp/receipt-actual

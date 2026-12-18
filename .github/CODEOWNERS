@@ -1,4 +1,3 @@
-
 # Independent native compiler/runtime and conformance trust boundaries.
 /runtime/ @ORESoftware
 /tests/ @ORESoftware
@@ -21,3 +20,8 @@
 /scripts/private_ci_authorization_oracle.py @ORESoftware
 /scripts/test_private_ci_authorization_oracle.py @ORESoftware
 /.github/workflows/private-ci-policy.yml @ORESoftware
+
+# Source-local trusted Forge runner: ensure non-author independent reviewer is eligible.
+# These exact, last-match rules do not authorize private-source export.
+/.github/workflows/atto-logical-words-source-local-trusted.yml @ORESoftware @the1mills
+/verification/test_atto_source_local_trusted_runner_gate.py @ORESoftware @the1mills

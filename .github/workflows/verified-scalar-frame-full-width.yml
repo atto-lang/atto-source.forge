@@ -1,0 +1,36 @@
+name: Forge verified frame full-width native guests
+on:
+  pull_request:
+    paths:
+      - 'include/atto/**'
+      - 'tools/forge_scalar.cpp'
+      - 'tests/verified_scalar_frame_full_width.mjs'
+      - '.github/workflows/verified-scalar-frame-full-width.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - compiler: g++
+            profile: direct-angle
+          - compiler: clang++
+            profile: direct-bullet
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Build actual emitter and execute full-width frame guests
+        env:
+          CXX: ${{ matrix.compiler }}
+          PROFILE: ${{ matrix.profile }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/atto-lang/atto-platform-conformance/96381b9f988c1600763c57a37c2976ab1887ae4f/fixtures/nested-closure-checked-v1/corpus.mjs -o "$RUNNER_TEMP/corpus.mjs"
+          test "$(git hash-object "$RUNNER_TEMP/corpus.mjs")" = 9a3552939b6311287f1754079b0c69117603afa7
+          "$CXX" -std=c++20 -O2 -I include tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          node tests/verified_scalar_frame_full_width.mjs "$RUNNER_TEMP/forge_scalar" "$RUNNER_TEMP/corpus.mjs" "$CXX" "$PROFILE"
+          git diff --exit-code HEAD --

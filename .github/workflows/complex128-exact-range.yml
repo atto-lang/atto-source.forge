@@ -1,0 +1,63 @@
+name: Forge Complex128 native bit patterns and exact range
+on:
+  pull_request:
+    paths:
+      - 'runtime/complex128.hpp'
+      - 'runtime/complex128.cpp'
+      - 'verification/complex128_host_test.cpp'
+      - 'verification/complex128_bit_pattern_test.cpp'
+      - 'verification/complex128_exact_range.py'
+      - '.github/workflows/complex128-exact-range.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        cxx: [g++, clang++]
+        opt: [1, 2]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Run exact native sources
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CXX: ${{ matrix.cxx }}
+          OPT: ${{ matrix.opt }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          git log -1 --format='%H %T'
+          for test in complex128_host_test complex128_bit_pattern_test; do
+            "$CXX" -std=c++20 -O"$OPT" -g -DNDEBUG -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-pie -no-pie -I. runtime/complex128.cpp "verification/$test.cpp" -o "/tmp/$test"
+            ASAN_OPTIONS=detect_leaks=1 "/tmp/$test"
+          done
+  model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Verify named bitvector results
+        env:
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$HEAD_SHA"
+          sudo apt-get update -qq
+          sudo apt-get install -y z3
+          python3 verification/complex128_exact_range.py > /tmp/complex.smt2
+          z3 /tmp/complex.smt2 > /tmp/actual
+          {
+            printf '%s\n' magnitude-guard unsat conjugation-involution unsat conjugation-preserves-payload unsat
+            for k in $(seq 0 52); do printf 'normalized-%s\nunsat\n' "$k"; done
+            printf '%s\n' upper-endpoint unsat positive-endpoint-witness sat negative-endpoint-witness sat
+          } > /tmp/expected
+          diff -u /tmp/expected /tmp/actual

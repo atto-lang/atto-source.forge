@@ -1,0 +1,43 @@
+name: Forge scalar identity wrapper elimination
+on:
+  pull_request:
+    paths:
+      - 'compiler/**'
+      - 'verification/wrapper_graph_test.cpp'
+      - 'verification/forge-wrapper-depth.smt2'
+      - 'verification/forge-wrapper-native.py'
+      - '.github/workflows/forge-wrapper-elision.yml'
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - run: sudo apt-get update -qq && sudo apt-get install -y z3 clang
+      - name: Exact graph guard and abstract proof
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          test "$(git hash-object compiler/wrapper_graph.hpp)" = 73470df3c75a7548b77688dae21578de6912bc1b
+          test "$(git hash-object verification/wrapper_graph_test.cpp)" = 1077f8a5350acb06214f3ee12a341762ed2c5e13
+          test "$(git hash-object verification/forge-wrapper-depth.smt2)" = c6f7e1e932654545785c324a8d1ac2ad37cba9c4
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Icompiler verification/wrapper_graph_test.cpp -o /tmp/graph-test
+          /tmp/graph-test | grep -Fx 'WRAPPER_GRAPH_PASS accepted=543 rejected=64993 boundaries=5'
+          clang++ -std=c++20 -O1 -Wall -Wextra -Werror -fsanitize=address,undefined -Icompiler verification/wrapper_graph_test.cpp -o /tmp/graph-san
+          /tmp/graph-san | grep -Fx 'WRAPPER_GRAPH_PASS accepted=543 rejected=64993 boundaries=5'
+          timeout 60s z3 verification/forge-wrapper-depth.smt2 > "$RUNNER_TEMP/solver.log"
+          printf '%s\n' unsat unsat sat | diff - "$RUNNER_TEMP/solver.log"
+      - name: Build and execute actual native guests
+        run: |
+          set -euo pipefail
+          cmake -S . -B build-wrapper -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-wrapper --target oresforge --parallel 2
+          python3 verification/forge-wrapper-native.py build-wrapper/oresforge | grep -Fx 'FORGE_WRAPPER_NATIVE_PASS guests=14 denials=1'
