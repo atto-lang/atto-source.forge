@@ -7,14 +7,18 @@
 /CMakeLists.txt @ORESoftware
 
 # Private CI export authorization policy.
-# Protect all workflow changes from unreviewed same-name GitHub Actions check spoofing.
-# Keep the workflow wildcard, six protected exact rules, and two exact source-local reviewer rules as the final ordered tail.
+# This terminal block must remain last so no later rule can override security ownership.
 /.github/workflows/ @ORESoftware
 /.github/CODEOWNERS @ORESoftware
 /.github/private-ci-approved-repositories.txt @ORESoftware
 /.github/private-ci-approved-source-snapshots.txt @ORESoftware
 /.github/private-ci-independent-reviewer.json @ORESoftware
 /.github/private-ci-required-checks.json @ORESoftware
+/.github/private-ci-incident-dispositions.json @ORESoftware
+/.github/private-ci-quarantined-destinations.json @ORESoftware
+/contracts/private-ci-authority-v1.json @ORESoftware
+/scripts/private_ci_authorization_oracle.py @ORESoftware
+/scripts/test_private_ci_authorization_oracle.py @ORESoftware
 /.github/workflows/private-ci-policy.yml @ORESoftware
 
 # Source-local trusted Forge runner: ensure non-author independent reviewer is eligible.
