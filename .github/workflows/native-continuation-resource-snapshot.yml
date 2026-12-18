@@ -1,0 +1,27 @@
+name: Coherent native continuation resource snapshot
+on:
+  pull_request:
+    paths: ['shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'tests/native_continuation_resource_snapshot.cpp', '.github/workflows/native-continuation-resource-snapshot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git hash-object shared/oreslang/runtime/NativeSelectContinuationFence.hpp)" = 480dab87102aaf7ca422f80f017a2fcd294652a5
+          test "$(git hash-object tests/native_continuation_resource_snapshot.cpp)" = 1ba336b6833feaac97a746ada65c9654bfae868f
+          g++ -std=c++20 -O2 -pthread -Wall -Wextra -Wpedantic -Werror -Ishared tests/native_continuation_resource_snapshot.cpp -o "$RUNNER_TEMP/snapshot"
+          timeout 120 "$RUNNER_TEMP/snapshot"
+          clang++ -std=c++20 -O1 -g -pthread -Wall -Wextra -Wpedantic -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared tests/native_continuation_resource_snapshot.cpp -o "$RUNNER_TEMP/snapshot-san"
+          timeout 120 "$RUNNER_TEMP/snapshot-san"

@@ -3,6 +3,8 @@
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
 #include "compiler/quoted_source_syntax.hpp"
+#include "compiler/raw_fence_v1.hpp"
+#include "compiler/pipe_template_segments_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include <algorithm>
@@ -32,9 +34,9 @@ bool identifier_part_at(std::string_view text, std::size_t offset) {
 enum class Kind { Word, Number, Quoted, Punct, End };
 struct Token { Kind kind; std::string_view text; std::size_t offset; };
 
-// This stage-0 subset has pure i64 return expressions only. Inlining is
-// semantically equivalent to invoking such a function, but NOT native ABI
-// calls, stack frames, mutable locals, recursion, or dynamic dispatch.
+// This stage-0 subset admits pure i64 expressions and ordered scalar formal
+// replacement. Inlining is NOT native ABI calls, reference rebinding, stack
+// frames, arbitrary mutable locals, recursion, or dynamic dispatch.
 struct Expr {
   enum class Tag { Constant, Parameter, Negative, Add, Sub, Mul, Call, StaticBranch };
   Tag tag;
@@ -43,10 +45,14 @@ struct Expr {
   std::size_t offset = 0;
   std::vector<std::unique_ptr<Expr>> children;
   std::size_t depth = 1;
+  // One exact formal label per source-order operand; empty is positional.
+  std::vector<std::string> argument_labels;
 };
 using ExprPtr = std::unique_ptr<Expr>;
 struct Function {
   std::vector<std::string> parameters;
+  std::unordered_set<std::string> rebindable;
+  std::vector<std::pair<std::string, ExprPtr>> assignments;
   ExprPtr body;
   std::string generic_parameter; // nonempty only for the checked identity slice
 };
@@ -95,7 +101,7 @@ class Parser {
         bindings.emplace(main.parameters[i],add(Op::Parameter,
                                                static_cast<std::int64_t>(i)));
     }
-    const int result=lower(*main.body,bindings,active,0);
+    const int result=lower_body(main,bindings,active,0);
     add(Op::Return,0,result);
     verify(program_);
     return std::move(program_);
@@ -172,10 +178,28 @@ class Parser {
     const auto start=at_;
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
     auto c=static_cast<unsigned char>(source_[at_]);
+    // Admit raw fences only in narrow value-start contexts. Stage-0 cannot
+    // lower String values, so never reinterpret an admitted raw fence as operators.
+    if (c=='|' && (tok_.kind==Kind::End || tok_.text=="return" ||
+        tok_.text=="=" || tok_.text==":=" || tok_.text=="(" || tok_.text==",")) {
+      const auto raw=source_syntax::scan_raw_fence(source_,start);
+      using Status=source_syntax::RawFenceStatus;
+      if(raw.status==Status::limit)
+        throw std::runtime_error("E_RAW_FENCE_LIMIT at byte "+std::to_string(start));
+      if(raw.status==Status::unterminated)
+        throw std::runtime_error("E_UNTERMINATED_RAW_STRING at byte "+std::to_string(start));
+      if(raw.status==Status::accepted)
+        throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: raw fence requires typed String IR at byte "+std::to_string(start));
+    }
     if (source_syntax::quote(static_cast<char>(c))) {
       at_=source_syntax::scan_quoted(source_,start);
       tok_={Kind::Quoted,source_.substr(start,at_-start),start};
       return;
+    }
+    if (c=='@' && atto::pipe_template_v1::has_opener(source_,start)) {
+      atto::pipe_template_v1::Budget budget;
+      (void)atto::pipe_template_v1::scan_segments(source_,start,0,budget,false);
+      throw std::runtime_error("STRING_BACKEND_UNSUPPORTED: pipe template requires typed String IR at byte "+std::to_string(start));
     }
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge stage-0 at byte "+
@@ -186,6 +210,10 @@ class Parser {
       at_+=source_.substr(at_,2)=="<-" ? 2 : 3;
       tok_={Kind::Punct,source_.substr(start,at_-start),start}; return;
     }
+    // Recognize canonical Unicode effect markers before identifier lexing.
+    // Comments and quoted values have already been handled above.
+    if (source_.substr(start,3)=="\xE2\xA7\x96" || source_.substr(start,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(start));
     const auto scalar=atto::forge::scalar::unicode_at(source_,at_);
     if (scalar.width && atto::forge::scalar::portable_name_start(scalar.value)) {
       at_ += scalar.width;
@@ -710,10 +738,18 @@ class Parser {
           error("tuple-v2 parameter requires typed ownership/ABI lowering");
         // Both canonical type-first and legacy name-colon-type scalar
         // parameters use the same checked ABI and duplicate-name rules.
-        const bool type_first=take("int");
+        bool rebind=false;
+        bool contextual_name=false;
+        if (take("rebind")) {
+          if (tok_.text==":") contextual_name=true;
+          else rebind=true;
+        }
+        const bool type_first=!contextual_name && take("int");
         if (type_first && tok_.text=="?")
           error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
-        const std::string parameter=identifier();
+        const std::string parameter=contextual_name ? "rebind" : identifier();
+        if (rebind && !type_first && parameter=="rebind" && tok_.text!=":")
+          error("E_SYNTAX: duplicate rebind marker");
         if (tok_.text=="?")
           error("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
         if (parameter=="int" || parameter=="fnc" || parameter=="return" ||
@@ -722,6 +758,7 @@ class Parser {
         if (!type_first) { expect(":"); expect("int"); }
         if (tok_.text=="?") error("E_OPTION_TYPE_ABI_UNSUPPORTED: required Option<int> formal needs tagged argument ABI");
         if (tok_.text=="=") error("E_PARAMETER_DEFAULT_REQUIRES_NAME_QUESTION: defaults require omittable name-level '?'");
+        if (rebind) fn.rebindable.insert(parameter);
         fn.parameters.push_back(parameter);
         if (fn.parameters.size()>64) error("too many parameters");
         if (!take(",")) break;
@@ -752,6 +789,21 @@ class Parser {
     while (tok_.text=="val" && !runtime_entry_ && fn.parameters.empty() && name=="main") literal_binding(fn);
     if(tok_.text=="int" || tok_.text=="let" || tok_.text=="mut")
       error("E_LOCALS_UNSUPPORTED: local binding ownership lowering is not implemented in scalar IR");
+    // rebind grants permission; set is the only assignment operation here.
+    // Keep all RHS computations ordered, including overwritten results.
+    while (tok_.text=="set" || (tok_.kind==Kind::Word &&
+           std::find(fn.parameters.begin(),fn.parameters.end(),tok_.text)!=fn.parameters.end())) {
+      if (!take("set") || tok_.text=="=")
+        error("E_EXPLICIT_REBIND: use set name = value");
+      const auto parameter=identifier();
+      if (!fn.rebindable.contains(parameter))
+        error("E_IMMUTABLE_REBIND: fixed or unknown parameter");
+      if (fn.assignments.size()>=64) error("parameter assignment budget exceeded");
+      expect("=");
+      auto rhs=expression(0);
+      expect(";");
+      fn.assignments.emplace_back(parameter,std::move(rhs));
+    }
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: early-exit CFG and ownership lowering required");
     if (tok_.text=="if") {
@@ -977,24 +1029,36 @@ class Parser {
       }
       if (!take("(")) return node(Expr::Tag::Parameter,{},0,name,offset);
       std::vector<ExprPtr> args;
-      // Named labels on the single-slot generic profile. Look ahead using
-      // the real lexer, restoring its cursor if this is an ordinary operand.
-      if(generic && tok_.kind==Kind::Word){
-        const auto saved=tok_; const auto saved_at=at_;
-        const auto label=identifier();
-        if(take(":") || take("=")){
-          if(label!=found->second.parameters[0]) error("E_GENERIC_BINDER: unknown value label");
-        }else{tok_=saved; at_=saved_at;}
-      }
+      std::vector<std::string> labels;
+      bool named_seen=false;
       if (tok_.text!=")") {
         do {
+          std::string label;
+          if (tok_.kind==Kind::Word) {
+            // Use the real lexer for lookahead (including bounded comments).
+            const auto saved=tok_; const auto saved_at=at_;
+            const std::string candidate(tok_.text);
+            next();
+            if (take(":") || take("=")) {
+              if (tok_.text=="=") error("Pair or malformed label requires typed lowering");
+              if (generic && candidate!=found->second.parameters[0])
+                error("E_GENERIC_BINDER: unknown value label");
+              label=candidate;
+              named_seen=true;
+            } else { tok_=saved; at_=saved_at; }
+          }
+          if (label.empty() && named_seen)
+            error("positional argument after named argument");
+          labels.push_back(std::move(label));
           args.push_back(expression(depth+1));
           if (args.size()>64) error("too many call arguments");
           if (!take(",")) break;
         } while (true);
       }
       expect(")");
-      return node(Expr::Tag::Call,std::move(args),0,name,offset);
+      auto call=node(Expr::Tag::Call,std::move(args),0,name,offset);
+      call->argument_labels=std::move(labels);
+      return call;
     }
     error("expected integer");
   }
@@ -1003,6 +1067,40 @@ class Parser {
       error("too many instructions");
     const int idx=static_cast<int>(program_.instructions.size());
     program_.instructions.push_back({op,value,a,b}); return idx;
+  }
+  // Formal binding is signature-driven and exact-case. Runtime labels are
+  // never overload selectors, inferred generic arguments or optional values.
+  std::vector<std::size_t> bind_call_arguments(const Expr& call,
+                                               const Function& fn) const {
+    if (call.children.size()!=fn.parameters.size())
+      throw std::runtime_error("function arity mismatch: "+call.name);
+    if (call.argument_labels.size()!=call.children.size())
+      throw std::runtime_error("invalid call label inventory");
+    std::vector<std::size_t> slots;
+    slots.reserve(call.children.size());
+    std::vector<bool> assigned(fn.parameters.size(),false);
+    std::size_t positional_count=0;
+    bool named_seen=false;
+    for (const auto& label : call.argument_labels) {
+      std::size_t slot=0;
+      if (label.empty()) {
+        if (named_seen)
+          throw std::runtime_error("positional argument after named argument");
+        slot=positional_count++;
+      } else {
+        named_seen=true;
+        const auto it=std::find(fn.parameters.begin(),fn.parameters.end(),label);
+        if (it==fn.parameters.end())
+          throw std::runtime_error("unknown named argument: "+label);
+        slot=static_cast<std::size_t>(it-fn.parameters.begin());
+      }
+      if (slot>=assigned.size() || assigned[slot])
+        throw std::runtime_error("duplicate named argument or positional collision: "+call.name);
+      assigned[slot]=true;
+      slots.push_back(slot);
+    }
+    // Arity and duplicate checks guarantee the slots are a permutation.
+    return slots;
   }
   void walk_calls(const Expr& e,const Function& owner,
                   std::vector<std::string>& active,
@@ -1018,8 +1116,7 @@ class Parser {
       if (!found->second.generic_parameter.empty() &&
           std::find(owner.parameters.begin(),owner.parameters.end(),e.name)!=owner.parameters.end())
         throw std::runtime_error("E_GENERIC_BINDER: local shadows generic callable");
-      if (found->second.parameters.size()!=e.children.size())
-        throw std::runtime_error("function arity mismatch: "+e.name);
+      (void)bind_call_arguments(e,found->second);
       validate_calls(e.name,active,complete);
     }
     for (const auto& child:e.children)
@@ -1035,9 +1132,19 @@ class Parser {
       throw std::runtime_error("function call depth exceeded");
     active.push_back(name);
     const auto& fn=functions_.at(name);
+    for (const auto& assignment:fn.assignments)
+      walk_calls(*assignment.second,fn,active,complete);
     walk_calls(*fn.body,fn,active,complete);
     active.pop_back();
     complete.insert(name);
+  }
+  int lower_body(const Function& fn,std::unordered_map<std::string,int>& env,
+                 std::vector<std::string>& active,std::size_t call_depth) {
+    for (const auto& assignment:fn.assignments) {
+      const int next_value=lower(*assignment.second,env,active,call_depth);
+      env.at(assignment.first)=next_value;
+    }
+    return lower(*fn.body,env,active,call_depth);
   }
   int lower(const Expr& e,const std::unordered_map<std::string,int>& env,
             std::vector<std::string>& active,std::size_t call_depth) {
@@ -1069,17 +1176,20 @@ class Parser {
         auto found=functions_.find(e.name);
         if (found==functions_.end()) throw std::runtime_error("unknown function: "+e.name+" at byte "+std::to_string(e.offset));
         const auto& fn=found->second;
-        if (fn.parameters.size()!=e.children.size())
-          throw std::runtime_error("function arity mismatch: "+e.name);
+        const auto slots=bind_call_arguments(e,fn);
         if (std::find(active.begin(),active.end(),e.name)!=active.end())
           throw std::runtime_error("recursive calls not supported: "+e.name);
         if (call_depth>=kMaxCallDepth)
           throw std::runtime_error("function call depth exceeded");
-        std::unordered_map<std::string,int> bound;
+        // Preserve lexical evaluation order independently of formal order.
+        std::vector<int> values(fn.parameters.size(),-1);
         for (std::size_t i=0; i<e.children.size(); ++i)
-          bound.emplace(fn.parameters[i],lower(*e.children[i],env,active,call_depth));
+          values[slots[i]]=lower(*e.children[i],env,active,call_depth);
+        std::unordered_map<std::string,int> bound;
+        for (std::size_t i=0; i<fn.parameters.size(); ++i)
+          bound.emplace(fn.parameters[i],values[i]);
         active.push_back(e.name);
-        const int result=lower(*fn.body,bound,active,call_depth+1);
+        const int result=lower_body(fn,bound,active,call_depth+1);
         active.pop_back();
         return result;
       }
@@ -1102,6 +1212,15 @@ Program parse_runtime_source(std::string_view source) {
   return Parser(source,true).parse();
 }
 
+IncrementalSession::IncrementalSession(std::size_t budget) : budget_(budget) {
+  if (budget>max_budget_) throw std::invalid_argument("E_INCREMENTAL_BUDGET: maximum 4 MiB");
+}
+
+std::size_t IncrementalSession::retained_bytes() const {
+  if (!prior_) return 0;
+  return prior_->source.size()+prior_->program.instructions.size()*sizeof(Instruction)+prior_->assembly.size();
+}
+
 IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, bool cold) {
   // Only exact source from a successful generation may bypass parsing.
   const bool exact=!cold && prior_ && prior_->source==source;
@@ -1112,7 +1231,7 @@ IncrementalBuild IncrementalSession::build(std::string_view source, Arch arch, b
       prior_->program==program;
   auto assembly=reuse_asm ? prior_->assembly : emit_runtime_asm(program,arch);
   // Account retained payload without overflowing intermediate arithmetic.
-  constexpr std::size_t budget=4u*1024u*1024u;
+  const auto budget=budget_;
   if (source.size()<=budget &&
       program.instructions.size()<=(budget-source.size())/sizeof(Instruction) &&
       assembly.size()<=budget-source.size()-program.instructions.size()*sizeof(Instruction)) {

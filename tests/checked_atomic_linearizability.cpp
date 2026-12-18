@@ -103,8 +103,60 @@ static void controls(){
   n=0;require(!linearizable(h,hi,lo,n),"overflow wrap survived");
   std::cout<<"ORACLE_CONTROLS_PASS valid=3 mutations=4\n";
 }
+static void exhaustive_sequences(){
+  constexpr std::array<i64,7> values{lo,lo+1,-1,0,1,hi-1,hi};
+  constexpr std::array<Request,32> requests{{{Op::load,0,0,4,4},
+    {Op::load,0,0,-1,4},
+    {Op::load,0,0,2,4},
+    {Op::store,0,0,4,4},
+    {Op::store,lo,0,4,4},
+    {Op::store,hi,0,4,4},
+    {Op::store,17,0,1,4},
+    {Op::swap,0,0,4,4},
+    {Op::swap,hi,0,4,4},
+    {Op::swap,17,0,5,4},
+    {Op::cas,0,1,4,4},
+    {Op::cas,hi,lo,4,4},
+    {Op::cas,lo,hi,4,4},
+    {Op::cas,0,17,0,4},
+    {Op::add,1,0,4,4},
+    {Op::add,-1,0,4,4},
+    {Op::add,lo,0,4,4},
+    {Op::add,hi,0,4,4},
+    {Op::add,1,0,-1,4},
+    {Op::sub,1,0,4,4},
+    {Op::sub,-1,0,4,4},
+    {Op::sub,lo,0,4,4},
+    {Op::sub,hi,0,4,4},
+    {Op::sub,1,0,5,4},
+    {Op::land,lo,0,4,4},
+    {Op::land,0,0,4,4},
+    {Op::lor,hi,0,4,4},
+    {Op::lor,-1,0,4,4},
+    {Op::lxor,-1,0,4,4},
+    {Op::lxor,lo,0,4,4},
+    {Op::land,17,0,5,4},
+    {Op::lxor,17,0,-1,4}}};
+  unsigned histories=0,transitions=0;std::array<unsigned,4> statuses{};
+  for(auto initial:values)for(auto a:requests)for(auto b:requests)for(auto c:requests){
+    Cell cell(initial);auto state=initial;
+    for(const auto& q:std::array<Request,3>{a,b,c}){
+      auto expected=step(state,q);auto actual=invoke(cell,q);
+      require(same(expected,actual),"sequence receipt mismatch");
+      require(same(cell.load(),{Status::ok,state}),"sequence state mismatch");
+      const auto status=static_cast<unsigned>(actual.status);
+      require(status<statuses.size(),"sequence status invalid");++statuses[status];++transitions;
+    }
+    ++histories;
+  }
+  require(histories==229376&&transitions==688128,"sequence census");
+  for(auto n:statuses)require(n>0,"sequence status coverage");
+  std::cout<<"FORGE_EXHAUSTIVE_SEQUENCE_PASS histories="<<histories<<" transitions="<<transitions<<" statuses=";
+  for(auto n:statuses)std::cout<<n<<',';
+  std::cout<<'\n';
+}
 int main(){
-  controls();
+  controls();exhaustive_sequences();
   constexpr std::array<i64,7> values{lo,lo+1,-1,0,1,hi-1,hi};
   std::uint64_t seed=0x9e3779b97f4a7c15ULL;
   auto rand=[&]{seed^=seed<<13;seed^=seed>>7;seed^=seed<<17;return seed;};

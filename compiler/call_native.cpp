@@ -4,9 +4,11 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
+#include "compiler/wrapper_graph.hpp"
 #include "compiler/trap_option_status.hpp"
 #include "compiler/call_native_stack_envelope.hpp"
 #include <algorithm>
+#include <bit>
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -212,6 +214,9 @@ class Parser {
     if (c=='@')
       throw std::runtime_error("annotations require typed target validation and AOT lowering; unsupported in Forge native-call compiler at byte "+
                                std::to_string(begin));
+    // Canonical Unicode suspension markers are effects, never scalar names.
+    if (text_.substr(begin,3)=="\xE2\xA7\x96" || text_.substr(begin,3)=="\xE2\x88\x82")
+      throw std::runtime_error("E_SUSPENDS_UNLOWERED: suspension requires checked continuation lowering at byte "+std::to_string(begin));
     const auto scalar=unicode_at(text_,begin);
     if (scalar.width && portable_name_start(scalar.value)) {
       at_=begin+scalar.width;
@@ -371,6 +376,7 @@ class Parser {
     names_[name]=index;
     module_.functions.push_back({name,{},{}});
     current_=&module_.functions.back();
+    current_->source_public=public_;
     local_name_.clear(); local_source_=-1; payload_bindings_.clear(); int_locals_.clear();
     expect("(");
     if (token_.text!=")") {
@@ -422,9 +428,7 @@ class Parser {
       expect("<");expect("int");expect(">");
       current_->returns_scalar_option=true;
       expect("{");
-      if (!take("^")) expect("return");
-      current_->result=option_return(0);
-      expect(";");
+      current_->result=option_terminal_body(0);
     } else {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
@@ -477,6 +481,49 @@ class Parser {
         fail("unsupported closed Option status operand");
     const auto children=trap_status_match_children(subject,yes,no,wants_ok);
     return add(Kind::OptionMatch,0,{},std::vector<int>(children.begin(),children.end()));
+  }
+  // Closed Option return guard chain: lower a terminating guard to the
+  // existing typed, lazy OptionIf. Immutable int locals only; no tagged locals, loops or fallthrough
+  // paths are admitted; every suffix must still terminate with Option<int>.
+  int option_terminal_body(std::size_t d) {
+    depth(d);
+    if (token_.text=="let" || token_.text=="const" || token_.text=="val") {
+      next();
+      expect("int");
+      const auto name=identifier();
+      if(name=="_" || name=="Xor" || name=="int" || name=="bool" ||
+         name=="const" || name=="let" || name=="val" || name=="mut" ||
+         name=="set" || name=="fnc" || name=="pub" || name=="define" ||
+         name=="if" || name=="then" || name=="else" || name=="fi" ||
+         name=="do" || name=="return" || name=="while" || name=="loop" ||
+         name=="break" || name=="continue" || name=="Some" || name=="None" ||
+         int_locals_.contains(name) || names_.contains(name) ||
+         std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+        fail("invalid or duplicate Option int local");
+      expect("=");
+      const int init=expr(d+1);
+      require_integer(init);
+      expect(";");
+      int_locals_.emplace(name,IntBinding{init,false});
+      const int suffix=option_terminal_body(d+1);
+      int_locals_.erase(name);
+      return add(Kind::OptionBindInt,0,{}, {init,suffix});
+    }
+    if (take("if")) {
+      const int predicate=logical_or(d+1);
+      require_boolean(predicate);
+      expect("then");
+      // Only closed terminating branches are admitted. The recursive
+      // continuation consumes its own return but never the enclosing fi.
+      const int yes=option_terminal_body(d+1);
+      expect("fi");
+      const int no=option_terminal_body(d+1);
+      return add(Kind::OptionIf,0,{}, {predicate,yes,no});
+    }
+    if (!take("^")) expect("return");
+    const int value=option_return(d+1);
+    expect(";");
+    return value;
   }
   int option_return(std::size_t d) {
     depth(d);
@@ -979,6 +1026,7 @@ class Parser {
         case Kind::Constant: case Kind::Parameter: case Kind::IntLocal:
         case Kind::Add: case Kind::AddChain: case Kind::Sub: case Kind::Mul: case Kind::Div:
         case Kind::IntegerXor: case Kind::IntegerAnd:
+        case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight:
         case Kind::Remainder: case Kind::Modulus: return true;
         case Kind::Call: {
           const auto target=names_.find(operand.name);
@@ -1240,7 +1288,7 @@ class Parser {
   }
   int comparison(std::size_t d) {
     depth(d);
-    int left=sum(d+1);
+    int left=shift(d+1);
     // Bare bang is a prefix operator, never an infix comparison. Keep the
     // established malformed-!eq diagnostic without rejecting !identifier
     // at the start of a valid operand.
@@ -1251,7 +1299,7 @@ class Parser {
         token_.text=="eq"||token_.text=="neq"||token_.text=="!eq") {
       const std::string op(token_.text);
       next();
-      const int right=sum(d+1);
+      const int right=shift(d+1);
       const bool equality=op=="eq"||op=="neq"||op=="!eq"||op=="=="||op=="!=";
       if (equality) {
         if (is_boolean(left)!=is_boolean(right)) fail("comparison operand type mismatch");
@@ -1266,6 +1314,31 @@ class Parser {
       else if(op==">=") k=Kind::GreaterEqual;
       else if(op=="!="||op=="neq"||op=="!eq") k=Kind::NotEqual;
       left=add(k,0,{}, {left,right});
+    }
+    return left;
+  }
+  // Only contiguous triple angle tokens or contextual ashr are shifts.
+  int shift(std::size_t d) {
+    depth(d);
+    int left=sum(d+1);
+    for (;;) {
+      Kind kind;
+      if (take("ashr")) kind=Kind::ShiftArithmeticRight;
+      else if (token_.text=="<" || token_.text==">") {
+        const auto op=token_.text;
+        const auto raw=text_.substr(token_.offset,3);
+        if (raw!="<<<" && raw!=">>>") {
+          const auto pair=text_.substr(token_.offset,2);
+          if (pair=="<<" || pair==">>")
+            fail("channel/stream I/O is not a bit shift in the native-call profile");
+          break;
+        }
+        kind=op=="<"?Kind::ShiftLeft:Kind::ShiftLogicalRight;
+        expect(op); expect(op); expect(op);
+      } else break;
+      const int right=sum(d+1);
+      require_integer(left); require_integer(right);
+      left=add(kind,0,{}, {left,right});
     }
     return left;
   }
@@ -1465,6 +1538,17 @@ std::int64_t checked(Kind k,std::int64_t a,std::int64_t b) {
       return out;
     case Kind::IntegerXor: return a^b;
     case Kind::IntegerAnd: return a&b;
+    case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: {
+      if(b<0 || b>=64) throw ArithmeticFailure(ArithmeticStatus::InvalidShiftDistance,"invalid i64 shift distance");
+      const auto distance=static_cast<unsigned>(b);
+      const auto bits=static_cast<std::uint64_t>(a);
+      if(distance==0) return a;
+      if(k==Kind::ShiftLeft) return std::bit_cast<std::int64_t>(bits<<distance);
+      auto result=bits>>distance;
+      if(k==Kind::ShiftArithmeticRight && a<0)
+        result|=(~std::uint64_t{0})<<(64-distance);
+      return std::bit_cast<std::int64_t>(result);
+    }
     case Kind::Div:
       if(b==0) throw ArithmeticFailure(ArithmeticStatus::DivisionByZero,"i64 division by zero");
       if(a==std::numeric_limits<std::int64_t>::min() && b==-1)
@@ -1523,6 +1607,13 @@ struct Evaluator {
     const auto& n=fn.nodes.at(static_cast<std::size_t>(id));
     if(n.kind==Kind::None)return {0,0};
     if(n.kind==Kind::Some)return {visit(fn,n.children[0],args,depth,local),1};
+    if(n.kind==Kind::OptionBindInt) {
+      const auto value=visit(fn,n.children[0],args,depth,local);
+      local.payloads.emplace(n.children[0],value);
+      const auto result=option_visit(fn,n.children[1],args,depth,local);
+      local.payloads.erase(n.children[0]);
+      return result;
+    }
     if(n.kind==Kind::OptionIf) {
       const auto pred=visit(fn,n.children[0],args,depth,local);
       return option_visit(fn,n.children[pred?1u:2u],args,depth,local);
@@ -1718,7 +1809,7 @@ struct Native {
       out<<"  movq "<<value_slot(static_cast<int>(n.value))<<", %rax\n";
     } else if(n.kind==Kind::BindSeq) {
       for(int child:n.children)emit_node(fn,child);
-    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt) {
+    } else if(n.kind==Kind::BindResult||n.kind==Kind::BindInt||n.kind==Kind::OptionBindInt) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
     } else if(n.kind==Kind::Trap) {
@@ -1813,6 +1904,16 @@ struct Native {
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
         out<<"  testq %rdx, %rdx\n  jne "<<variant_target<<"\n";
+    } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+      // Evaluate operands once in source order; reject invalid distances
+      // before the hardware's count masking can silently change semantics.
+      emit_node(fn,n.children[0]);
+      emit_node(fn,n.children[1]);
+      out<<"  movq "<<value_slot(n.children[1])<<", %rcx\n"
+         <<"  movl $"<<static_cast<std::uint64_t>(ArithmeticStatus::InvalidShiftDistance)<<", %r9d\n"
+         <<"  cmpq $64, %rcx\n  jae "<<effect_target<<"\n"
+         <<"  movq "<<value_slot(n.children[0])<<", %rax\n"
+         <<"  "<<(n.kind==Kind::ShiftLeft?"shlq":n.kind==Kind::ShiftLogicalRight?"shrq":"sarq")<<" %cl, %rax\n";
     } else if(n.kind==Kind::Remainder||n.kind==Kind::Modulus) {
       emit_node(fn,n.children[0]);
       emit_node(fn,n.children[1]);
@@ -2093,7 +2194,7 @@ void verify(const Module& m) {
       throw std::runtime_error("invalid callable return/root");
     const auto root_kind=fn.nodes[static_cast<std::size_t>(fn.result)].kind;
     const auto option_kind=[](Kind k) {
-      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall;
+      return k==Kind::Some||k==Kind::None||k==Kind::OptionIf||k==Kind::OptionCall||k==Kind::OptionBindInt;
     };
     const auto result_kind=[](Kind k) {
       return k==Kind::Trap||k==Kind::ResultCall||k==Kind::Ok;
@@ -2125,7 +2226,7 @@ void verify(const Module& m) {
         case Kind::Greater: case Kind::GreaterEqual: case Kind::Equal:
         case Kind::NotEqual: case Kind::If: case Kind::BoolIf: case Kind::ConditionalReturn: case Kind::BoolConditionalReturn: case Kind::Call:
         case Kind::Boolean: case Kind::Not: case Kind::Ternary:
-         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
+         case Kind::And: case Kind::Or: case Kind::BooleanXor: case Kind::Div: case Kind::Remainder: case Kind::Modulus: case Kind::Trap: case Kind::ResultCall: case Kind::BindResult: case Kind::Local: case Kind::Ok: case Kind::Some: case Kind::None: case Kind::OptionIf: case Kind::OptionCall: case Kind::BoolCall: case Kind::IntegerXor: case Kind::IntegerAnd: case Kind::ShiftLeft: case Kind::ShiftLogicalRight: case Kind::ShiftArithmeticRight: case Kind::OptionMatch: case Kind::OptionPayload: case Kind::ResultMatch: case Kind::ResultPayload: case Kind::BindInt: case Kind::OptionBindInt: case Kind::IntLocal: case Kind::AddChain: case Kind::AndChain: case Kind::BindSeq: break;
         default: throw std::runtime_error("unknown callable opcode");
       }
       if(n.kind!=Kind::Call && n.kind!=Kind::ResultCall && n.kind!=Kind::OptionCall && n.kind!=Kind::BoolCall && !n.name.empty())
@@ -2223,6 +2324,13 @@ void verify(const Module& m) {
             throw std::runtime_error("invalid compact binding sequence operand type");
         }
       }
+      if(n.kind==Kind::OptionBindInt) {
+        const auto k=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
+        if(!fn.returns_scalar_option || n.value!=0 || child_bool(0) ||
+           option_kind(k) || result_kind(k) || k==Kind::BindResult ||
+           !option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind))
+          throw std::runtime_error("invalid Option int binding");
+      }
       if(n.kind==Kind::BindInt) {
         if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
            n.value!=0 || child_bool(0) || child_bool(1) ||
@@ -2281,6 +2389,14 @@ void verify(const Module& m) {
                        [](const Function& f){return f.name=="Integer";}) ||
            std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
           throw std::runtime_error("Integer remainder intrinsic is shadowed");
+      } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
+        if(n.value!=0 || child_bool(0)||child_bool(1))
+          throw std::runtime_error("shift requires two int operands");
+        for(auto child:n.children) {
+          const auto kind=fn.nodes.at(static_cast<std::size_t>(child)).kind;
+          if(option_kind(kind)||result_kind(kind)||kind==Kind::BindResult)
+            throw std::runtime_error("shift requires scalar integer operands");
+        }
       } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
@@ -2331,7 +2447,8 @@ void verify(const Module& m) {
       const auto* p=parent_id<0?nullptr:&fn.nodes[static_cast<std::size_t>(parent_id)];
       if(option_kind(n.kind)) {
         const bool permitted=p ? ((p->kind==Kind::OptionIf && p->children[0]!=static_cast<int>(i)) ||
-                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)))
+                                  (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)) ||
+                                  (p->kind==Kind::OptionBindInt && p->children[1]==static_cast<int>(i)))
                                : fn.returns_scalar_option;
         if(!permitted)throw std::runtime_error("scalar Option value requires typed terminal return or match subject");
       }
@@ -2371,7 +2488,7 @@ void verify(const Module& m) {
         int current=static_cast<int>(i);
         for(int owner_id=parent[i];owner_id>=0;owner_id=parent[static_cast<std::size_t>(owner_id)]) {
           const auto& owner=fn.nodes[static_cast<std::size_t>(owner_id)];
-          if(owner.kind==Kind::BindInt && owner.children[0]==n.value && owner.children[1]==current) {
+          if((owner.kind==Kind::BindInt || owner.kind==Kind::OptionBindInt) && owner.children[0]==n.value && owner.children[1]==current) {
             dominated=true;
             break;
           }
@@ -2446,6 +2563,60 @@ ScalarOutcome interpret_effect(const Module& m,std::span<const std::int64_t> arg
     return {0,0,failure.status};
   }
 }
+std::size_t elide_identity_wrappers(Module& m) {
+  verify(m);
+  std::vector<std::vector<std::size_t>> edges(m.functions.size());
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    if(f.returns_bool||f.returns_scalar_result||f.returns_scalar_option||
+       std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})||
+       !f.index_local_names.empty()||!f.index_local_kinds.empty())
+      throw std::runtime_error("E_WRAPPER_PROFILE");
+    // Narrow scalar expression trees only. Exclude local initialization,
+    // conditional handlers, variants, and special execution paths.
+    for(const auto& n:f.nodes) {
+      switch(n.kind) {
+        case Kind::Constant:case Kind::Parameter:case Kind::Add:
+        case Kind::Sub:case Kind::Mul: break;
+        case Kind::Call:
+          if(n.callee==m.entry||!n.trailing_immediates.empty())
+            throw std::runtime_error("E_WRAPPER_PROFILE");
+          edges[i].push_back(static_cast<std::size_t>(n.callee));
+          break;
+        default:throw std::runtime_error("E_WRAPPER_PROFILE");
+      }
+    }
+  }
+  // The native emitter has an observable depth trap at 128. In this
+  // verified <=64-vertex closed DAG neither original nor rewrite hits it.
+  if(!wrapper_graph_v1::admitted(edges))throw std::runtime_error("E_WRAPPER_PROFILE");
+  std::vector<int> targets(m.functions.size(),-1);
+  for(std::size_t i=0;i<m.functions.size();++i) {
+    const auto& f=m.functions[i];
+    const auto& n=f.nodes.at(static_cast<std::size_t>(f.result));
+    if(static_cast<int>(i)==m.entry||f.source_public||n.kind!=Kind::Call||
+       !n.actual_labels.empty()||!n.formal_sources.empty()||
+       n.children.size()!=f.parameters.size()||
+       !edges.at(static_cast<std::size_t>(n.callee)).empty())continue;
+    bool identity=true;
+    for(std::size_t j=0;j<n.children.size();++j) {
+      const auto& a=f.nodes.at(static_cast<std::size_t>(n.children[j]));
+      identity &= a.kind==Kind::Parameter && a.value==static_cast<std::int64_t>(j);
+    }
+    if(identity)targets[i]=n.callee;
+  }
+  // Work on a copy; failed post-validation cannot publish a partial rewrite.
+  Module next=m;
+  std::size_t count=0;
+  for(auto& f:next.functions)for(auto& n:f.nodes) {
+    if(n.kind!=Kind::Call||!n.actual_labels.empty()||!n.formal_sources.empty())continue;
+    const int target=targets.at(static_cast<std::size_t>(n.callee));
+    if(target>=0){n.callee=target;n.name=next.functions.at(static_cast<std::size_t>(target)).name;++count;}
+  }
+  verify(next);
+  m=std::move(next);
+  return count;
+}
 std::string emit_asm(const Module& m,Arch arch) {
   if(arch!=Arch::X86_64)
     throw std::runtime_error("native callable backend currently supports x86_64 only");
@@ -2467,7 +2638,7 @@ static std::string qualified_provider_name(std::string_view package,
   constexpr std::string_view hex="0123456789abcdef";
   for(auto field:{package,version,ns,decl}){
     name.push_back('_');
-    for(unsigned char byte:field){name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
+    for(char raw:field){const auto byte=static_cast<unsigned char>(raw);name.push_back(hex[byte>>4]);name.push_back(hex[byte&15]);}
   }
   // Forge ScalarOutcome has a different calling convention from the
   // Cranelift status/out and LLVM direct i64 ABIs. Never alias their names.
@@ -2611,6 +2782,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   if(building_)throw std::runtime_error("E_FORGE_OBJECT: reentrant build");
   building_=true;
   struct Reset {bool& active;~Reset(){active=false;}} reset{building_};
+  if(observation_)observation_->prepare();
   const auto parts=plan_linked_partitions(source);
   std::map<std::string,std::vector<std::uint8_t>> next;
   ObjectGeneration result{};
@@ -2632,6 +2804,7 @@ ObjectGeneration LinkedObjectSession::build_impl(std::string_view source,bool co
   // The ordinary build remains object-only; no untrusted object loader.
   if(validate)validate(result);
   if(result.retained)prior_=std::move(next);else prior_.clear();
+  if(observation_)observation_->commit(result);
   return result;
 }
 

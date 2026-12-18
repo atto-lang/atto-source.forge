@@ -198,6 +198,13 @@ verify_guest(scoped-return "0" "42\n" "" "${scope_host}")
 set(ENV{ATTO_TEST_SCOPE_COUNT} 1)
 verify_guest(scoped-overflow "70" "" "E_OVERFLOW\n" "${scope_host}")
 unset(ENV{ATTO_TEST_SCOPE_COUNT})
+# Observe completed inner and outer scope release before acquiring sibling
+# spans; unlike teardown-only counts this rejects postponed destruction.
+set(ENV{ATTO_TEST_SCOPE_COUNT} 4)
+set(ENV{ATTO_TEST_BOUNDARY_ORDER} 1)
+verify_guest(scoped-release-boundary "0" "42\n" "" "${scope_host}")
+unset(ENV{ATTO_TEST_BOUNDARY_ORDER})
+unset(ENV{ATTO_TEST_SCOPE_COUNT})
 
 set(invalid "${OUT_DIR}/invalid.atto")
 set(stale "${OUT_DIR}/invalid.cpp")

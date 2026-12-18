@@ -1,0 +1,56 @@
+name: Current-main scalar rebind qualification
+on:
+  pull_request:
+    paths:
+      - compiler/frontend.cpp
+      - verification/tests.cpp
+      - .github/workflows/current-scalar-rebind.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    if: ${{ github.repository == 'atto-lang/atto-source.forge' && (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Verify exact source and compile
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test "$(git write-tree)" = "$(git rev-parse HEAD^{tree})"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          git rev-parse HEAD HEAD^{tree}
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
+          cmake --build build --target oresforge oresforge_tests --parallel 2
+          ctest --test-dir build -R '^oresforge_unit$' --no-tests=error --output-on-failure
+      - name: Execute native scalar rebind guest and verify unused marker equivalence
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          printf '%s\n' 'fnc change(rebind int n):int{set n=n+1;set n=n*2;return n;} fnc outer(int n):int{return n+change(n);} fnc main():int{return outer(14)-2;}' > "$work/guest.atto"
+          test "$(build/oresforge run "$work/guest.atto")" = 42
+          build/oresforge emit-asm x86_64 "$work/guest.atto" > "$work/guest.s"
+          printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(void);' 'int main(void){return oresforge_entry()==42?0:1;}' > "$work/host.c"
+          for opt in 0 2; do
+            cc -O"$opt" "$work/host.c" "$work/guest.s" -o "$work/guest"
+            "$work/guest"
+          done
+          printf '%s\n' 'fnc id(int n):int{return n;} fnc main():int{return id(42);}' > "$work/fixed.atto"
+          sed 's/id(int n)/id(rebind int n)/' "$work/fixed.atto" > "$work/marked.atto"
+          for name in fixed marked; do
+            build/oresforge emit-asm x86_64 "$work/$name.atto" > "$work/$name.s"
+          done
+          cmp "$work/fixed.s" "$work/marked.s"
+          printf '%s\n' 'fnc bad(int n):int{set n=2;return n;} fnc main():int{return bad(1);}' > "$work/reject.atto"
+          if build/oresforge emit-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.log"; then exit 1; fi
+          test ! -s "$work/reject.s"
+          grep -F E_IMMUTABLE_REBIND "$work/reject.log"

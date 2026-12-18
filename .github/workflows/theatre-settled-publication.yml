@@ -1,0 +1,25 @@
+name: Theatre settled publication Forge (HOST ONLY)
+on:
+  pull_request:
+    paths: ['verification/theatre_settled_publication_v1.cpp','.github/workflows/theatre-settled-publication.yml']
+permissions:
+  contents: read
+jobs:
+  witness:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - name: Exact head and signed publication
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          for cxx in g++ clang++; do
+            "$cxx" -std=c++20 -Wall -Wextra -Werror -O2 -fsanitize=undefined verification/theatre_settled_publication_v1.cpp -lcrypto -o "$RUNNER_TEMP/settled"
+            "$RUNNER_TEMP/settled"
+          done
