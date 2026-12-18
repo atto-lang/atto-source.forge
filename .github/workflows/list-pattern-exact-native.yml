@@ -18,7 +18,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        compiler: [g++, clang++]
+        include:
+          - compiler: g++
+            cc: gcc
+          - compiler: clang++
+            cc: clang
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -34,7 +38,7 @@ jobs:
           git log -1 --format='%H %T'
       - name: Build actual native compiler and pattern frontend
         run: |
-          cmake -S . -B build-pattern -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+          cmake -S . -B build-pattern -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
           cmake --build build-pattern --target forge_scalar list_pattern_candidate_driver list_pattern_frontend_test --parallel 2
       - name: Execute every native pattern lane and check receipts
         run: |

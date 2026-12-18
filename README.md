@@ -6,7 +6,7 @@ Independent AttoLang execution engine with JIT, AOT, and native runtime infrastr
 
 ## Native backend design role
 
-**Forge — adaptive, opinionated native execution.** Forge is the automation-first production backend: prioritize developer productivity and let the compiler and runtime choose efficient resource policies within declared limits.
+**Intelligent native engine — Forge.** Motto: “Let Atto handle it.” Forge is the automation-first production backend: prioritize developer productivity and let the compiler and runtime choose efficient resource policies within declared limits.
 
 Adaptive actor-local arena selection, bounded mailbox tuning, scheduling and placement heuristics, collection representation, semantics-preserving batching, and optional profile-guided specialization are design priorities. Prefer automatic defaults in core/alloc/std-lib with explicit overrides, observable decisions and bounded resource use.
 
@@ -66,6 +66,8 @@ This README describes the repository's intended responsibilities. Feature suppor
 Build the independent primitive tests with `cmake -S . -B build -DATTO_FORGE_SANITIZERS=ON && cmake --build build && ctest --test-dir build --output-on-failure`. CI exercises GCC and Clang with ASan/UBSan. These are native library tests only: no Forge compiler, actor runtime, AOT code emission, or Atto guest execution has been implemented or verified by this PR.
 
 ## Repository ownership and contribution routing
+
+See [shared standard-library adoption](docs/SHARED_STDLIB_ADOPTION.md) for source ownership, pinned integration and this backend’s rollout.
 
 **Belongs here:** Independent Forge execution backend, native code generation, runtime ABI, actor/scheduler integration, AOT/JIT experiments and backend conformance receipts.
 

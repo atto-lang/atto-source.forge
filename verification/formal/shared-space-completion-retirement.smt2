@@ -1,0 +1,37 @@
+; Serialized abstract credit model; not a C++ memory-order or scheduler proof.
+(set-logic QF_LIA)
+(declare-const cap Int)
+(declare-const free Int)
+(declare-const retired Int)
+(declare-const reserved Int)
+(declare-const ready Int)
+(declare-const active Int)
+(declare-const sealed Bool)
+(declare-const exhaust Bool)
+(define-fun inv ((f Int) (t Int) (r Int) (q Int) (a Int)) Bool
+  (and (<= 0 f) (<= 0 t) (<= 0 r) (<= 0 q) (<= 0 a 1)
+       (= cap (+ f t r q a))))
+(assert (and (> cap 0) (inv free retired reserved ready active)))
+(define-fun live () Int (+ reserved ready active))
+(define-fun terminal () Bool (and sealed (= live 0) (= active 0)))
+; Reserve, publish, cancel, begin, finish, seal each preserve conservation.
+(push) (assert (and (not sealed) (> free 0)))
+(assert (not (inv (- free 1) retired (+ reserved 1) ready active))) (check-sat) (pop)
+(push) (assert (> reserved 0))
+(assert (not (inv free retired (- reserved 1) (+ ready 1) active))) (check-sat) (pop)
+(push) (assert (> reserved 0))
+(assert (not (inv (+ free (ite exhaust 0 1)) (+ retired (ite exhaust 1 0)) (- reserved 1) ready active))) (check-sat) (pop)
+(push) (assert (and (> ready 0) (= active 0)))
+(assert (not (inv free retired reserved (- ready 1) 1))) (check-sat) (pop)
+(push) (assert (= active 1))
+(assert (not (inv (+ free (ite exhaust 0 1)) (+ retired (ite exhaust 1 0)) reserved ready 0))) (check-sat) (pop)
+; The terminal predicate disables every work-creating or consuming transition.
+(push) (assert terminal)
+(assert (or (and (not sealed) (> free 0)) (> reserved 0) (> ready 0) (= active 1))) (check-sat) (pop)
+; Root cannot seal with an enrolled participant; retirement requires terminal.
+(declare-const participants Int)
+(assert (>= participants 1))
+(push) (assert (= participants 0)) (check-sat) (pop)
+; Mutant: ready-only retirement loses outstanding reservation or active credit.
+(push) (assert (and sealed (= ready 0) (> reserved 0))) (check-sat) (pop)
+(push) (assert (and sealed (= ready 0) (= active 1))) (check-sat) (pop)

@@ -11,7 +11,7 @@ template<class F> static void deny(F f, std::string_view diagnostic) {
   throw std::runtime_error("unsupported effect admitted");
 }
 int main() {
-  for (const std::string keyword : {"critical","suspends","susp","suspend"}) {
+  for (const std::string keyword : {"critical","suspends","susp","suspend","⧖","∂"}) {
     const std::string_view expected = keyword=="critical" ? "E_CRITICAL_UNLOWERED" : "E_SUSPENDS_UNLOWERED";
     for (const std::string source : {
         keyword+" fnc main():int{return 42;}",
@@ -31,7 +31,8 @@ int main() {
     deny([&]{(void)oresforge::calls::parse(source);},d);
   }
   for (const std::string_view source : {
-      "fnc main():int{/* critical /* suspends */ outer */ return 42;}",
+      "fnc main():int{/* critical /* suspends ⧖ ∂ */ outer */ return 42;}",
+      "fnc main():int{return 42;} // ⧖ ∂ susp",
       "fnc critical_helper():int{return 42;} fnc main():int{return critical_helper();}",
       "fnc suspends_helper():int{return 42;} fnc main():int{return suspends_helper();}"}) {
     (void)oresforge::parse_source(source); (void)oresforge::calls::parse(source);
