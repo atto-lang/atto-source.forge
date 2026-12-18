@@ -17,6 +17,17 @@ import hashlib
 
 # Each tuple is (arguments..., value, typed variant, escaping ordinary effect).
 EFFECT_CASES = (
+    # Checked division: dynamic operands, truncation toward zero, both faults.
+    ("index-division-positive", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(84, 2); }\n", ((42,0,0),)),
+    ("index-division-negative", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 7, 3); }\n", ((-2,0,0),)),
+    ("index-division-negative-divisor", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(7, 0 - 3); }\n", ((-2,0,0),)),
+    ("index-division-zero", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(42, 0); }\n", ((0,0,65538),)),
+    ("index-division-overflow", "int", "fnc calculate(int a, int b): int { return a / b; }\npub fnc main(): int { return calculate(0 - 9223372036854775807 - 1, 0 - 1); }\n", ((0,0,65537),)),
+    # Identical UTF-8 source fixtures from AttoIndex run 46556778833.
+    ("gradual-add", "int", "fnc calculate(int a, int b): int { return a + b; }\npub fnc main(): int { return calculate(40, 2); }\n", ((42,0,0),)),
+    ("gradual-subtract", "int", "fnc calculate(int a, int b): int { return a - b; }\npub fnc main(): int { return calculate(44, 2); }\n", ((42,0,0),)),
+    ("gradual-multiply", "int", "fnc calculate(int a, int b): int { return a * b; }\npub fnc main(): int { return calculate(6, 7); }\n", ((42,0,0),)),
+    ("gradual-intermediate", "int", "fnc calculate(int a, int b): int { return (a + b) - b; }\npub fnc main(): int { return calculate(9223372036854775807, 1); }\n", ((0,0,65537),)),
     # Recovered unique boundary intentions from #248/#249. Preserve the
     # current three-channel ABI instead of restoring obsolete tag registers.
     ("recovered-overflow-before-divzero", "int",
@@ -75,6 +86,12 @@ EFFECT_CASES = (
      ((0,42,0,0),(1,7,0,0),(2,0,0,65538),(3,1,0,0))),
     ("named-fault-order", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b:42/x,a=9223372036854775807+y);}",
      ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
+    ("named-fault-order-colon", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b:42/x,a:9223372036854775807+y);}",
+     ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
+    ("named-fault-order-equals", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b=42/x,a=9223372036854775807+y);}",
+     ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
+    ("named-fault-order-reverse-mixed", "int", "fnc pair(a:int,b:int):int{return a*10+b;} fnc main(x:int,y:int):int{return pair(b=42/x,a:9223372036854775807+y);}",
+     ((0,1,0,0,65538),(1,1,0,0,65537),(2,-9223372036854775807,21,0,0))),
     ("private-eight-effect", "int", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):int{return sum(1,2,3,4,5,6,7,42/x);}",
      ((2,49,0,0),(0,0,0,65538))),
     ("private-eight-result", "result", "fnc sum(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+b+c+d+e+f+g+h;} fnc main(x:int):Result<int,Error>{return trap! sum(1,2,3,4,5,6,7,x);}",
@@ -124,6 +141,14 @@ OPTION_CASES = (
      ((-1,0,0),(0,0,1),(42,42,1))),
 )
 OPTION_INVALID = (
+    ("bool-local-int-init", "fnc main():int{val bool b=1; return 42;}", "condition_not_bool"),
+    ("bool-local-int-return", "fnc main():int{val bool b=true; return b;}", "Boolean is not an int"),
+    ("bool-local-int-arithmetic", "fnc main():int{val bool b=true; return b+1;}", "Boolean is not an int"),
+    ("bool-local-mutable", "fnc main():int{let bool b=true; return 42;}", "typed Boolean local requires immutable"),
+    ("bool-local-set", "fnc main():int{val bool b=true; set b=false; return 42;}", "scalar update requires a mutable int local"),
+    ("bool-local-postfix", "fnc main():int{val bool b=true; if b¬ then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite", "fnc main():int{val bool b=true; if b ¬eq true then return 42; fi return 0;}", "unexpected token"),
+    ("bool-local-composite-equal", "fnc main():int{val bool b=true; if b ¬= true then return 42; fi return 0;}", "unexpected token"),
     ("option-int", "fnc main():Option<int>{return 42;}", "Option return requires"),
     ("option-bool", "fnc main():Option<int>{return Some(true);}", "Boolean is not an int"),
     ("option-int-condition", "fnc main():Option<int>{return if 1 then None else Some(0) fi;}", "condition_not_bool"),
@@ -188,6 +213,20 @@ RESULT_INVALID = (
     ("trap-unary-precedence", "fnc main():Result<int,Error>{return trap! 5/2;}", "unexpected token"),
 )
 POSITIVE = (
+    ("bool-local-unicode", "fnc main(int x):int{val bool β=x eq 0; if ¬β then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("bool-local-chain", "fnc main(int x):int{val bool a=x eq 0; const bool b=¬a; if b && ¬a then return 42; fi return 0;}", ((0,0),(1,42))),
+    ("bool-local-eager", "fnc main():int{val bool b=false; if b && ¬b then return 7; fi return 42;}", ((42,),)),
+    ("unicode-named-call", "fnc 合計(int α,int 𠮷):int{return α+𠮷;} fnc main():int{return 合計(𠮷:2,α:40);}", ((42,),)),
+    ("unicode-local-case", "fnc main():int{val int α=40; val int Α=2; return α+Α;}", ((42,),)),
+    ("unicode-not-dynamic", "fnc main(int x):int{if ¬(x eq 0) then return 42; fi return 7;}", ((0,7),(1,42),(-1,42))),
+    ("unicode-not-precedence", "fnc main():int{if ¬false && true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-nested", "fnc main():int{if ¬¬true then return 42; fi return 0;}", ((42,),)),
+    ("unicode-not-lazy", "fnc main():int{if false && ¬(1/0 eq 0) then return 7; fi return 42;}", ((42,),)),
+    ("named-dual-colon", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a:4);}", ((42,),)),
+    ("named-dual-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b=2,a=4);}", ((42,),)),
+    ("named-dual-reverse-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b=2,a:4);}", ((42,),)),
+    ("named-dual-comment-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b /* label gap */ =2,a:4);}", ((42,),)),
+    ("named-dual-nested-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:f(b=2,a:0),a:f(b:4,a=0));}", ((42,),)),
     ("named-reversed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(b:2,a=4);}", ((42,),)),
     ("named-mixed", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(2,b=4);}", ((24,),)),
     ("named-eight", "fnc f(a:int,b:int,c:int,d:int,e:int,f:int,g:int,h:int):int{return a+2*b+3*c+4*d+5*e+6*f+7*g+8*h;} fnc main():int{return f(h:8,g=7,f:6,e=5,d:4,c=3,b:2,a=1);}", ((204,),)),
@@ -308,6 +347,9 @@ POSITIVE = (
     ("result-match-wildcards", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(_):int -> 42, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
     ("result-match-lazy", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> n, on Err():int -> 1/0, end;}", ((42,42),(0,0))),
     ("result-match-nested", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> match<int> trap! (2/0) over on Ok(m):int -> m, on Err():int -> n+2, end, on Err():int -> 0, end;}", ((40,42),(0,2))),
+    ("closed-match-fixed-val-const", "fnc main(a:int):int{val int result = match a eq 0 over on true -> { val int local = 7; return local; } on false -> { const int local = 9; return local; } end; return result;}", ((0,7),(1,9),(-1,9))),
+    ("closed-match-implicit-fixed", "fnc main():int{return match true over on true -> { int local = 40; return local+2; } on false -> { return 0; } end;}", ((42,),)),
+    ("closed-match-fixed-const-lazy", "fnc main(a:int):int{return match a eq 0 over on true -> { const int local = 42; return local; } on false -> { const int local = 84/a; return local; } end;}", ((0,42),(2,42),(-2,-42))),
     ("no-args", "fnc main():int{return 42;}", ((42,),)),
 )
 # Exact shared Git blobs, including the final newline added by build().
@@ -355,10 +397,21 @@ TRAPS = (
      (1,), "call depth exceeded"),
 )
 INVALID = (
+    ("unicode-not-int", "fnc main():int{if ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-dead-rhs-type", "fnc main():int{if false && ¬1 then return 42; fi return 0;}", "condition_not_bool"),
+    ("unicode-not-postfix", "fnc main():int{if true¬ then return 42; fi return 0;}", "invalid character"),
+    ("unicode-not-composite", "fnc main():int{if true ¬eq false then return 42; fi return 0;}", "invalid character"),
+    ("unicode-unbound", "fnc main():int{return 未定義;}", "unknown parameter"),
+    ("unicode-duplicate", "fnc main(int α,int α):int{return α;}", "invalid or duplicate parameter"),
     ("early-return-int-condition", "fnc main():int{if 1 then return 42; fi return 0;}", "condition_not_bool"),
     ("early-return-missing-continuation", "fnc main():int{if true then return 42; fi}", "unexpected token"),
     ("early-return-bool-arm", "fnc main():int{if true then return false; fi return 0;}", "Boolean is not an int"),
     ("early-return-missing-fi", "fnc main():int{if true then return 42; return 0;}", "unexpected token"),
+    ("named-dual-duplicate-reverse", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a=4,a:2);}", "duplicate argument binding"),
+    ("named-dual-positional-collision-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(4,a=2);}", "duplicate argument binding"),
+    ("named-dual-unknown-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(z=2,a:4);}", "unknown named argument"),
+    ("named-dual-positional-after-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a=4,2);}", "positional argument cannot follow"),
+    ("named-dual-case-mismatch-equals", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(A=4,b:2);}", "unknown named argument"),
     ("named-duplicate", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,a=2);}", "duplicate argument binding"),
     ("named-unknown", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(z:2,a=4);}", "unknown named argument"),
     ("named-positional-after", "fnc f(a:int,b:int):int{return a*10+b;} fnc main():int{return f(a:4,2);}", "positional argument cannot follow"),
@@ -408,6 +461,13 @@ INVALID = (
     ("integer-xor-equality-precedence", "fnc main():int{return 11 ^^ 4 eq 15 ? 42 : 7;}", "Boolean is not an int"),
     ("integer-xor-spaced", "fnc main():int{return 11 ^ ^ 4;}", "single caret is only a return statement"),
     ("integer-xor-infix-caret", "fnc main():int{return 11 ^ 4;}", "single caret is only a return statement"),
+    ("closed-match-missing-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return 42; } end; return nested; } on false -> { return 7; } end; return result; }", "nonexhaustive Boolean match"),
+    ("closed-match-wrong-inner", "pub fnc main(): int { val int result = match true over on true -> { val int nested = match false over on true -> { return false; } on false -> { return 7; } end; return nested; } on false -> { return 3; } end; return result; }", "Boolean is not an int"),
+    ("closed-match-mutable-prefix", "fnc main():int{return match true over on true -> { let int local = 7; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-nonint", "fnc main():int{return match true over on true -> { const bool local = true; return local; } on false -> 0 end;}", "unexpected token"),
+    ("closed-match-const-wrong-init", "fnc main():int{return match true over on true -> { const int local = true; return local; } on false -> 0 end;}", "Boolean is not an int"),
+    ("closed-match-const-duplicate", "fnc main():int{return match true over on true -> { const int local = 7; val int local = 9; return local; } on false -> 0 end;}", "invalid or duplicate match arm int local"),
+    ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
     ("bare-record-arm", "fnc main():int{return true ? {status:42} : 7;}", "E_VALUE_ARM"),
@@ -497,7 +557,7 @@ def require(value,message):
 
 def build(compiler,cc,root,label,source,param_count,result_entry=False,option_entry=False):
     file=root/"entry.atto"
-    file.write_text(source+"\n",encoding="utf8")
+    file.write_bytes((source if source.endswith("\n") else source+"\n").encode("utf8"))
     emit=execute([compiler,"emit-call-asm","x86_64",str(file)],root)
     require(emit.returncode==0 and not emit.stderr,
             "emit failed "+label+": "+emit.stderr.decode(errors="replace"))
@@ -622,6 +682,16 @@ def main():
                     legacy=execute([str(exe),"--checked",*map(str,inp)],root)
                     require(legacy.returncode==-signal.SIGILL and not legacy.stdout,
                             "escaping effect must not become a tagged return "+label)
+                if label.startswith("gradual-"):
+                    pins={
+                        "gradual-add":"7a5e699f38ea0d8b0d29636d203ae9390d818063fc590c8ce3adcb4a702b8570",
+                        "gradual-subtract":"2a3750957741f172e60a9318691a379850b061d39d92fb5a044350625a662e8f",
+                        "gradual-multiply":"daf102366f2bf8241498ee05ccf819c4cb6cda446996df0871321619fddd55d0",
+                        "gradual-intermediate":"7f1d18d4959efef754424d1884e81a3483a77938a0d5a37b5ea402e49582a0d9",
+                    }
+                    digest=hashlib.sha256(file.read_bytes()).hexdigest()
+                    require(digest==pins[label], "native source hash mismatch "+label)
+                    print(f"GRADUAL_FORGE_NATIVE fixture={label[8:]} source_sha256={digest} outcome={row[-3]}:{row[-2]}:{row[-1]}")
                 positives+=1
         for label,source,cases in OPTION_CASES:
             count=len(cases[0])-2

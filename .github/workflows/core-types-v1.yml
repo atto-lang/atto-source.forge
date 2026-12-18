@@ -81,4 +81,5 @@ jobs:
           python3 verification/core_types_native.py --compiler "$RUNNER_TEMP/forge-core-types/oresforge"
       - name: Evidence limitations
         if: always()
-        run: echo 'Pinned core/types plus test entry adapters: native x86-64 scalar AOT only; imported-module, generic, actor and full-language parity require separate proofs. Zero actual runner steps means NOT_EXECUTED.' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo 'Pinned core/types plus test entry adapters: native x86-64 scalar AOT only; imported-module, generic, actor and full-language parity require separate proofs. Zero actual runner steps means NOT_EXECUTED.' >> "$GITHUB_STEP_SUMMARY"

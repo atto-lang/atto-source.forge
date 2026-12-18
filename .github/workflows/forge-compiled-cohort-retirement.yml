@@ -1,0 +1,31 @@
+name: Forge compiled cohort retirement
+on:
+  pull_request:
+    paths: ['verification/scalar_actor_stage0_guest.cpp','.github/workflows/forge-compiled-cohort-retirement.yml','verification/scalar_actor_stage0_native.py','compiler/**','runtime/**']
+  push:
+    branches: [main]
+    paths: ['verification/scalar_actor_stage0_guest.cpp','.github/workflows/forge-compiled-cohort-retirement.yml','verification/scalar_actor_stage0_native.py','compiler/**','runtime/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute actual emitted native actors
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          git log -1 --format='QUALIFIED_HEAD_TREE %H %T'
+          for profile in release sanitize; do
+            if test "$profile" = release; then args=(--cc gcc --cxx g++); else args=(--cc clang --cxx clang++ --sanitize); fi
+            python3 verification/scalar_actor_stage0_native.py "${args[@]}" | tee "$RUNNER_TEMP/forge-$profile"
+            test "$(grep -Fxc 'FORGE_COMPILED_COHORT_PASS actors=96 stale=48' "$RUNNER_TEMP/forge-$profile")" = 4
+            grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2' "$RUNNER_TEMP/forge-$profile"
+          done
+          git diff --exit-code HEAD --

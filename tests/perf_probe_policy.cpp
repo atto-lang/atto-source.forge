@@ -36,6 +36,14 @@ int main() {
     static_assert(saturating_increment(std::numeric_limits<std::uint64_t>::max())
                     == std::numeric_limits<std::uint64_t>::max());
 
+    constexpr auto max_count = std::numeric_limits<std::uint64_t>::max();
+    constexpr auto at_max = advance_counter({max_count-1,false});
+    static_assert(at_max.count == max_count && !at_max.saturated);
+    constexpr auto beyond = advance_counter(at_max);
+    static_assert(beyond.count == max_count && beyond.saturated);
+    constexpr auto again = advance_counter(beyond);
+    static_assert(again.count == max_count && again.saturated);
+
     ProbeCounters bank{false};
     require(bank.record(23, 42, 1) == Outcome::disabled, "disabled state");
     require(bank.count(23) == 0, "disabled must not mutate");
@@ -49,6 +57,15 @@ int main() {
     require(bank.count(23) == 1, "exactly once");
     require(bank.count(29) == 0, "isolated slots");
     require(bank.count(30) == 0, "unknown count");
+    const auto observation = bank.observation(23);
+    require(observation && observation->count == 1 && !observation->saturated, "exact observation");
+    const auto untouched = bank.observation(29);
+    require(untouched && untouched->count == 0 && !untouched->saturated, "known zero");
+    require(!bank.observation(30), "unknown is not known zero");
+    bank.set_enabled(false);
+    require(bank.record(23,42,7) == Outcome::disabled, "disabled after observation");
+    bank.set_enabled(true);
+    require(bank.observation(23)->count == 1 && !bank.observation(23)->saturated, "preserve observation");
 
     // Validate every admitted sampling divisor with high-magnitude keys.
     constexpr std::array<std::int64_t, 9> keys{

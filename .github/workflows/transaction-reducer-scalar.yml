@@ -1,0 +1,32 @@
+name: Canonical scalar transaction reducer Forge native guest
+on:
+  pull_request:
+    paths:
+      - 'tools/**'
+      - 'include/**'
+      - 'tests/transaction-reducer-scalar-native.mjs'
+      - 'tests/fixtures/transaction-reducer-scalar-v1.json'
+      - '.github/workflows/transaction-reducer-scalar.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Execute real Forge compiler and generated native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          c++ -std=c++20 -O2 -Iinclude tools/forge_scalar.cpp -o "$RUNNER_TEMP/forge_scalar"
+          ATTO_FORGE_SCALAR="$RUNNER_TEMP/forge_scalar" node tests/transaction-reducer-scalar-native.mjs | tee "$RUNNER_TEMP/reducer.txt"
+          grep -Fxq 'PASS SCALAR_REDUCER_FORGE executed=64' "$RUNNER_TEMP/reducer.txt"
+          git diff --exit-code HEAD --
+          git log -1 --format='EXECUTED_SOURCE_HEAD_TREE %H %T'

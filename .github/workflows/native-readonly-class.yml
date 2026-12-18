@@ -1,7 +1,7 @@
 name: Native readonly class ABI exact head
 on:
   pull_request:
-    paths: [compiler/readonly_native.hpp, compiler/main.cpp, .github/workflows/native-readonly-class.yml]
+    paths: [compiler/readonly_native.hpp, compiler/main.cpp, tests/fixtures/canonical-formal-forwarding/**, tests/canonical-formal-forwarding.sh, tests/multi-readonly-forwarding.sh, .github/workflows/native-readonly-class.yml]
   workflow_dispatch:
 permissions:
   contents: read
@@ -70,3 +70,11 @@ jobs:
             test ! -s "$work/$name.s"
           done
           sha256sum "$work/guest.s" "$work/arm.o"
+
+      - name: Install AArch64 linker and user-mode emulator
+        run: sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user
+      - name: Execute canonical explicit readonly formal forwarding
+        run: bash tests/canonical-formal-forwarding.sh "$PWD/build/oresforge"
+
+      - name: Execute multi-reader argument mapping guest qualification
+        run: bash tests/multi-readonly-forwarding.sh "$PWD/build/oresforge"

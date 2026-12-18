@@ -2,9 +2,23 @@
 // Bounded, allocation-free decimal token conversion for the native Forge host.
 // This is not a complete .atto lexer, AST, or source-language grammar.
 #include "atto/checked_i64.hpp"
+#include <string>
 #include <string_view>
 
 namespace atto::forge {
+// Bounded source decimal normalization shared by both scalar frontends.
+// The host conversion below remains allocation-free and accepts no separators.
+[[nodiscard]] inline std::optional<std::string> source_decimal_digits(std::string_view text) {
+  if(text.empty()||text.size()>64)return std::nullopt;
+  std::string digits;digits.reserve(text.size());
+  auto digit=[](char c){return c>='0'&&c<='9';};
+  for(std::size_t i=0;i<text.size();++i){
+    if(text[i]=='_'){
+      if(i==0||i+1==text.size()||!digit(text[i-1])||!digit(text[i+1]))return std::nullopt;
+    }else digits.push_back(text[i]);
+  }
+  return digits;
+}
 [[nodiscard]] constexpr std::optional<i64> parse_decimal_i64(
     std::string_view text) noexcept {
   // Fail closed on arbitrarily long untrusted tokens, including leading zeroes.

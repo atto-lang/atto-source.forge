@@ -1,0 +1,41 @@
+name: Forge abstract reactor wake protocol
+on:
+  pull_request:
+    paths:
+      - 'runtime/SharedReactorPool.hpp'
+      - 'verification/formal/reactor_wake_model_v2.py'
+      - '.github/workflows/reactor-wake-model-v2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bounded-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Replay exact bounded model and mutation controls
+        env:
+          EXPECTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
+          test -z "$(git status --porcelain)"
+          git log -1 --format='SOURCE_HEAD_TREE %H %T'
+          model=verification/formal/reactor_wake_model_v2.py
+          test "$(git hash-object --no-filters "$model")" = 7c0243ddcd5ed414304f117e962ab52fb5bb83eb
+          for opt in normal optimized; do
+            if [ "$opt" = optimized ]; then
+              timeout 30s python3 -O "$model" > "$RUNNER_TEMP/model.out"
+            else
+              timeout 30s python3 "$model" > "$RUNNER_TEMP/model.out"
+            fi
+            cat "$RUNNER_TEMP/model.out"
+            grep -Fx 'BASELINE PASS states=9750 transitions=66201' "$RUNNER_TEMP/model.out"
+            test "$(grep -c '^MUTANT DETECTED ' "$RUNNER_TEMP/model.out")" -eq 5
+            grep -Fx 'FORGE_REACTOR_WAKE_MODEL_PASS mutants=5' "$RUNNER_TEMP/model.out"
+          done
+          test -z "$(git status --porcelain)"

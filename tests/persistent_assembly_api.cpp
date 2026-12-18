@@ -1,4 +1,5 @@
 #include "compiler/persistent_assembly.hpp"
+#include "compiler/scalar_assembly_admission.hpp"
 #include <openssl/evp.h>
 #include <filesystem>
 #include <fstream>
@@ -12,6 +13,16 @@ static void require(bool ok){if(!ok)throw std::runtime_error("API assertion");}
 static Secret hash(std::span<const std::uint8_t> b){Secret out{};unsigned n=0;require(EVP_Digest(b.data(),b.size(),out.data(),&n,EVP_sha256(),nullptr)==1&&n==32);return out;}
 template<class F>void deny(F f){try{f();}catch(const std::runtime_error&){return;}throw std::runtime_error("negative admitted");}
 int main(int argc,char**argv){
+ // Isolated grammar controls for the current no-spill parameter ABI.
+ const std::string header=".text\n.globl oresforge_entry\n.type oresforge_entry, @function\noresforge_entry:\n";
+ const std::string footer=".Loresforge_overflow:\n  ud2\n.size oresforge_entry, .-oresforge_entry\n.section .note.GNU-stack,\"\",@progbits\n";
+ const auto identity=header+"  movq %rdi, %rax\n  ret\n"+footer;
+ audit_scalar_assembly(identity);
+ deny([&]{audit_scalar_assembly(header+"  movq 0(%rsp), %rax\n  ret\n"+footer);});
+ deny([&]{audit_scalar_assembly(header+"  movq %r8, %rax\n  ret\n"+footer);});
+ deny([&]{audit_scalar_assembly(header+"  subq $16, %rsp\n  movq %rdi, %rax\n  addq $16, %rsp\n  ret\n"+footer);});
+ deny([&]{audit_scalar_assembly(header+"  movq %rdi, %rax\n  movq %rax, %rdi\n  ret\n"+footer);});
+ std::cout<<"FORGE_SCALAR_LEAF_ADMISSION|zero-frame|initialized-slots|read-only-abi\n";
  require(argc==5);std::string lane=argv[2],compiler=argv[3],toolchain(64,'a');
  std::string a="fnc main(x: int): int { return x+1; }",b="fnc main(x: int): int { return x+2; }";
  Secret master{};master.fill(7);auto record=ledger_record("tenant/api",1,master);auto pin=hash(record);

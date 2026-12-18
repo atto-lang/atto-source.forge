@@ -272,7 +272,7 @@ class ScalarHarnessTest(unittest.TestCase):
         source = runner.HERE / "fixtures" / "reject-unknown.ores"
         diagnostics = {
             "forge": {
-                "reject.unknown": "oresforge: expected integer at byte 29",
+                "reject.unknown": "oresforge: expected integer at byte 29: unbound identifier",
                 "reject.division": "oresforge: FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED: signed i64 quotient requires typed arithmetic error lowering at byte 30",
                 "reject.actor": "oresforge: class/actor methods require typed native lowering at byte 7",
                 "reject.async": "oresforge: ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering at byte 4",
@@ -307,6 +307,16 @@ class ScalarHarnessTest(unittest.TestCase):
                         "admission", 3, backend, case_id)
                     self.assertFalse(rejected, (backend, case_id, bad))
 
+    def test_forge_unknown_reject_requires_unbound_identifier_suffix(self):
+        source = runner.HERE / "fixtures" / "reject-unknown.ores"
+        for diagnostic in ("oresforge: expected integer at byte 29",
+                           "oresforge: expected integer at byte 29: unrelated error",
+                           "oresforge: expected integer at byte 29: unbound identifier\nextra error"):
+            code = "import sys;sys.stderr.write(" + repr(diagnostic + "\n") + ");sys.exit(1)"
+            good, _ = runner.run_case([sys.executable, "-c", code], source,
+                                      "reject", None, "admission", 3, "forge", "reject.unknown")
+            self.assertFalse(good, diagnostic)
+
     def test_scalar_stdout_requires_one_canonical_decimal_line(self):
         source = runner.HERE / "fixtures" / "literal-42.ores"
         outputs = (
@@ -325,7 +335,7 @@ class ScalarHarnessTest(unittest.TestCase):
     def test_negative_diagnostic_offset_must_fit_source_bytes(self):
         source = runner.HERE / "fixtures" / "reject-unknown.ores"
         bad = (
-            ("forge", "oresforge: expected integer at byte 999999"),
+            ("forge", "oresforge: expected integer at byte 999999: unbound identifier"),
             ("net", "oresnet: Expected integer at offset 999999"),
         )
         for backend, diagnostic in bad:

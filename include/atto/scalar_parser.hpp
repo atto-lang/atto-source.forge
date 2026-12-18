@@ -5,6 +5,7 @@
 #include "atto/reusable_slot.hpp"
 #include "atto/point_placement.hpp"
 #include "atto/flat_placement.hpp"
+#include "atto/constructor_initialization.hpp"
 #include "atto/decimal_i64.hpp"
 #include "atto/exact_quantity_scale.hpp"
 #include <algorithm>
@@ -31,7 +32,7 @@ struct Node {
   std::vector<LoopExit> exits{};
 };
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -41,10 +42,12 @@ enum class ParseError {
     case ParseError::source_bidi: return "E_SOURCE_BIDI";
     case ParseError::bool_operand: return "E_BOOL_OPERAND";
     case ParseError::duplicate_local: return "E_DUPLICATE_LOCAL";
+    case ParseError::immutable_reassignment: return "E_IMMUTABLE";
     case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
     case ParseError::unsafe_unsupported: return "UNSAFE_BACKEND_UNSUPPORTED";
+    case ParseError::removed_rt_fail: return "E_REMOVED_RT_FAIL";
     case ParseError::spawn_options_unsupported: return "E_SPAWN_OPTIONS_UNSUPPORTED";
     case ParseError::stdout_profile_unsupported: return "E_STDOUT_PROFILE_UNSUPPORTED";
     case ParseError::io_direction_unsupported: return "E_IO_DIRECTION_UNSUPPORTED";
@@ -117,6 +120,9 @@ struct Parsed {
   std::optional<ReusableSlot> reusable_slot;
   std::optional<PointPlacement> point_placement;
   std::optional<FlatPlacement> flat_placement;
+  bool leading_scalar_closure = false; // provenance only; emission revalidates the DAG
+  std::vector<std::size_t> redundant_mut_offsets{}; // warning-only source provenance
+  std::size_t unresolved_identifier_length = 0; // only exact primary name lookup failure
   [[nodiscard]] bool ok() const noexcept {
     return error == ParseError::none && !nodes.empty() && root < nodes.size();
   }
@@ -361,15 +367,8 @@ inline constexpr std::size_t max_trace_depth = 16;
 // Numeric separators belong to source syntax, not the host decimal API.
 // Require a digit on both sides; retain the bounded canonical conversion.
 [[nodiscard]] inline std::optional<i64> parse_source_decimal(std::string_view text) {
-  if(text.empty()||text.size()>64)return std::nullopt;
-  std::string digits;digits.reserve(text.size());
-  auto digit=[](char c){return c>='0'&&c<='9';};
-  for(std::size_t i=0;i<text.size();++i){
-    if(text[i]=='_'){
-      if(i==0||i+1==text.size()||!digit(text[i-1])||!digit(text[i+1]))return std::nullopt;
-    }else digits.push_back(text[i]);
-  }
-  return parse_decimal_i64(digits);
+  const auto digits=source_decimal_digits(text);
+  return digits?parse_decimal_i64(*digits):std::nullopt;
 }
 class Parser {
   std::string_view source_;
@@ -1300,7 +1299,10 @@ class Parser {
       }
     }
     if(current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::lparen&&!refinements_.empty()){fail(ParseError::refinement_call);return std::nullopt;}
-    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){fail(ParseError::unbound_local);return std::nullopt;}
+    if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){
+      if(out_.error==ParseError::none)out_.unresolved_identifier_length=current().length;
+      fail(ParseError::unbound_local);return std::nullopt;
+    }
     fail(ParseError::syntax);
     return std::nullopt;
   }
@@ -1659,7 +1661,7 @@ class Parser {
     if(take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
     auto a=expr(0);if(!a)return std::nullopt;
     Op op,inverse;
-    if(take(Kind::equal_equal)){op=Op::eq;inverse=Op::ne;}
+    if(take(Kind::equal_equal)||(!strict_&&name("eq"))){op=Op::eq;inverse=Op::ne;}
     else if(take(Kind::not_equal)){op=Op::ne;inverse=Op::eq;}
     else if(current().kind==Kind::lt||current().kind==Kind::gt){
       bool lower=take(Kind::lt);if(!lower)++pos_;
@@ -1700,7 +1702,109 @@ class Parser {
   }
   // Ordinary terminal conditional returns reuse the checked Boolean guard
   // grammar and lazy choose node; no integer truthiness or new mutable lane.
+  // Closed ordinary i64 value-loop profile. Reuse the checked loop-group
+  // emitter: effects evaluate all recur operands before updating any state.
+  using RecurNames=std::vector<std::string_view>;
+  std::optional<std::size_t> recur_literal(bool negative){
+    if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
+    const auto digits=(negative?std::string("-"):std::string{})+std::string(text());
+    auto value=parse_source_decimal(digits);
+    if(!value){fail(ParseError::literal_out_of_range);return std::nullopt;}
+    ++pos_;return append(Node{Op::literal,0,0,*value});
+  }
+  std::optional<std::size_t> recur_expr(const RecurNames& names,const std::vector<std::size_t>& slots,
+      std::optional<std::size_t> group,int precedence,int depth){
+    if(depth>max_parse_depth){fail(ParseError::depth_limit);return std::nullopt;}
+    std::optional<std::size_t> lhs;
+    if(take(Kind::lparen)){
+      lhs=recur_expr(names,slots,group,0,depth+1);
+      if(!lhs||!take(Kind::rparen)){fail(ParseError::syntax);return std::nullopt;}
+    }else if(take(Kind::minus)){
+      if(current().kind==Kind::integer)lhs=recur_literal(true);
+      else{
+        auto v=recur_expr(names,slots,group,3,depth+1);if(!v)return std::nullopt;
+        lhs=append(Node{Op::neg,*v,0,0});
+      }
+    }else if(current().kind==Kind::integer)lhs=recur_literal(false);
+    else if(current().kind==Kind::name){
+      auto it=std::find(names.begin(),names.end(),text());
+      if(it==names.end()){fail(ParseError::unbound_local);return std::nullopt;}
+      const auto i=static_cast<std::size_t>(it-names.begin());++pos_;
+      lhs=group?append(Node{Op::loop_read,*group,0,static_cast<i64>(i)}):std::optional<std::size_t>(slots[i]);
+    }else{fail(ParseError::syntax);return std::nullopt;}
+    if(!lhs)return std::nullopt;
+    for(;;){
+      const auto kind=current().kind;
+      const int p=kind==Kind::plus||kind==Kind::minus?1:kind==Kind::star?2:-1;
+      if(p<precedence)break;
+      ++pos_;
+      auto rhs=recur_expr(names,slots,group,p+1,depth+1);if(!rhs)return std::nullopt;
+      lhs=append(Node{kind==Kind::plus?Op::add:kind==Kind::minus?Op::sub:Op::mul,*lhs,*rhs,0});
+      if(!lhs)return std::nullopt;
+    }
+    return lhs;
+  }
+  std::optional<std::size_t> value_recur(){
+    auto bad=[&](){fail(ParseError::syntax);return std::optional<std::size_t>{};};
+    if(!take(Kind::lparen))return bad();
+    RecurNames names;std::vector<std::size_t> inits;
+    for(;;){
+      if(names.size()==8||!name("val")||current().kind!=Kind::name)return bad();
+      auto key=text();++pos_;
+      if(!binding_name(key)||key=="recur"||key=="break"||std::find(names.begin(),names.end(),key)!=names.end())return bad();
+      if(!take(Kind::colon)||!name("int")||!take(Kind::equals))return bad();
+      const bool negative=take(Kind::minus);auto init=recur_literal(negative);if(!init)return std::nullopt;
+      names.push_back(key);inits.push_back(*init);
+      if(take(Kind::rparen))break;
+      if(!take(Kind::comma))return bad();
+    }
+    Node group{Op::loop_group};
+    for(auto init:inits){
+      auto state=append(Node{Op::loop_state,init,0,0});if(!state)return std::nullopt;
+      ranges_[*state]=Range{};group.states.push_back(*state);
+    }
+    group.left=group.states.front();
+    if(!take(Kind::lbrace)||!name("if"))return bad();
+    auto a=recur_expr(names,group.states,std::nullopt,0,0);if(!a)return std::nullopt;
+    Op inverse;
+    if(take(Kind::equal_equal))inverse=Op::ne;
+    else if(take(Kind::not_equal))inverse=Op::eq;
+    else if(take(Kind::lt))inverse=take(Kind::equals)?Op::gt:Op::ge;
+    else if(take(Kind::gt))inverse=take(Kind::equals)?Op::lt:Op::le;
+    else return bad();
+    auto b=recur_expr(names,group.states,std::nullopt,0,0);if(!b)return std::nullopt;
+    auto condition=append(Node{inverse,*a,*b,0});if(!condition)return std::nullopt;
+    group.right=*condition;
+    if(!take(Kind::lbrace)||!name("break"))return bad();
+    // Parse the result after creating the group so references become loop_read
+    // projections, not escaping references into the loop's private cache.
+    const auto result_start=pos_;
+    while(current().kind!=Kind::semicolon){
+      if(current().kind==Kind::end||current().kind==Kind::lbrace||current().kind==Kind::rbrace)return bad();
+      ++pos_;
+    }
+    const auto result_end=pos_;
+    if(!take(Kind::semicolon)||!take(Kind::rbrace)||!name("recur")||!take(Kind::lparen))return bad();
+    for(std::size_t i=0;i<names.size();++i){
+      if(i&&!take(Kind::comma))return bad();
+      auto value=recur_expr(names,group.states,std::nullopt,0,0);if(!value)return std::nullopt;
+      auto copy=append(Node{Op::copy,*value,0,0});if(!copy)return std::nullopt;
+      group.effects.push_back(*copy);group.updates.push_back(*copy);
+    }
+    if(!take(Kind::rparen)||!take(Kind::semicolon)||!take(Kind::rbrace))return bad();
+    const auto resume=pos_;
+    auto loop=append(std::move(group));if(!loop)return std::nullopt;
+    pos_=result_start;
+    auto result=recur_expr(names,{},loop,0,0);
+    if(!result||pos_!=result_end)return bad();
+    pos_=resume;
+    return append(Node{Op::sequence,*loop,*result,0});
+  }
   std::optional<std::size_t> scalar_return_expression(){
+    // Only this exact closed entry header selects the new ordinary profile.
+    if(!strict_&&pos_==9&&out_.nodes.empty()&&bindings_.empty()&&out_.trace_steps.empty()&&
+       tokens_[0].kind==Kind::name&&source_.substr(tokens_[0].offset,tokens_[0].length)=="pub"&&name("loop"))
+      return value_recur();
     // Bare sequences are admitted at explicit return boundaries only.
     // Parenthesized seq(...) remains an ordinary call regardless of space.
     if(current().kind==Kind::name&&text()=="seq"&&pos_+1<tokens_.size()){
@@ -1739,15 +1843,66 @@ class Parser {
     }
     return expr(0);
   }
-  std::optional<std::size_t> returning(int depth){
+  // Parse immutable scalar return control flow into a bounded temporary
+  // tree, then lower fallthrough edges to a shared lazy continuation.
+  // A zero flow index denotes fallthrough, never an AST node.
+  struct ReturnFlow {
+    bool terminal=false, total=false;
+    std::size_t value=0, yes=0, no=0, next=0;
+  };
+  std::optional<std::size_t> ordinary_flow(std::vector<ReturnFlow>& flow,int depth,bool branch){
     if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
-    if(!strict_&&name("if")){
+    const auto boundary=[&](){return branch&&current().kind==Kind::name&&(text()=="else"||text()=="fi");};
+    if(boundary())return std::size_t{0};
+    if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+    if(name("if")){
       const auto incoming=facts();auto p=guard_or(incoming,0);
       if(!p||!name("then")){fail(ParseError::syntax);return std::nullopt;}
-      auto y=returning(depth+1);if(!y||!name("else")){fail(ParseError::syntax);return std::nullopt;}
-      auto n=returning(depth+1);if(!n||!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      auto y=ordinary_flow(flow,depth+1,true);
+      if(!y||!*y){fail(ParseError::syntax);return std::nullopt;}
       set_facts(incoming);
-      return append(Node{Op::choose,p->node,*y,static_cast<i64>(*n)});
+      std::size_t no=0;
+      if(name("else")){
+        auto n=ordinary_flow(flow,depth+1,true);
+        if(!n||!*n){fail(ParseError::syntax);return std::nullopt;}
+        no=*n;
+      }
+      if(!name("fi")){fail(ParseError::syntax);return std::nullopt;}
+      set_facts(incoming);
+      const bool total=flow[*y].total&&flow[no].total;
+      std::size_t next=0;
+      if(!total){
+        auto tail=ordinary_flow(flow,depth+1,branch);
+        if(!tail)return std::nullopt;
+        next=*tail;
+      }
+      if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+      flow.push_back(ReturnFlow{false,total||flow[next].total,p->node,*y,no,next});
+      return flow.size()-1;
+    }
+    if(!name("return")&&!take(Kind::caret)){fail(ParseError::syntax);return std::nullopt;}
+    auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;
+    flow.push_back(ReturnFlow{true,true,*root,0,0,0});
+    return flow.size()-1;
+  }
+  std::optional<std::size_t> lower_ordinary_flow(const std::vector<ReturnFlow>& flow,std::size_t i,
+      std::optional<std::size_t> continuation){
+    if(i==0)return continuation;
+    const auto& f=flow[i];
+    if(f.terminal)return f.value;
+    if(f.next){continuation=lower_ordinary_flow(flow,f.next,continuation);if(!continuation)return std::nullopt;}
+    auto y=lower_ordinary_flow(flow,f.yes,continuation);
+    auto n=lower_ordinary_flow(flow,f.no,continuation);
+    if(!y||!n){fail(ParseError::syntax);return std::nullopt;}
+    return append(Node{Op::choose,f.value,*y,static_cast<i64>(*n)});
+  }
+  std::optional<std::size_t> returning(int depth){
+    if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
+    if(!strict_&&current().kind==Kind::name&&text()=="if"){
+      std::vector<ReturnFlow> flow(1);
+      auto root=ordinary_flow(flow,depth,false);
+      if(!root||!flow[*root].total){fail(ParseError::syntax);return std::nullopt;}
+      return lower_ordinary_flow(flow,*root,std::nullopt);
     }
     if(strict_&&name("if")){
       auto incoming=facts();bool old=guarded_;guarded_=true;
@@ -1894,12 +2049,34 @@ class Parser {
         if(!strict_loop(mutable_types,effects,depth+1))return std::nullopt;
         continue;
       }
+      // A complete explicit scalar replacement of a fixed binding is a
+      // semantic denial, not an unsupported statement. This does not admit
+      // any new mutable local or transfer path.
+      if(!strict_&&current().kind==Kind::name&&text()=="set"&&pos_+2<tokens_.size()&&
+         tokens_[pos_+1].kind==Kind::name&&tokens_[pos_+2].kind==Kind::left_arrow){
+        const auto& target=tokens_[pos_+1];
+        const auto key=source_.substr(target.offset,target.length);
+        if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==key;})){
+          const auto target_offset=target.offset;
+          pos_+=3;
+          auto rhs=expr(0);
+          if(!rhs||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+          fail(ParseError::immutable_reassignment);out_.error_offset=target_offset;
+          return std::nullopt;
+        }
+      }
       // Ordinary fixed locals share the checked val lowering. Do not
       // expand the strict refinement or mutable SSA admission boundary.
       const bool ordinary_type_first=!strict_&&current().kind==Kind::name&&text()=="int";
-      const bool ordinary_const=!strict_&&!ordinary_type_first&&name("const");
-      if(ordinary_const) (void)name("mut");
-      const bool immutable=ordinary_type_first||ordinary_const||name("val");
+      const bool typed_sigil=ordinary_type_first&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::at;
+      if(typed_sigil) pos_+=2;
+      const bool ordinary_const=!strict_&&!ordinary_type_first&&(name("const")||take(Kind::at));
+      if(ordinary_const||typed_sigil) (void)name("mut");
+      const bool val=!ordinary_type_first&&!ordinary_const&&name("val");
+      if(!strict_&&val&&current().kind==Kind::name&&text()=="mut"){
+        out_.redundant_mut_offsets.push_back(current().offset);++pos_;
+      }
+      const bool immutable=ordinary_type_first||ordinary_const||val;
       const bool mut=!immutable&&strict_&&name("let");
       if(!immutable&&!mut){
         if(!strict_||current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals)break;
@@ -1916,7 +2093,9 @@ class Parser {
       }
       if(bindings_.size()>=(strict_?32:max_ordinary_bindings)||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
       auto n=text();++pos_;
-      if(!strict_&&immutable&&n=="bool"){
+      // An already consumed int @ prefix cannot be overridden by a second
+      // type token. In particular, bool is not an alternate binding name.
+      if(!strict_&&immutable&&!typed_sigil&&n=="bool"){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         n=text();++pos_;
         if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;})){fail(ParseError::duplicate_local);return std::nullopt;}
@@ -1927,7 +2106,8 @@ class Parser {
         bindings_.emplace_back(n,p->node);effects.push_back(p->node);continue;
       }
       std::optional<Refinement> want;
-      if(take(Kind::colon)||(!strict_&&name("as"))){
+      if(typed_sigil) want=annotation("int");
+      else if(take(Kind::colon)||(!strict_&&name("as"))){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         want=annotation(text());++pos_;if(!want){fail(ParseError::syntax);return std::nullopt;}
       }else if(current().kind!=Kind::equals){
@@ -2038,6 +2218,170 @@ class Parser {
   }
   // Separate ordinary root-only Copy-int profile. Do not broaden strict
   // verification, pointer, aggregate or task ownership admission.
+  // Dedicated bounded, nonescaping scalar lambda profile. Lower into the
+  // same checked postorder AST as contextual calls; no textual substitution.
+  [[nodiscard]] bool leading_lambda_ahead() const {
+    for(std::size_t i=pos_;i+4<tokens_.size();++i) {
+      if(tokens_[i].kind!=Kind::name || source_.substr(tokens_[i].offset,tokens_[i].length)!="const" ||
+         tokens_[i+1].kind!=Kind::name || tokens_[i+2].kind!=Kind::equals)continue;
+      if(tokens_[i+3].kind==Kind::lt || tokens_[i+4].kind==Kind::bullet)return true;
+    }
+    return false;
+  }
+  [[nodiscard]] std::optional<std::size_t> leading_lambda_body(){
+    using Slot=std::pair<std::string_view,std::size_t>;
+    std::vector<Slot> captures;
+    std::vector<std::string_view> formals;
+    std::vector<std::size_t> effects;
+    auto identifier=[&]()->std::optional<std::string_view>{
+      if(current().kind!=Kind::name||!binding_name(text())||text()=="arguments")return std::nullopt;
+      auto n=text();++pos_;return n;
+    };
+    auto literal=[&]()->std::optional<std::size_t>{
+      bool neg=take(Kind::minus);
+      if(current().kind!=Kind::integer)return std::nullopt;
+      auto digits=std::string(text());++pos_;
+      auto n=parse_source_decimal(neg?"-"+digits:digits);
+      if(!n)return std::nullopt;
+      return append(Node{Op::literal,0,0,*n});
+    };
+    auto contains=[](const std::vector<Slot>& slots,std::string_view n){
+      return std::any_of(slots.begin(),slots.end(),[&](const auto& x){return x.first==n;});
+    };
+    std::string_view callable;
+    for(;;){
+      if(!name("const"))return std::nullopt;
+      auto n=identifier();
+      if(!n||contains(captures,*n)||!take(Kind::equals))return std::nullopt;
+      if(take(Kind::lt)){
+        if(!name("int")||!take(Kind::gt))return std::nullopt;
+        callable=*n;break;
+      }
+      if(name("int")){
+        if(!take(Kind::bullet))return std::nullopt;
+        callable=*n;break;
+      }
+      if(captures.size()>=8)return std::nullopt;
+      auto v=literal();if(!v||!take(Kind::semicolon))return std::nullopt;
+      captures.emplace_back(*n,*v);effects.push_back(*v);
+    }
+    if(!take(Kind::logical_or)){
+      if(!take(Kind::bit_or))return std::nullopt;
+      do{
+        std::optional<std::string_view> n;
+        if(name("int"))n=identifier();
+        else{n=identifier();if(!n||!take(Kind::colon)||!name("int"))return std::nullopt;}
+        if(!n||formals.size()>=8||std::find(formals.begin(),formals.end(),*n)!=formals.end())return std::nullopt;
+        formals.push_back(*n);
+      }while(take(Kind::comma));
+      if(!take(Kind::bit_or))return std::nullopt;
+    }
+    if(!take(Kind::arrow))return std::nullopt;
+    bool block=take(Kind::lbrace);
+    if(block&&!name("return"))return std::nullopt;
+    auto begin=pos_;
+    // Find the exact body boundary; parse and validate all body tokens
+    // after actual slots have been evaluated in source order.
+    while(current().kind!=Kind::semicolon&&current().kind!=Kind::end&&current().kind!=Kind::rbrace)++pos_;
+    auto end=pos_;
+    if(begin==end||!take(Kind::semicolon))return std::nullopt;
+    if(block&&(!take(Kind::rbrace)||!take(Kind::semicolon)))return std::nullopt;
+    if(!name("return"))return std::nullopt;
+    std::size_t budget=0;
+    auto scalar=[&](const auto& self,const std::vector<Slot>& scope,unsigned depth,int min)->std::optional<std::size_t>{
+      if(++budget>128||depth>16)return std::nullopt;
+      std::optional<std::size_t> left;
+      if(take(Kind::lparen)){
+        left=self(self,scope,depth+1,0);
+        if(!left||!take(Kind::rparen))return std::nullopt;
+      }else if(current().kind==Kind::minus&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::integer&&
+         parse_source_decimal("-"+std::string(source_.substr(tokens_[pos_+1].offset,tokens_[pos_+1].length)))==std::optional<i64>(std::numeric_limits<i64>::min())){
+        left=literal();
+      }else if(take(Kind::minus)){
+        auto rhs=self(self,scope,depth+1,30);if(!rhs)return std::nullopt;
+        left=append(Node{Op::neg,*rhs,0,0});
+      }else if(current().kind==Kind::integer)left=literal();
+      else if(current().kind==Kind::name){
+        auto n=text();auto found=std::find_if(scope.begin(),scope.end(),[&](const auto& x){return x.first==n;});
+        if(found==scope.end())return std::nullopt;
+        ++pos_;left=append(Node{Op::copy,found->second,0,0});
+      }
+      if(!left)return std::nullopt;
+      for(;;){
+        auto k=current().kind;
+        int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
+        if(precedence<min)return left;
+        if(++budget>128)return std::nullopt;
+        ++pos_;
+        auto rhs=self(self,scope,depth+1,precedence+1);
+        if(!rhs)return std::nullopt;
+        left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
+        if(!left)return std::nullopt;
+      }
+    };
+    // Parse the terminal expression in source order. Each call gets its
+    // own argument slots and body instance; never substitute an argument
+    // expression in place of a slot or hoist a later call before an earlier
+    // checked operation. All instances share the same admission budget.
+    std::size_t calls=0;
+    auto terminal_expr=[&](const auto& self,unsigned depth,int min,bool argument)->std::optional<std::size_t>{
+      if(++budget>128||depth>16)return std::nullopt;
+      std::optional<std::size_t> left;
+      if(take(Kind::lparen)){
+        left=self(self,depth+1,0,argument);
+        if(!left||!take(Kind::rparen))return std::nullopt;
+      }else if(argument&&current().kind==Kind::minus&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::integer&&
+         parse_source_decimal("-"+std::string(source_.substr(tokens_[pos_+1].offset,tokens_[pos_+1].length)))==std::optional<i64>(std::numeric_limits<i64>::min())){
+        left=literal();
+      }else if(argument&&take(Kind::minus)){
+        auto rhs=self(self,depth+1,30,true);if(!rhs)return std::nullopt;
+        left=append(Node{Op::neg,*rhs,0,0});
+      }else if(argument&&current().kind==Kind::integer)left=literal();
+      else{
+        if(!name(callable)||!take(Kind::lparen)||++calls>16)return std::nullopt;
+        std::vector<Slot> scope;
+        std::vector<std::size_t> arguments;
+        for(std::size_t i=0;i<formals.size();++i){
+          if(i&&!take(Kind::comma))return std::nullopt;
+          auto actual=self(self,depth+1,0,true);
+          if(!actual)return std::nullopt;
+          scope.emplace_back(formals[i],*actual);arguments.push_back(*actual);
+        }
+        if(!take(Kind::rparen))return std::nullopt;
+        const auto resume=pos_;
+        for(const auto& c:captures)if(!contains(scope,c.first))scope.push_back(c);
+        if(scope.size()>8)return std::nullopt;
+        pos_=begin;
+        left=scalar(scalar,scope,0,0);
+        if(!left||pos_!=end)return std::nullopt;
+        pos_=resume;
+        // Preserve checked evaluation even for unused formal parameters.
+        for(auto i=arguments.rbegin();i!=arguments.rend();++i){
+          left=append(Node{Op::sequence,*i,*left,0});
+          if(!left)return std::nullopt;
+        }
+      }
+      if(!left)return std::nullopt;
+      for(;;){
+        auto k=current().kind;
+        int precedence=k==Kind::star?20:(k==Kind::plus||k==Kind::minus)?10:-1;
+        if(precedence<min)return left;
+        if(++budget>128)return std::nullopt;
+        ++pos_;
+        auto rhs=self(self,depth+1,precedence+1,argument);
+        if(!rhs)return std::nullopt;
+        left=append(Node{k==Kind::star?Op::mul:k==Kind::plus?Op::add:Op::sub,*left,*rhs,0});
+        if(!left)return std::nullopt;
+      }
+    };
+    auto root=terminal_expr(terminal_expr,0,0,false);
+    if(!root||!take(Kind::semicolon)||!take(Kind::rbrace)||current().kind!=Kind::end)return std::nullopt;
+    for(auto i=effects.rbegin();i!=effects.rend();++i){
+      root=append(Node{Op::sequence,*i,*root,0});
+      if(!root)return std::nullopt;
+    }
+    return root;
+  }
   [[nodiscard]] std::optional<std::size_t> arrow_binding_body(){
     std::vector<std::size_t> effects;
     bool seen_arrow=false;
@@ -2177,14 +2521,23 @@ class Parser {
     }return true;
   }
   [[nodiscard]] bool helper_declarations(){
-    while(current().kind==Kind::name&&text()=="fnc"&&pos_+1<tokens_.size()){
-      const auto& next=tokens_[pos_+1];
+    while(current().kind==Kind::name&&(text()=="fnc"||text()=="pub")){
+      const bool public_helper=text()=="pub";
+      const auto fnc_pos=pos_+(public_helper?1:0);
+      if(fnc_pos+1>=tokens_.size())break;
+      const auto& fnc_token=tokens_[fnc_pos];
+      if(fnc_token.kind!=Kind::name||source_.substr(fnc_token.offset,fnc_token.length)!="fnc")break;
+      const auto& next=tokens_[fnc_pos+1];
       const auto spelling=source_.substr(next.offset,next.length);
-      if(spelling=="main"||next.kind==Kind::lt)break; // angle entry is checked by the entry parser
-      // Keep existing type-first entrypoint spellings on the legacy path.
-      if((spelling=="int"||spelling=="infer")&&pos_+2<tokens_.size()&&tokens_[pos_+2].kind==Kind::left_arrow)break;
+      if(spelling=="main"||next.kind==Kind::lt)break;
+      if((spelling=="int"||spelling=="infer")&&fnc_pos+2<tokens_.size()&&tokens_[fnc_pos+2].kind==Kind::left_arrow)break;
+      // Closed ordinary scalar executable only: do not admit verified/refined
+      // public ABI or promise an externally callable native symbol.
+      if(public_helper&&(strict_||!refinements_.empty()||!units_.empty()||!dimensions_.empty())){
+        fail(ParseError::refinement_export);return false;
+      }
       if((strict_&&refinements_.empty())||helpers_.size()>=16)return false;
-      ++pos_;
+      pos_=fnc_pos+1;
       if(current().kind!=Kind::name||!binding_name(text()))return false;
       const auto fname=text();++pos_;
       if(!take(Kind::lparen))return false;
@@ -2536,7 +2889,22 @@ class Parser {
         if((i&&!k(Kind::comma))||!w(spellings[i])||!w(decl.fields[i].first))return bad();
       }
       if(!k(Kind::rparen)||!k(Kind::lbrace))return bad();
-      for(const auto& f:decl.fields)if(!w("self")||!k(Kind::dot)||!w(f.first)||!k(Kind::equals)||!w(f.first)||!k(Kind::semicolon))return bad();
+      // Each initializer is still a pure copy of its own formal. Track
+      // nominal field slots, not declaration order or number of statements.
+      namespace init=oresforge::constructor_init;
+      const init::Mask required=(init::Mask{1}<<decl.fields.size())-1;
+      init::Facts facts{0,0};
+      while(current().kind!=Kind::rbrace){
+        if(!w("self")||!k(Kind::dot)||current().kind!=Kind::name)return bad();
+        const auto field=std::find_if(decl.fields.begin(),decl.fields.end(),
+          [&](const auto& f){return f.first==text();});
+        if(field==decl.fields.end())return bad();
+        const auto bit=init::Mask{1}<<static_cast<std::size_t>(field-decl.fields.begin());
+        ++pos_;
+        if(!k(Kind::equals)||!w(field->first)||!k(Kind::semicolon)||
+           !init::fresh_write(facts,required,bit,facts))return bad();
+      }
+      if(!init::complete(facts,required))return bad();
       if(!k(Kind::rbrace)||!k(Kind::rbrace))return bad();
       plan.owners.push_back(std::move(decl));
     }
@@ -2644,8 +3012,20 @@ class Parser {
        !w("int")||!w("x")||!k(Kind::semicolon)||!w("int")||!w("y")||!k(Kind::semicolon)||
        !k(Kind::rbrace)||!w("with")||!k(Kind::lbrace)||!w("constructor")||
        !k(Kind::lparen)||!w("int")||!w("x")||!k(Kind::comma)||!w("int")||!w("y")||
-       !k(Kind::rparen)||!k(Kind::lbrace)||!w("self")||!k(Kind::dot)||!w("x")||!k(Kind::equals)||!w("x")||!k(Kind::semicolon)||
-       !w("self")||!k(Kind::dot)||!w("y")||!k(Kind::equals)||!w("y")||!k(Kind::semicolon)||!k(Kind::rbrace)||!k(Kind::rbrace)||
+       !k(Kind::rparen)||!k(Kind::lbrace))return bad();
+    namespace init=oresforge::constructor_init;
+    init::Facts facts{0,0};
+    while(current().kind!=Kind::rbrace){
+      if(!w("self")||!k(Kind::dot))return bad();
+      init::Mask bit=0;
+      std::string_view field;
+      if(name("x")){bit=1;field="x";}
+      else if(name("y")){bit=2;field="y";}
+      else return bad();
+      if(!k(Kind::equals)||!w(field)||!k(Kind::semicolon)||
+         !init::fresh_write(facts,3,bit,facts))return bad();
+    }
+    if(!init::complete(facts,3)||!k(Kind::rbrace)||!k(Kind::rbrace)||
        !w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
        !w("let")||!w("Storage")||!k(Kind::lt)||!w("Point")||!k(Kind::gt)||!w("s")||!k(Kind::equals)||
        !op("alloc")||!w("Point")||!k(Kind::semicolon)||
@@ -2864,7 +3244,8 @@ public:
           : lexed.error == LexError::suspension_unsupported
               ? ParseError::suspension_unsupported : lexed.error == LexError::source_bidi
                   ? ParseError::source_bidi : lexed.error == LexError::unsafe_unsupported
-                      ? ParseError::unsafe_unsupported : ParseError::lexical;
+                      ? ParseError::unsafe_unsupported : lexed.error == LexError::removed_rt_fail
+                          ? ParseError::removed_rt_fail : ParseError::lexical;
       out_.error_offset = lexed.error_offset;
       return;
     }
@@ -2976,6 +3357,15 @@ public:
         return std::move(out_);
       }
     }
+    if(!strict_&&!angle_return&&public_entry&&fnc&&pos_==8&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&leading_lambda_ahead()){
+      auto result=leading_lambda_body();
+      if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
+      out_.leading_scalar_closure=true;
+      out_.root=*result;return std::move(out_);
+    }
+    if(std::any_of(tokens_.begin(),tokens_.end(),[](const auto& t){return t.kind==Kind::bullet;})){
+      fail(ParseError::lexical);return std::move(out_);
+    }
     if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&current().kind==Kind::name&&text()=="const"&&local_product_profile_ahead()){
       auto result=record_body();
       if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
@@ -2989,7 +3379,7 @@ public:
       out_.root=*root;return std::move(out_);
     }
     std::vector<std::string_view> aliases;
-    auto root = strict_||!helpers_.empty()||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
+    auto root = strict_||!helpers_.empty()||current().kind==Kind::at||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
     if (!root || current().kind != Kind::end) {
       fail(ParseError::syntax);
       return std::move(out_);
@@ -3015,6 +3405,130 @@ public:
            (ts[i+2].kind==Kind::colon && ts[i+3].kind==Kind::name && word(i+3)==n))return true;
   }
   return false;
+}
+// Collect and schedule only the closed, brace-bodied, ordinary int scalar
+// callable lane. Preserve every token's original source offset. Other profiles
+// (refinements, quantities, local statements, exported helpers, etc.) retain
+// their existing parser path. This does not implement recursive call lowering.
+struct ScalarCallableSchedule {
+  bool recognized=false;
+  bool valid=false;
+  std::size_t error_offset=0;
+  std::vector<Token> ordered{};
+};
+[[nodiscard]] inline ScalarCallableSchedule schedule_closed_scalar_callables(
+    std::string_view src,const std::vector<Token>& ts) {
+  struct Decl { std::string_view name; std::size_t start, body, end, name_pos; bool entry; };
+  std::vector<Decl> decls;
+  std::size_t p=0;
+  auto is=[&](std::size_t i,Kind k,std::string_view word={}) {
+    return i<ts.size()&&ts[i].kind==k&&(word.empty()||src.substr(ts[i].offset,ts[i].length)==word);
+  };
+  auto take=[&](Kind k,std::string_view word={}) {
+    if(!is(p,k,word))return false;
+    ++p;return true;
+  };
+  while(!is(p,Kind::end)){
+    if(decls.size()>=17)return {};
+    const auto start=p;
+    const bool pub=take(Kind::name,"pub");
+    if(!take(Kind::name,"fnc")||!is(p,Kind::name))return {};
+    const auto name_pos=p;
+    const auto name=src.substr(ts[p].offset,ts[p].length);
+    ++p;
+    const bool entry=name=="main";
+    if(pub&&!entry)return {};
+    if(!take(Kind::lparen))return {};
+    std::size_t arity=0;
+    if(!take(Kind::rparen)){
+      for(;;){
+        if(++arity>8||!take(Kind::name,"int")||!take(Kind::name))return {};
+        if(take(Kind::rparen))break;
+        if(!take(Kind::comma))return {};
+      }
+    }
+    if(entry&&arity!=0)return {};
+    if(!take(Kind::colon)||!take(Kind::name,"int")||
+       !take(Kind::lbrace)||!take(Kind::name,"return"))return {};
+    const auto body=p;
+    // Single return expression only. The actual scalar parser still validates
+    // the expression, identifiers, arity, types and all resource bounds.
+    while(!is(p,Kind::semicolon)){
+      if(p>=ts.size()||is(p,Kind::end)||is(p,Kind::lbrace)||is(p,Kind::rbrace)||
+         is(p,Kind::quoted)||is(p,Kind::dot)||is(p,Kind::colon)||
+         is(p,Kind::double_colon)||is(p,Kind::colon_assign)||is(p,Kind::equals)||
+         is(p,Kind::lbracket)||is(p,Kind::rbracket)||is(p,Kind::arrow)||
+         is(p,Kind::left_arrow)||is(p,Kind::bullet))return {};
+      ++p;
+    }
+    if(p==body||!take(Kind::semicolon)||!take(Kind::rbrace))return {};
+    decls.push_back({name,start,body,p,name_pos,entry});
+  }
+  if(decls.size()<2)return {};
+  ScalarCallableSchedule result;
+  result.recognized=true;
+  std::size_t main=decls.size();
+  for(std::size_t i=0;i<decls.size();++i){
+    for(std::size_t j=0;j<i;++j)if(decls[i].name==decls[j].name){
+      result.error_offset=ts[decls[i].name_pos].offset;return result;
+    }
+    if(decls[i].entry)main=i;
+  }
+  if(main==decls.size()){result.error_offset=ts.back().offset;return result;}
+  std::vector<std::vector<std::size_t>> deps(decls.size());
+  for(std::size_t i=0;i<decls.size();++i){
+    for(std::size_t j=decls[i].body;j+1<decls[i].end;++j){
+      if(!is(j,Kind::name)||!is(j+1,Kind::lparen))continue;
+      auto word=src.substr(ts[j].offset,ts[j].length);
+      for(std::size_t k=0;k<decls.size();++k)if(decls[k].name==word){
+        // main is an entry ABI, never a helper.
+        if(k==main){result.error_offset=ts[j].offset;return result;}
+        deps[i].push_back(k);
+      }
+    }
+  }
+  // Preserve the legacy closed-entry boundary: declarations after main
+  // are permitted only when reached by a call from the entry. Never admit
+  // unrelated trailing declarations merely by moving their tokens.
+  std::vector<bool> reachable(decls.size(),false);
+  std::vector<std::size_t> work{main};
+  reachable[main]=true;
+  for(std::size_t i=0;i<work.size();++i)
+    for(auto d:deps[work[i]])if(!reachable[d]){
+      reachable[d]=true;work.push_back(d);
+    }
+  for(std::size_t i=main+1;i<decls.size();++i)if(!reachable[i]){
+    result.error_offset=ts[decls[i].start].offset;return result;
+  }
+  // Preserve the established parser path when no dependency or entry
+  // reordering is required. Do not perturb valid legacy declaration order.
+  bool already_ordered=main+1==decls.size();
+  for(std::size_t i=0;i<decls.size()&&already_ordered;++i)
+    already_ordered=std::all_of(deps[i].begin(),deps[i].end(),
+        [&](std::size_t d){return d<i;});
+  if(already_ordered)return {};
+  std::vector<bool> done(decls.size(),false);
+  result.ordered.reserve(ts.size());
+  for(std::size_t count=0;count+1<decls.size();++count){
+    std::size_t next=decls.size();
+    for(std::size_t i=0;i<decls.size();++i){
+      if(i==main||done[i]||!std::all_of(deps[i].begin(),deps[i].end(),
+          [&](std::size_t d){return done[d];}))continue;
+      if(next==decls.size()||decls[i].name<decls[next].name)next=i;
+    }
+    if(next==decls.size()){
+      for(std::size_t i=0;i<decls.size();++i)if(i!=main&&!done[i]){
+        result.error_offset=ts[decls[i].name_pos].offset;break;
+      }
+      return result;
+    }
+    done[next]=true;
+    for(std::size_t j=decls[next].start;j<decls[next].end;++j)result.ordered.push_back(ts[j]);
+  }
+  for(std::size_t j=decls[main].start;j<decls[main].end;++j)result.ordered.push_back(ts[j]);
+  result.ordered.push_back(ts.back());
+  result.valid=result.ordered.size()==ts.size();
+  return result;
 }
 [[nodiscard]] inline Parsed parse_source(std::string_view src) {
   auto lexed = tokenize(src);
@@ -3047,7 +3561,11 @@ public:
     // Reuse complete existing quantity admission; leading declarations
     // prevent recursion. No runtime catalog or alternate guest emitter.
     auto result=parse_source(expanded);
-    if(!result.ok())result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    for(auto& offset:result.redundant_mut_offsets) offset=offset>=prefix.size()?offset-prefix.size():0;
+    if(!result.ok()){
+      if(result.error_offset<prefix.size())result.unresolved_identifier_length=0;
+      result.error_offset=result.error_offset>=prefix.size()?result.error_offset-prefix.size():0;
+    }
     return result;
   }
   // Preserve the existing constructor diagnostic from #51 without
@@ -3076,6 +3594,16 @@ public:
       ? ParseError::lock_unsupported : ParseError::new_required;
     denied.error_offset = lexed.tokens[i].offset;
     return denied;
+  }
+  auto schedule=schedule_closed_scalar_callables(src,lexed.tokens);
+  if(schedule.recognized){
+    if(!schedule.valid){
+      Parsed denied;
+      denied.error=ParseError::syntax;
+      denied.error_offset=schedule.error_offset;
+      return denied;
+    }
+    lexed.tokens=std::move(schedule.ordered);
   }
   return Parser(src, std::move(lexed)).parse();
 }

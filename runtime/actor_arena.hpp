@@ -87,6 +87,28 @@ class ActorArena final {
     }
     throw std::out_of_range("actor arena quota");
   }
+  // Trusted host import of already validated, independently staged bytes.
+  // No guest pointer/graph/ownership proof is implied by a raw span. The
+  // caller must keep staging live and immutable through this operation.
+  // Quota exhaustion returns None without publishing or consuming a slot.
+  // Invalid input/turn is rejected; the carrier never waits for capacity.
+  std::optional<Handle> try_allocate_copy(Turn turn, std::span<const std::byte> bytes) {
+    std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
+    if (!lock.owns_lock()) throw std::logic_error("actor arena busy");
+    require_turn(turn);
+    if (bytes.empty() || bytes.size() > SlotBytes) throw std::out_of_range("slot length");
+    require_external_buffer(bytes.data(), bytes.size());
+    for (std::size_t i = 0; i < Slots; ++i) {
+      auto& s = slots_[i];
+      if (s.live || !s.generation) continue;
+      zero_bytes(s.data.data(), s.data.size());
+      std::memcpy(s.data.data(), bytes.data(), bytes.size());
+      s.length = bytes.size();
+      s.live = true;
+      return Handle{domain_, s.generation, i};
+    }
+    return std::nullopt;
+  }
   void write(Turn turn, Handle handle, std::span<const std::byte> bytes) {
     std::unique_lock<std::mutex> lock(mutex_, std::try_to_lock);
     if (!lock.owns_lock()) throw std::logic_error("actor arena busy");

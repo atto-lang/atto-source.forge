@@ -5,6 +5,16 @@
 using namespace atto::forge::scalar;
 
 int main() {
+  for (std::string_view source : {"rt fail", "rt\tfail", "rt\nfail",
+      "rt /* outer /* nested */ */ fail", "rt // comment\n fail",
+      "return 42; rt fail"}) {
+    const auto rejected = tokenize(source);
+    assert(rejected.error == LexError::removed_rt_fail);
+    assert(rejected.error_offset == source.find("rt"));
+  }
+  for (std::string_view source : {"// rt fail\n42", "/* rt fail /* nested */ */ 42",
+      "\"rt fail\"", "rt_failure", "fail", "rt + fail", "rt /* fail */ other"})
+    assert(tokenize(source).ok());
   const std::string source = "pub fnc main(): int { return -9223372036854775808 + 3 * (8/2)%7; }";
   auto l = tokenize(source);
   assert(l.ok());
@@ -37,7 +47,8 @@ int main() {
   assert(tokenize("// trailing comment without newline").ok());
   assert(tokenize("//" + std::string(max_source_bytes - 2, '/')).ok());
   assert(tokenize("/* */").tokens.size() == 1);
-  assert(!tokenize("fnc main(){return @;}").ok());
+  const auto sigil=tokenize("@ x");
+  assert(sigil.ok()&&sigil.tokens.front().kind==Kind::at&&sigil.tokens.front().offset==0);
   const std::string nul("1\0" "2", 3);
   auto bad = tokenize(std::string_view(nul));
   assert(bad.error == LexError::unsupported_byte && bad.error_offset == 1);

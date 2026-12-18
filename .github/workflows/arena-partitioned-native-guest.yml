@@ -1,0 +1,107 @@
+name: Forge partitioned native arena policy guest
+on:
+  pull_request:
+    paths: ['compiler/**','codegen/**','runtime/**','CMakeLists.txt','stdlib/policy/core/arena_limits.atto','stdlib/policy/alloc/arena_lifecycle.atto','tests/fixtures/arena-quota-lifecycle-guest.atto','.github/workflows/arena-partitioned-native-guest.yml']
+  push:
+    branches: [main, 'test/arena-partitioned-native-guest-20261203']
+    paths: ['compiler/**','codegen/**','runtime/**','CMakeLists.txt','stdlib/policy/core/arena_limits.atto','stdlib/policy/alloc/arena_lifecycle.atto','tests/fixtures/arena-quota-lifecycle-guest.atto','.github/workflows/arena-partitioned-native-guest.yml']
+permissions:
+  contents: read
+jobs:
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      SOURCE_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: source
+          persist-credentials: false
+      - name: Verify immutable source
+        run: |
+          set -euo pipefail
+          echo "SOURCE_TREE=$(git -C source rev-parse 'HEAD^{tree}')" >> "$GITHUB_ENV"
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git -C source hash-object stdlib/policy/core/arena_limits.atto)" = 5928e893a2ce1baadb0376a4ccb14f63249f77d4
+          test "$(git -C source hash-object stdlib/policy/alloc/arena_lifecycle.atto)" = e4795c6d4bd561be3d913cdc617d103d0e2828c8
+          test "$(git -C source hash-object tests/fixtures/arena-quota-lifecycle-guest.atto)" = 2b1eb28f07b792f2727abe9a5691849f024e304a
+          git -C source log -1 --format='SOURCE_HEAD_TREE %H %T'
+      - name: Build actual Forge compiler
+        run: |
+          set -euo pipefail
+          cmake -S source -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
+          cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
+          sha256sum "$RUNNER_TEMP/build/oresforge"
+      - name: Preserve monolithic budget denial and execute 56 separately compiled assertions
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/guest"
+          mkdir -p "$work"
+          cat source/stdlib/policy/core/arena_limits.atto source/stdlib/policy/alloc/arena_lifecycle.atto source/tests/fixtures/arena-quota-lifecycle-guest.atto > "$work/guest.atto"
+          test "$(grep -c 'then return [1-9][0-9]*; fi' source/tests/fixtures/arena-quota-lifecycle-guest.atto)" = 56
+          if "$RUNNER_TEMP/build/oresforge" emit-call-asm x86_64 "$work/guest.atto" > "$work/oversize.s" 2> "$work/oversize.err"; then echo 'oversized fixture unexpectedly admitted' >&2; exit 1; fi
+          grep -F 'callable AST node budget exceeded' "$work/oversize.err"
+          test ! -s "$work/oversize.s"
+          echo 'MONOLITHIC_BUDGET_DENIAL_PASS'
+          export WORK="$work"
+          node --input-type=module <<'JS'
+          import assert from 'node:assert/strict';
+          import {readFileSync,writeFileSync} from 'node:fs';
+          import {join} from 'node:path';
+          const base=readFileSync('source/stdlib/policy/core/arena_limits.atto','utf8')+readFileSync('source/stdlib/policy/alloc/arena_lifecycle.atto','utf8');
+          const original=readFileSync('source/tests/fixtures/arena-quota-lifecycle-guest.atto','utf8');
+          const rows=original.split('\n').filter(line=>/then return [1-9][0-9]*; fi/.test(line));
+          assert.equal(rows.length,56);
+          for(let i=0;i<rows.length;i++){
+            assert.ok(rows[i].endsWith('then return '+(i+1)+'; fi'));
+            writeFileSync(join(process.env.WORK,'case-'+(i+1)+'.atto'),base+'\npub fnc main(): int {\n'+rows[i]+'\n  return 100;\n}\n');
+          }
+          const negative=rows[0].replace('arena_end_offset(0, 0, 1, 0) != 0','arena_end_offset(0, 0, 1, 0) != 1');
+          assert.notEqual(negative,rows[0]);
+          writeFileSync(join(process.env.WORK,'negative.atto'),base+'\npub fnc main(): int {\n'+negative+'\n  return 100;\n}\n');
+          JS
+          cat > "$work/driver.c" <<'EOF'
+          #include <stdint.h>
+          #include <stdio.h>
+          #include <stdlib.h>
+          struct outcome { int64_t value; uint64_t tag, effect; };
+          extern void oresforge_entry_effect(struct outcome*);
+          int main(int argc,char **argv) {
+            if(argc!=2)return 2;
+            struct outcome o={-1,1,1};
+            oresforge_entry_effect(&o);
+            printf("value=%lld tag=%llu effect=%llu\n",(long long)o.value,(unsigned long long)o.tag,(unsigned long long)o.effect);
+            return o.value!=strtoll(argv[1],0,10)||o.tag||o.effect;
+          }
+          EOF
+          cd "$work"
+          total=0
+          for stem in $(printf 'case-%s ' $(seq 1 56)) negative; do
+            "$RUNNER_TEMP/build/oresforge" emit-call-asm x86_64 "$work/$stem.atto" > "$stem.s"
+            test -s "$stem.s"
+            expected=100
+            if [ "$stem" = negative ]; then expected=1; fi
+            for cc in gcc clang; do
+              "$cc" -c "$stem.s" -o "$stem-$cc.o"
+              test -z "$(nm -u "$stem-$cc.o")"
+              for opt in O0 O2; do
+                "$cc" -std=c11 -Wall -Wextra -Werror "-$opt" driver.c "$stem-$cc.o" -o "$stem-$cc-$opt"
+                "./$stem-$cc-$opt" "$expected"
+                echo "ARENA_GUEST_PASS variant=$stem toolchain=$cc driver=$opt expected=$expected"
+                total=$((total+1))
+              done
+            done
+          done
+          test "$total" = 228
+          echo 'ARENA_PARTITIONED_NATIVE_PASS assertions=56 positive_executions=224 negative_executions=4'
+          sha256sum case-*.atto case-*.s negative.atto negative.s
+      - name: Verify source unchanged
+        if: always()
+        run: |
+          set -euo pipefail
+          test "$(git -C source rev-parse HEAD)" = "$SOURCE_HEAD"
+          test "$(git -C source rev-parse 'HEAD^{tree}')" = "$SOURCE_TREE"
+          git -C source diff --exit-code HEAD --
+          git -C source log -1 --format='SOURCE_HEAD_TREE_AFTER %H %T'

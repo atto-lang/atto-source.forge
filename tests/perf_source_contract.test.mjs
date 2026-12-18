@@ -19,14 +19,17 @@ test('disabled clock path returns without monotonic clock access',()=>{
   assert.ok(duration.indexOf('if started_ns <= 0')>=0 && duration.indexOf('if started_ns <= 0')<duration.indexOf('process.monotonic_ns()'));
   assert.match(duration,/finished_ns < started_ns/);
 });
-test('sample decision guards signed domain before quotient multiplication',()=>{
- const sample=no_comments(perf).split('pub fnc should_sample')[1];
- const guard=/if\s+sample_key < 0 \|\| every_n < 1 \|\| every_n > 65536;\s*do\s*return false;\s*fi/;
- const quotient=/return\s+\(sample_key \/ every_n\) \* every_n == sample_key;/;
- assert.match(sample,guard);
- assert.match(sample,quotient);
- assert.ok(sample.search(guard)<sample.search(quotient));
- assert.doesNotMatch(sample,/%/);
+function verifySampleGuard(source) {
+ const sample=no_comments(source).split('pub fnc should_sample')[1];
+ assert.ok(sample, 'sampling function present');
+ const body=sample.match(/\{\s*if\s+sample_key < 0 \|\| every_n < 1 \|\| every_n > 65536;\s*do\s*return false;\s*fi\s*return \(sample_key \/ every_n\) \* every_n == sample_key;\s*\}/);
+ assert.ok(body, 'guard and early rejection precede quotient-product expression');
+}
+test('sample decision rejects negative keys and invalid divisors before division',()=>{
+ verifySampleGuard(perf);
+ assert.throws(()=>verifySampleGuard(perf.replace('every_n < 1 || ','')));
+ assert.throws(()=>verifySampleGuard(perf.replace('return false;','return true;')));
+ assert.throws(()=>verifySampleGuard(perf.replace('(sample_key / every_n) * every_n','sample_key % every_n')));
 });
 test('buffer is actor-owned and finite, saturating drop count',()=>{
  assert.match(alloc,/let mut Array<Event> events/);
