@@ -31,6 +31,7 @@ struct Machine {
 }
 
 class Parser {
+  friend class ProgramParser;
   std::string_view source;
   std::size_t pos = 0, start = 0;
   std::string_view token;
@@ -77,7 +78,7 @@ public:
     if (input.size() > 65536) reject("LIMIT",65536);
     next();
   }
-  Machine parse() {
+  Machine declaration() {
     expect("define");
     expect("state_machine");
     Machine m{identifier(),{},{}};
@@ -104,6 +105,10 @@ public:
       }
       m.states.push_back(std::move(s));
     }
+    return m;
+  }
+  Machine parse() {
+    auto m = declaration();
     if (!token.empty()) reject("TRAILING",start);
     return m;
   }
