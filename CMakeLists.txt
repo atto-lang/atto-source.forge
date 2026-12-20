@@ -111,6 +111,7 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux" AND
 endif()
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  add_test(NAME forge_machine_graph_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/shared/state_machine_v1/check.py" "$<TARGET_FILE:oresforge>")
   add_test(NAME forge_index_declarations_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_declarations_v1.py" "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   add_test(NAME forge_index_cfg_call_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_cfg_call_v1.py" "$<TARGET_FILE:oresforge>")
