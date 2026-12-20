@@ -11,6 +11,7 @@
 #include "compiler/index_declarations_v1.hpp"
 #include "compiler/index_cfg_v1.hpp"
 #include "compiler/source_input.hpp"
+#include "compiler/machine_cli_v1.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
 #include "compiler/alloc_experiment.hpp"
@@ -32,6 +33,8 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
+  if(argc>1 && std::string_view(argv[1])=="machine-graph-v1")
+    return oresforge::machine_graph_cli(argc,argv);
   if (argc>1 && std::string_view(argv[1])=="--permission-check=runtime") {
     if (argc!=4 || std::string_view(argv[2])!="--check" ||
         std::string_view(argv[3]).starts_with("-") ||
@@ -357,7 +360,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | machine-graph-v1 <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
