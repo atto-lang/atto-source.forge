@@ -347,6 +347,9 @@ POSITIVE = (
     ("result-match-wildcards", "fnc main(a:int):int{return match<int> trap! (84/a) over on Ok(_):int -> 42, on Err(_):int -> 7, end;}", ((2,42),(0,7))),
     ("result-match-lazy", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> n, on Err():int -> 1/0, end;}", ((42,42),(0,0))),
     ("result-match-nested", "fnc main(a:int):int{return match<int> Ok(a) over on Ok(n):int -> match<int> trap! (2/0) over on Ok(m):int -> m, on Err():int -> n+2, end, on Err():int -> 0, end;}", ((40,42),(0,2))),
+    ("closed-match-default-false", "fnc main(a:int):int{return match a eq 0 over on true -> 7, on _ -> 84/a end;}", ((0,7),(2,42))),
+    ("closed-match-default-true", "fnc main(a:int):int{return match a eq 0 over on false -> 84/a, on _ -> { val int x = 7; return x; } end;}", ((0,7),(2,42))),
+    ("closed-match-only-default", "fnc main(a:int):int{return match a eq 0 over on _ -> 42 end;}", ((0,42),(1,42))),
     ("closed-match-fixed-val-const", "fnc main(a:int):int{val int result = match a eq 0 over on true -> { val int local = 7; return local; } on false -> { const int local = 9; return local; } end; return result;}", ((0,7),(1,9),(-1,9))),
     ("closed-match-implicit-fixed", "fnc main():int{return match true over on true -> { int local = 40; return local+2; } on false -> { return 0; } end;}", ((42,),)),
     ("closed-match-fixed-const-lazy", "fnc main(a:int):int{return match a eq 0 over on true -> { const int local = 42; return local; } on false -> { const int local = 84/a; return local; } end;}", ((0,42),(2,42),(-2,-42))),
@@ -365,6 +368,7 @@ GUARD_FIXTURE_BLOBS = {
     "guard-canonical-scalar": "e2344e360ac643e25df7ca14eb01432929cecbe5",
 }
 TRAPS = (
+    ("closed-match-default-subject-fault", "fnc main(a:int):int{return match 1/a eq 0 over on _ -> 42 end;}", (0,), "i64 division by zero"),
     ("guard-nested-selected-overflow", "fnc main(x:int):int{guard x eq 1 {guard 9223372036854775807+x eq 0 {return 9;} return 7;} return 42;}", (2,), "i64 add overflow"),
     ("guard-nested-selected-divzero", "fnc main(x:int):int{guard x neq 0 {guard 1/x eq 0 {return 9;} return 7;} return 42;}", (0,), "i64 division by zero"),
     ("option-match-propagates-effect", "fnc value(a:int):Option<int>{return Some(84/a);} fnc main(a:int):int{return match<int> value(a) over on Some(n):int -> n, on None:int -> 42, end;}", (0,), "i64 division by zero"),
@@ -467,6 +471,10 @@ INVALID = (
     ("closed-match-const-nonint", "fnc main():int{return match true over on true -> { const bool local = true; return local; } on false -> 0 end;}", "unexpected token"),
     ("closed-match-const-wrong-init", "fnc main():int{return match true over on true -> { const int local = true; return local; } on false -> 0 end;}", "Boolean is not an int"),
     ("closed-match-const-duplicate", "fnc main():int{return match true over on true -> { const int local = 7; val int local = 9; return local; } on false -> 0 end;}", "invalid or duplicate match arm int local"),
+    ("closed-match-after-default", "fnc main():int{return match true over on _ -> 7, on true -> 42 end;}", "unreachable Boolean match arm"),
+    ("closed-match-after-cover", "fnc main():int{return match true over on false -> 7, on true -> 42, on _ -> 0 end;}", "unreachable Boolean match arm"),
+    ("closed-match-single-expression", "fnc main():int{return match true over on true -> 42 end;}", "nonexhaustive Boolean match"),
+    ("closed-match-default-type", "fnc main():int{return match true over on true -> 42, on _ -> false end;}", "Boolean is not an int"),
     ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
     ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
