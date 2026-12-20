@@ -1,0 +1,16 @@
+define state_machine Order as
+    initial state Pending { int cart; }
+    state Paid { int cart; int receipt; }
+    terminal state Shipped { int receipt; int tracking; }
+    terminal state Cancelled { int reason; }
+    transition Pending -> Paid;
+    transition Pending -> Cancelled;
+    transition Paid -> Shipped;
+end
+
+fnc main(cart:int, receipt:int, tracking:int):int {
+    const pending = Order.Pending(cart);
+    const paid = Order.Paid(take! pending, receipt);
+    const shipped = Order.Shipped(take! paid, tracking);
+    return shipped.receipt;
+}
