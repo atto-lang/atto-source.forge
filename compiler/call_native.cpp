@@ -579,9 +579,7 @@ class Parser {
     expect(";");
     return value;
   }
-  // Untyped surface is intentionally restricted to a statically Boolean
-  // subject and exactly the two exhaustive, unguarded literal arms. A
-  // verified If owns the subject once and both lazy integer result arms.
+  // Closed Boolean coverage. A wildcard owns exactly the remaining cases.
   // Existing explicit match<int> Option/Result syntax is unchanged.
   int closed_bool_match(std::size_t d) {
     depth(d);
@@ -589,24 +587,36 @@ class Parser {
     require_boolean(subject);
     expect("over");
     int yes=-1,no=-1;
-    for(int arm=0;arm<2;++arm) {
-      // A closed Boolean match ending before both literal arms is a
-      // coverage failure, not an incidental unexpected-token error.
-      if(take("end"))fail("nonexhaustive Boolean match");
+    while(yes<0 || no<0) {
+      if(token_.text=="end")fail("nonexhaustive Boolean match");
       expect("on");
-      bool positive=take("true");
-      if(!positive)expect("false");
-      int& target=positive?yes:no;
-      if(target>=0)fail("duplicate Boolean match arm");
+      const bool wildcard=take("_");
+      const bool positive=!wildcard && take("true");
+      if(!wildcard && !positive)expect("false");
+      if(!wildcard && (positive?yes:no)>=0)fail("duplicate Boolean match arm");
       expect("->");
       const bool block=take("{");
-      target=block?closed_int_match_arm(d+1):expr(d+1);
-      require_integer(target);
+      const int value=block?closed_int_match_arm(d+1):expr(d+1);
+      require_integer(value);
       if(block)expect("}");
-      if(!take(",") && !block && arm==0)expect(",");
+      if(wildcard) {
+        if(yes<0)yes=value;
+        if(no<0)no=value;
+      } else {
+        (positive?yes:no)=value;
+      }
+      if(!take(",") && !block && token_.text=="on" && (yes<0 || no<0))
+        fail("unexpected token");
     }
+    if(token_.text=="on")fail("unreachable Boolean match arm");
     expect("end");
-    if(yes<0||no<0)fail("nonexhaustive Boolean match");
+    if(yes==no) {
+      // A sole wildcard must still evaluate the subject once, including
+      // faults. Use the Boolean-local encoding and one owning continuation.
+      const int one=add(Kind::Constant,1), zero=add(Kind::Constant,0);
+      const int evaluated=add(Kind::Ternary,0,{}, {subject,one,zero});
+      return add(Kind::BindInt,0,{}, {evaluated,yes});
+    }
     return add(Kind::If,0,{}, {subject,yes,no});
   }
   std::int64_t matcher_literal() {
