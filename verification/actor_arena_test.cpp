@@ -157,6 +157,27 @@ int main() {
   migrating.end_turn(m1);
   migrating.retire();
 
+  // Carrier identities must be lifetime-scoped, stable while active and
+  // independent of thread scheduling or runtime thread-ID recycling.
+  using oresforge::runtime::detail::current_carrier_identity;
+  const auto primary_carrier = current_carrier_identity();
+  ensure(primary_carrier != 0 && current_carrier_identity() == primary_carrier);
+  std::vector<std::uint64_t> sequential_carriers;
+  sequential_carriers.reserve(512);
+  for (int i = 0; i < 512; ++i) {
+    std::uint64_t identity = 0;
+    std::thread carrier([&] {
+      identity = current_carrier_identity();
+      ensure(identity == current_carrier_identity());
+    });
+    carrier.join();
+    ensure(identity != 0 && identity != primary_carrier);
+    sequential_carriers.push_back(identity);
+  }
+  std::sort(sequential_carriers.begin(), sequential_carriers.end());
+  ensure(std::adjacent_find(sequential_carriers.begin(), sequential_carriers.end())
+         == sequential_carriers.end());
+
   // The actual runtime's saturating allocator must not wrap or reuse IDs.
   // Drive it with independent counters so global capability domains remain
   // untampered and production actor IDs are not exhausted by this test.
