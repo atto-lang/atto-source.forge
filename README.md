@@ -2,7 +2,16 @@
 
 # atto-source.forge
 
-Independent AttoLang execution engine with JIT, AOT, and native runtime infrastructure.
+## Guest execution requirements
+
+[Atto execution policy](https://github.com/atto-lang/atto-spec/pull/951) requires **full guest AOT** even during development and debugging. OresVM dispatches compiled entries. No Atto interpreter, first-use compilation or fallback is permitted. Reject unsupported paths before emitting executable code.
+
+JIT may only optimize existing compiled paths or instrument authorized side effects such as logs and traces. Sealed images forbid both forms of JIT. Test the same artifact with JIT disabled first. Compare results, errors, application effects and cleanup after enabling and removing optional probes. Qualify guest and process zero-GC separately.
+
+Compare the linked guest against optional optimizations under identical inputs. On a guard miss resume compiled code without replaying an effect. JIT-only experiments cannot qualify.
+
+
+Independent AttoLang execution engine targeting full guest AOT with optional optimization and instrumentation.
 
 ## Native backend design role
 
