@@ -2568,6 +2568,21 @@ if(ATTO_SQLITE_NATIVE_HOST_V1)
   add_subdirectory(runtime/sqlite-host)
 endif()
 
+# Bounded native typed AI decoder and request lifecycle: host-only, not
+# guest compilation or parity. Exercises include/atto/ai/typed_decode_v1.hpp
+# (262,381 assertions) including allocation-free decoding and bounded
+# lifecycle histories; see tests/typed_ai_native_v1_test.cpp.
+if(BUILD_TESTING)
+  add_executable(oresforge_typed_ai_native_v1_test tests/typed_ai_native_v1_test.cpp)
+  target_include_directories(oresforge_typed_ai_native_v1_test PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+  target_compile_features(oresforge_typed_ai_native_v1_test PRIVATE cxx_std_20)
+  if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(oresforge_typed_ai_native_v1_test PRIVATE -Wall -Wextra -Wconversion -Wpedantic -Werror)
+  endif()
+  add_test(NAME forge_typed_ai_native_v1_host_only COMMAND oresforge_typed_ai_native_v1_test)
+  set_tests_properties(forge_typed_ai_native_v1_host_only PROPERTIES TIMEOUT 60 LABELS "host-only;typed-ai")
+endif()
+
 # Finite positive ontology candidate: host verifier only, not guest lowering.
 if(BUILD_TESTING)
   add_executable(oresforge_ontology_typed_domains_v1_test tests/ontology_typed_domains_v1_test.cpp)
