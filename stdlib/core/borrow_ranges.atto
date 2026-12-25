@@ -1,4 +1,4 @@
-// forge-owned Atto core range/loan arithmetic policy.
+// Shared Atto core range and loan-slot arithmetic.
 // A bool from this file is NEVER an authenticated borrow or move permit.
 // The typed compiler checker must prove region provenance, owner identity,
 // liveness, loan duration, Copy/Send/Sync, relocation and suspend boundaries.
