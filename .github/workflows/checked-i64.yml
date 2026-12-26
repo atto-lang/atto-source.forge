@@ -19,6 +19,6 @@ jobs:
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
         run: test "$(git rev-parse HEAD)" = "$EXPECTED"
-      - run: cmake -S . -B build -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DATTO_FORGE_SANITIZERS=ON
+      - run: cmake -S . -B build -DCMAKE_C_COMPILER=${{ matrix.cxx == 'clang++' && 'clang' || 'gcc' }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} -DATTO_FORGE_SANITIZERS=ON
       - run: cmake --build build --parallel 2
       - run: ctest --test-dir build --output-on-failure
