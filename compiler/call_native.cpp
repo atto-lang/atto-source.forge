@@ -255,6 +255,17 @@ class Parser {
       if (writes) { expect("return"); expect(";"); }
       expect("}");
     }
+    // The shared AOT corpus qualifies overloaded names by source arity.
+    // Singletons use their canonical Owner.member target.
+    for (auto& [member,overloads] : families) {
+      if (overloads.size()!=1) continue;
+      auto& slot=overloads.begin()->second;
+      const int index=names_.at(slot.symbol);
+      names_.erase(slot.symbol);
+      slot.symbol=owner+"."+member;
+      names_.emplace(slot.symbol,index);
+      module_.functions.at(static_cast<std::size_t>(index)).name=slot.symbol;
+    }
     expect("pub"); expect("fnc"); expect("main"); expect("("); expect(")");
     expect(":"); expect("int"); expect("{");
     function("main");
