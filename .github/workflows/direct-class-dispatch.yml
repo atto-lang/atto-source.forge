@@ -1,0 +1,28 @@
+name: Forge direct class native regression
+on:
+  pull_request:
+    paths:
+      - compiler/call_native.cpp
+      - compiler/call_native.hpp
+      - verification/direct_class_dispatch.py
+      - .github/workflows/direct-class-dispatch.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Check exact revision and run interpreter and native guests
+        env:
+          EXPECTED: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          git rev-parse 'HEAD^{tree}'
+          python3 verification/direct_class_dispatch.py
