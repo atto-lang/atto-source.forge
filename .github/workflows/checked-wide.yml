@@ -1,0 +1,26 @@
+name: Checked wide arithmetic primitives
+on:
+  pull_request:
+    paths:
+      - 'include/atto/checked_wide.h'
+      - 'verification/checked_wide*'
+      - '.github/workflows/checked-wide.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: C11 and C++17 sanitized differential tests
+        run: python3 verification/checked_wide.py
+      - name: Cross-compiled differential tests
+        run: |
+          python3 -m venv "$RUNNER_TEMP/wide"
+          "$RUNNER_TEMP/wide/bin/pip" install ziglang==0.17.1 unicorn==2.1.4 pyelftools==0.33
+          "$RUNNER_TEMP/wide/bin/python" verification/checked_wide_cross.py
