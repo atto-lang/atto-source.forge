@@ -27,6 +27,7 @@ jobs:
       - name: Exact combined compiler and compact guests
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cxx == 'clang++' && 'clang' || 'gcc' }}
           CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail

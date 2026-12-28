@@ -27,6 +27,7 @@ jobs:
       - name: Exact native guarded entry and envelope regressions
         env:
           EXPECTED: ${{ github.event.pull_request.head.sha }}
+          CC: ${{ matrix.cxx == 'clang++' && 'clang' || 'gcc' }}
           CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail

@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
       - name: Native separate objects and existing linked-session regression
         env:
+          CC: ${{ matrix.cxx == 'clang++' && 'clang' || 'gcc' }}
           CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail

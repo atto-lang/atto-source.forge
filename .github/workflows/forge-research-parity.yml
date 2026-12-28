@@ -23,6 +23,7 @@ jobs:
           persist-credentials: false
       - name: Native continuation traces and histories
         env:
+          CC: ${{ matrix.cxx == 'clang++' && 'clang' || 'gcc' }}
           CXX: ${{ matrix.cxx }}
         run: |
           set -euo pipefail
