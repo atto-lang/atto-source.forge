@@ -2,6 +2,7 @@
 from pathlib import Path
 import platform
 import re
+import random
 import subprocess
 import tempfile
 
@@ -55,11 +56,70 @@ def check(work):
         return subprocess.run(["./bridge"], cwd=work, text=True, timeout=10,
                               capture_output=True, input=source)
 
+    # Deterministic differential check against separate Python field arrays.
+    rng = random.Random(1339)
+    for case in range(150):
+        count, instances = rng.randint(1, 7), rng.randint(1, 4)
+        initial = [rng.randint(-50, 50) for _ in range(count)]
+        state = [initial.copy() for _ in range(instances)]
+        dst, src, read = [rng.randrange(count) for _ in range(3)]
+        program = ["define class Cell as"]
+        program.extend(f"let int f{i}={v};" for i, v in enumerate(initial))
+        program.extend([
+            f"pub change(mut self)(int a):void{{self.f{dst}=self.f{src}+a;return;}}",
+            f"pub get():int{{return self.f{read};}}",
+            "end pub fnc main():int{",
+        ])
+        program.extend(f"let mut Cell c{i}=new Cell();" for i in range(instances))
+        for _ in range(rng.randint(1, 8)):
+            obj, delta = rng.randrange(instances), rng.randint(-99, 99)
+            state[obj][dst] = state[obj][src] + delta
+            program.append(f"c{obj}.change({delta});")
+        obj = rng.randrange(instances)
+        program.append(f"return c{obj}.get();}}")
+        result = compile_guest(" ".join(program))
+        require(result.returncode == 0 and result.stderr.splitlines()[:1] ==
+                [str(state[obj][read])] and result.stdout,
+                f"random case {case}: {program!r} {result.stderr!r}")
+    print("150 seeded interpreter comparisons passed")
+
     counter = CASES["direct-counter"]
     overload = CASES["direct-overload"]
     reverse = overload.replace("  pub read():int{return self.value;}\n", "").replace(
         "\nend", "\n  pub read():int{return self.value;}\nend")
+    pair = """define class Pair as
+  let int z=10;
+  let int a=2;
+  pub bump(mut self)(int n):void{self.a=self.a+self.z+n;return;}
+  pub sum():int{return self.z+self.a;}
+end
+pub fnc main():int{
+  let mut Pair x=new Pair();
+  let mut Pair y=new Pair();
+  x.bump(1);
+  y.bump(5);
+  x.bump(2);
+  return x.sum()+y.sum();
+}
+"""
+    # x=(10,25), y=(10,17). Swap declaration order without changing meaning.
+    reordered = pair.replace("let int z=10;\n  let int a=2;", "let int a=2; let int z=10;")
+    wide = pair.replace("let int z=10;", "let int z=10; let int u=1; let int v=2; let int w=3;")
+    mixed = pair.replace("let mut Pair y", "let Pair y").replace("y.bump(5);", "")
+    # Keep source arity at one while filling every internal argument slot.
+    full = wide.replace("let int w=3;", "let int w=3; let int d=4; let int e=5;")
+    four = pair.replace("x.bump(1);", "let Pair u=new Pair(); let Pair v=new Pair(); x.bump(1);")
     for source, expected, slots in [
+        (full, 62, [0, 0, 0, 1, 1]),
+        (four.replace("x.sum()+y.sum()", "u.sum()+v.sum()"), 24, [0, 0, 0, 1, 1]),
+        (pair.replace("return self.z+self.a;", "return self.z;"), 20, [0, 0, 0, 1, 1]),
+        (pair.replace("return self.z+self.a;", "return self.a;"), 42, [0, 0, 0, 1, 1]),
+        (pair, 62, [0, 0, 0, 1, 1]),
+        (reordered, 62, [0, 0, 0, 1, 1]),
+        (wide, 62, [0, 0, 0, 1, 1]),
+        (mixed, 47, [0, 0, 1, 1]),
+        (pair.replace("x.sum()+y.sum()", "x.sum()"), 35, [0, 0, 0, 1]),
+        (pair.replace("x.sum()+y.sum()", "y.sum()"), 27, [0, 0, 0, 1]),
         (reverse, 42, [1, 0]),
         (counter, 42, [1, 0]),
         (overload, 42, [0, 1]),
@@ -69,6 +129,8 @@ def check(work):
     ]:
         result = compile_guest(source)
         targets = ["Counter.add"] * (len(slots)-1) + ["Counter.read"]
+        if "class Pair" in source:
+            targets = ["Pair.bump" if slot == 0 else "Pair.sum" for slot in slots]
         if "class ValueCell" in source:
             name = "inspect" if "inspect" in source else "read"
             targets = [f"ValueCell.{name}$arity{i}" for i in (0, 1)]
@@ -86,12 +148,23 @@ def check(work):
             require(value == f"{expected}\n", f"host {opt}: {value!r}")
             print(slots, opt, value.strip())
 
+    require(reordered != pair, "field order control did not change source")
     for source, diagnostic in [
+        (full.replace("let int z", "let int extra=0; let int z"), "method parameter budget exceeded"),
+        (pair.replace("let int a", "let int z"), "duplicate field"),
+        (pair.replace("Pair y=", "Pair x="), "duplicate receiver"),
+        (pair.replace("y.bump", "other.bump"), "unknown receiver"),
+        (pair.replace("let mut Pair y", "let Pair y"), "immutable receiver"),
+        (pair.replace("self.z+n", "self.unknown+n"), "unknown field"),
+        (pair.replace("bump(5)", "bump()"), "wrong-arity"),
+        (pair.replace("pub sum()", "pub z()"), "field-method collision"),
+        (pair.replace("let int a=2;", "".join(f"let int f{i}=0;" for i in range(8))), "class field budget exceeded"),
+        (pair.replace("x.bump(1);", "".join(f"let Pair obj{i}=new Pair();" for i in range(3))), "class receiver budget exceeded"),
         (CASES["reject-private-access"], "private-access"),
         (CASES["reject-wrong-arity"], "wrong-arity"),
         (CASES["reject-missing-method"], "unknown-method"),
         (CASES["reject-duplicate-slot"], "duplicate-slot"),
-        (counter.replace("self.value=self.value+n", "self.value=self.other+n"), "unexpected token"),
+        (counter.replace("self.value=self.value+n", "self.value=self.other+n"), "unknown field"),
         (counter.replace("int n", "int n,int n"), "duplicate parameter"),
         (counter.replace("c.add(2);", "c.add(true);"), "matcher requires signed i64 literal"),
         (counter.replace("let mut", "let"), "immutable receiver"),
