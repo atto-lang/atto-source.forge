@@ -105,7 +105,23 @@ int main() {
     tags = [0, 1, 0, -1, 1 << 32, -(1 << 63), (1 << 63)-1, 0]
     wide = dynamic.replace("let int seed", "".join(
         f"let int f{i}={i};" for i in range(6)) + "let int seed")
-    for source, key, yes, no, count in [
+    keys = [0, -1, 1 << 32, 1, 23, -42, (1 << 63)-1]
+    tags.extend([23, -42, 999, 0, 1 << 32])
+    children = "".join(
+        f"define class C{i} extends Base as pub read(int n):int{{return n+{i};}} end "
+        for i in range(8))
+    chain = "".join(f"tag eq {key} ? new C{i}() : " for i, key in enumerate(keys))
+    eight = wide.replace("pub fnc main", children + "pub fnc main").replace(
+        "tag eq 0 ? new Left() : new Right()", chain + "new C7()")
+    triple = dynamic.replace("new Right()", "tag eq -1 ? new Base() : new Right()")
+    cases = [
+        (eight, {key: 12+i for i, key in enumerate(keys)}, 19, 1, 8),
+        (triple, {0: 22, -1: 17}, 32, 1, 3),
+        (triple.replace("eq -1", "eq 0"), {0: 22}, 32, 1, 3),
+        (triple.replace("new Base()", "new Left()").replace("new Right()", "new Left()"),
+         {}, 22, 0, 3),
+    ]
+    cases.extend((source, {key: yes}, no, count, 2) for source, key, yes, no, count in [
         (dynamic, 0, 22, 32, 1),
         (wide, 0, 22, 32, 1),
         (dynamic.replace("tag eq 0", "tag == -1"), -1, 22, 32, 1),
@@ -113,8 +129,9 @@ int main() {
         (dynamic.replace("new Right()", "new Left()"), 0, 22, 22, 0),
         (dynamic.replace("x.read()+", "x.read(1)+"), 0, 28, 48, 2),
         (dynamic.replace("n+20", "n+9223372036854775807"), 0, 22, "error 65537", 1),
-    ]:
-        expected = [str(yes if tag == key else no) for tag in tags]
+    ])
+    for source, outcomes, default, count, width in cases:
+        expected = [str(outcomes.get(tag, default)) for tag in tags]
         result = subprocess.run(["./bridge", *map(str, tags)], cwd=work, text=True,
                                 input=source, capture_output=True, timeout=10)
         require(result.returncode == 0 and result.stderr.splitlines() == expected, result.stderr)
@@ -122,7 +139,7 @@ int main() {
                 len(re.findall(r"^\.Lores_vslot_\d+:$", result.stdout, re.M)) == count,
                 "incorrect dynamic site count")
         labels = re.findall(r"\.long (\.Lores_fn_\d+) - \.Lores_vslot_", result.stdout)
-        require(len(labels) == 2 * count and
+        require(len(labels) == width * count and
                 all(label + ":\n  endbr64\n" in result.stdout for label in labels),
                 "missing indirect branch landing instruction")
         (work / "runtime.s").write_text(result.stdout)
@@ -295,6 +312,10 @@ pub fnc main():int{
 
     require(reordered != pair, "field order control did not change source")
     for source, diagnostic in [
+        (eight.replace("new C7()", "tag eq 9 ? new Base() : new C7()"),
+         "receiver choice budget exceeded"),
+        (eight.replace("new C6()", "new Missing()"), "incompatible receiver"),
+        (triple.replace("new Right()", ""), "unexpected token"),
         (dynamic.replace("x.read(7)", "x.extra()"), "unknown-method"),
         (dynamic.replace("new Right()", "new Missing()"), "incompatible receiver"),
         (dynamic.replace("tag eq 0", "other eq 0"), "unexpected token"),
