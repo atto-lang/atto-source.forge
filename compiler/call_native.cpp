@@ -319,14 +319,19 @@ class Parser {
       }
       tables.emplace(child,std::move(effective));
     }
-    expect("pub"); expect("fnc"); expect("main"); expect("("); expect(")");
-    expect(":"); expect("int"); expect("{");
+    expect("pub"); expect("fnc"); expect("main"); expect("(");
+    std::string selector;
+    if (take("int")) selector=name();
+    expect(")"); expect(":"); expect("int"); expect("{");
     function("main");
+    if (!selector.empty()) current_->parameters.push_back(selector);
     current_->source_public=true;
     struct Receiver {
       bool writable;
       const Table& declared;
-      const Table& concrete;
+      const Table& first;
+      const Table& second;
+      std::int64_t key;
       std::vector<int> values;
     };
     std::map<std::string,Receiver> locals;
@@ -337,13 +342,29 @@ class Parser {
       const bool writable=take("mut");
       const auto declared=name();
       const auto local=name();
-      expect("="); expect("new");
-      const auto concrete=name();
-      if (!tables.contains(declared) || !tables.contains(concrete) ||
-          (declared!=owner && declared!=concrete)) fail("incompatible receiver");
-      expect("("); expect(")"); expect(";");
+      if (local==selector) fail("receiver shadows selector");
+      expect("=");
+      auto allocation=[&]() -> const Table& {
+        expect("new");
+        const auto concrete=name();
+        if (!tables.contains(declared) || !tables.contains(concrete) ||
+            (declared!=owner && declared!=concrete)) fail("incompatible receiver");
+        expect("("); expect(")");
+        return tables.at(concrete);
+      };
+      const bool choice=!selector.empty() && take(selector);
+      std::int64_t key=0;
+      if (choice) {
+        if (!take("eq")) expect("==");
+        key=matcher_literal();
+        expect("?");
+      }
+      const auto& first=allocation();
+      if (choice) expect(":");
+      const auto& second=choice?allocation():first;
+      expect(";");
       auto [entry,inserted]=locals.emplace(local,
-          Receiver{writable,tables.at(declared),tables.at(concrete),{}});
+          Receiver{writable,tables.at(declared),first,second,key,{}});
       if (!inserted) fail("duplicate receiver");
       for (const auto value : initial) {
         states.push_back(add(Kind::Constant,value));
@@ -372,12 +393,29 @@ class Parser {
       const auto slot=family->second.find(args.size()-fields.size());
       if (slot==family->second.end()) fail("wrong-arity");
       if (!slot->second.visible) fail("private-access");
-      // Each local has exactly one proven allocation and cannot be reassigned.
-      // Devirtualize only after lexical overload and visibility checks.
-      const auto& target=receiver.concrete.at(member).at(slot->first);
+      const auto& target=receiver.first.at(member).at(slot->first);
+      const auto& other=receiver.second.at(member).at(slot->first);
+      if (target.write_index!=other.write_index) fail("inconsistent receiver mutation");
       if (target.write_index && !receiver.writable) fail("immutable receiver");
       if (target.write_index.has_value()!=statement) fail("unsupported method result context");
-      const int call=add(Kind::Call,0,target.symbol,std::move(args));
+      int call;
+      if (target.symbol==other.symbol) {
+        call=add(Kind::Call,0,target.symbol,std::move(args));
+      } else {
+        // Only immutable entry comparisons and pure literal/field arguments
+        // are admitted. Keep the two lazy call trees independently owned.
+        const int input=add(Kind::Parameter,0);
+        const int key=add(Kind::Constant,receiver.key);
+        const int condition=add(Kind::Equal,0,{}, {input,key});
+        std::vector<int> copies;
+        for (const int id : args) {
+          const auto& leaf=current_->nodes.at(static_cast<std::size_t>(id));
+          copies.push_back(add(leaf.kind,leaf.value));
+        }
+        const int yes=add(Kind::Call,0,target.symbol,std::move(args));
+        const int no=add(Kind::Call,0,other.symbol,std::move(copies));
+        call=add(Kind::If,0,{}, {condition,yes,no});
+      }
       if (target.write_index) receiver.values.at(*target.write_index)=call;
       return call;
     };
@@ -1999,7 +2037,24 @@ struct Native {
   std::string parameter_slot(int id) const {
     return "-"+std::to_string(8u*(static_cast<std::size_t>(id)+1u))+"(%rbp)";
   }
-  void emit_node(const Function& fn,int index) {
+  // Restrict table lowering to two verified method calls with identical,
+  // positional, side-effect-free inputs. Other branches stay lazy.
+  bool closed_pair(const Function& fn,const Node& a,const Node& b) const {
+    if (partitioned || a.kind!=Kind::Call || b.kind!=Kind::Call ||
+        a.name.find('.')==std::string::npos || b.name.find('.')==std::string::npos ||
+        !a.actual_labels.empty() || !b.actual_labels.empty() ||
+        !a.formal_sources.empty() || !b.formal_sources.empty() ||
+        !a.trailing_immediates.empty() || !b.trailing_immediates.empty() ||
+        a.children.size()!=b.children.size()) return false;
+    for (std::size_t i=0;i<a.children.size();++i) {
+      const auto& x=fn.nodes.at(static_cast<std::size_t>(a.children[i]));
+      const auto& y=fn.nodes.at(static_cast<std::size_t>(b.children[i]));
+      if ((x.kind!=Kind::IntLocal && x.kind!=Kind::Constant) ||
+          x.kind!=y.kind || x.value!=y.value) return false;
+    }
+    return true;
+  }
+  void emit_node(const Function& fn,int index,int selector_slot=-1,int alternate=-1) {
     const auto& n=fn.nodes.at(static_cast<std::size_t>(index));
     if(n.kind==Kind::Constant||n.kind==Kind::Boolean) {
       out<<"  movabsq $"<<n.value<<", %rax\n";
@@ -2098,12 +2153,18 @@ struct Native {
     } else if(n.kind==Kind::If||n.kind==Kind::BoolIf||n.kind==Kind::Ternary||n.kind==Kind::OptionIf) {
       const auto tag=label++;
       emit_node(fn,n.children[0]);
-      out<<"  cmpq $0, %rax\n  je .Lores_else_"<<tag<<"\n";
-      emit_node(fn,n.children[1]);
-      out<<"  jmp .Lores_end_"<<tag<<"\n"
-         <<".Lores_else_"<<tag<<":\n";
-      emit_node(fn,n.children[2]);
-      out<<".Lores_end_"<<tag<<":\n";
+      const auto& yes=fn.nodes.at(static_cast<std::size_t>(n.children[1]));
+      const auto& no=fn.nodes.at(static_cast<std::size_t>(n.children[2]));
+      if (n.kind==Kind::If && closed_pair(fn,yes,no)) {
+        emit_node(fn,n.children[1],n.children[0],no.callee);
+      } else {
+        out<<"  cmpq $0, %rax\n  je .Lores_else_"<<tag<<"\n";
+        emit_node(fn,n.children[1]);
+        out<<"  jmp .Lores_end_"<<tag<<"\n"
+           <<".Lores_else_"<<tag<<":\n";
+        emit_node(fn,n.children[2]);
+        out<<".Lores_end_"<<tag<<":\n";
+      }
     } else if(n.kind==Kind::Call||n.kind==Kind::ResultCall||n.kind==Kind::OptionCall||n.kind==Kind::BoolCall) {
       for (int child:n.children)emit_node(fn,child);
       // All expressions were evaluated before touching outgoing stack slots.
@@ -2124,9 +2185,19 @@ struct Native {
       }
       for (std::size_t i=0;i<std::min(count,kEntryArgs);++i)
         load_actual(i,argument_reg(i));
-      out<<"  movq -72(%rbp), %r8\n"
-         <<"  addq $1, %r8\n"
-         <<"  call "<<symbol(static_cast<std::size_t>(n.callee))<<"\n";
+      out<<"  movq -72(%rbp), %r8\n  addq $1, %r8\n";
+      const auto primary=symbol(static_cast<std::size_t>(n.callee));
+      if (alternate<0) {
+        out<<"  call "<<primary<<"\n";
+      } else {
+        const auto table=".Lores_vslot_"+std::to_string(label++);
+        out<<"  .pushsection .rodata\n  .p2align 2\n"<<table<<":\n"
+           <<"  .long "<<symbol(static_cast<std::size_t>(alternate))<<" - "<<table<<"\n"
+           <<"  .long "<<primary<<" - "<<table<<"\n  .popsection\n"
+           <<"  cmpq $0, "<<value_slot(selector_slot)<<"\n  setne %al\n  movzbq %al, %rax\n"
+           <<"  leaq "<<table<<"(%rip), %r11\n  movslq (%r11,%rax,4), %rax\n"
+           <<"  addq %r11, %rax\n  call *%rax\n";
+      }
       if(stack_bytes)out<<"  addq $"<<stack_bytes<<", %rsp\n";
       out<<"  testq %r9, %r9\n  jne "<<effect_target<<"\n";
       if(n.kind==Kind::ResultCall)
@@ -2242,8 +2313,10 @@ struct Native {
       const std::size_t slots=kInternalArgs+1u+fn.nodes.size();
       const std::size_t bytes=((slots*8u+15u)/16u)*16u;
       if(partitioned)out<<".globl "<<symbol(i)<<"\n.hidden "<<symbol(i)<<"\n.type "<<symbol(i)<<", @function\n";
-      out<<symbol(i)<<":\n"
-         <<"  cmpq $"<<kMaxStackDepth<<", %r8\n"
+      out<<symbol(i)<<":\n";
+      // Class implementations can be indirect targets on CET/IBT hosts.
+      if (!partitioned && fn.name.find('.')!=std::string::npos) out<<"  endbr64\n";
+      out<<"  cmpq $"<<kMaxStackDepth<<", %r8\n"
          <<"  jae .Lores_depth\n"
          <<"  pushq %rbp\n  movq %rsp, %rbp\n"
          <<"  subq $"<<bytes<<", %rsp\n";

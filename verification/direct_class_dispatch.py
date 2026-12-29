@@ -12,15 +12,25 @@ BRIDGE = r'''
 #include "compiler/call_native.hpp"
 #include <iostream>
 #include <iterator>
-int main() {
+int main(int argc, char** argv) {
     try {
         std::string source{std::istreambuf_iterator<char>(std::cin), {}};
         auto module = oresforge::calls::parse(source);
         oresforge::calls::verify(module);
-        std::cerr << oresforge::calls::interpret(module, {}) << "\n";
-        for (const auto& node : module.functions.at(module.entry).nodes) {
-            if (node.kind == oresforge::calls::Kind::Call)
-                std::cerr << module.functions.at(node.callee).name << "\n";
+        for (int i=1; i<argc; ++i) {
+            std::int64_t tag=std::stoll(argv[i]);
+            auto result=oresforge::calls::interpret_effect(module,{&tag,1});
+            if (result.effect!=oresforge::calls::ArithmeticStatus::Ok)
+                std::cerr << "error " << static_cast<std::uint64_t>(result.effect);
+            else std::cerr << result.value;
+            std::cerr << "\n";
+        }
+        if (argc==1) {
+            std::cerr << oresforge::calls::interpret(module, {}) << "\n";
+            for (const auto& node : module.functions.at(module.entry).nodes) {
+                if (node.kind == oresforge::calls::Kind::Call)
+                    std::cerr << module.functions.at(node.callee).name << "\n";
+            }
         }
         std::cout << oresforge::calls::emit_asm(module, oresforge::Arch::X86_64);
     } catch (const std::exception& e) {
@@ -56,6 +66,72 @@ def check(work):
     def compile_guest(source):
         return subprocess.run(["./bridge"], cwd=work, text=True, timeout=10,
                               capture_output=True, input=source)
+
+    dynamic = """define class Base as
+  let int seed=3;
+  pub read():int{return self.seed;}
+  pub read(int n):int{return self.seed+n;}
+  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}
+end
+define class Left extends Base as
+  pub read(int n):int{return n+10;}
+  pub extra():int{return 99;}
+end
+define class Right extends Base as
+  pub read(int n):int{return n+20;}
+end
+pub fnc main(int tag):int{
+  let mut Base x=tag eq 0 ? new Left() : new Right();
+  x.bump(2);
+  return x.read()+x.read(7);
+}
+"""
+    # One binary per source. Repeatedly change receiver on the very same site.
+    (work / "runtime.cpp").write_text(r"""
+#include <cstdint>
+#include <iostream>
+struct Result { std::int64_t value; std::uint64_t status; };
+extern "C" Result oresforge_entry_checked(std::int64_t);
+int main() {
+    std::int64_t tag;
+    while (std::cin >> tag) {
+        auto result = oresforge_entry_checked(tag);
+        if (result.status) std::cout << "error " << result.status;
+        else std::cout << result.value;
+        std::cout << "\n";
+    }
+}
+""")
+    tags = [0, 1, 0, -1, 1 << 32, -(1 << 63), (1 << 63)-1, 0]
+    wide = dynamic.replace("let int seed", "".join(
+        f"let int f{i}={i};" for i in range(6)) + "let int seed")
+    for source, key, yes, no, count in [
+        (dynamic, 0, 22, 32, 1),
+        (wide, 0, 22, 32, 1),
+        (dynamic.replace("tag eq 0", "tag == -1"), -1, 22, 32, 1),
+        (dynamic.replace("new Right()", "new Base()"), 0, 22, 17, 1),
+        (dynamic.replace("new Right()", "new Left()"), 0, 22, 22, 0),
+        (dynamic.replace("x.read()+", "x.read(1)+"), 0, 28, 48, 2),
+        (dynamic.replace("n+20", "n+9223372036854775807"), 0, 22, "error 65537", 1),
+    ]:
+        expected = [str(yes if tag == key else no) for tag in tags]
+        result = subprocess.run(["./bridge", *map(str, tags)], cwd=work, text=True,
+                                input=source, capture_output=True, timeout=10)
+        require(result.returncode == 0 and result.stderr.splitlines() == expected, result.stderr)
+        require(result.stdout.count("call *%rax") == count and
+                len(re.findall(r"^\.Lores_vslot_\d+:$", result.stdout, re.M)) == count,
+                "incorrect dynamic site count")
+        labels = re.findall(r"\.long (\.Lores_fn_\d+) - \.Lores_vslot_", result.stdout)
+        require(len(labels) == 2 * count and
+                all(label + ":\n  endbr64\n" in result.stdout for label in labels),
+                "missing indirect branch landing instruction")
+        (work / "runtime.s").write_text(result.stdout)
+        subprocess.run(["g++", "-O2", "-fPIE", "-pie", "-Wl,-z,text", "runtime.cpp",
+                        "runtime.s", "-o", "runtime"], cwd=work, check=True, timeout=30)
+        native = subprocess.run(["./runtime"], cwd=work, text=True, capture_output=True,
+                                input=" ".join(map(str, tags)), timeout=10, check=True)
+        require(native.stdout.splitlines() == expected, native.stdout)
+        print("runtime dispatch", count, expected)
 
     # Deterministic differential check against separate Python field arrays.
     rng = random.Random(1339)
@@ -219,6 +295,11 @@ pub fnc main():int{
 
     require(reordered != pair, "field order control did not change source")
     for source, diagnostic in [
+        (dynamic.replace("x.read(7)", "x.extra()"), "unknown-method"),
+        (dynamic.replace("new Right()", "new Missing()"), "incompatible receiver"),
+        (dynamic.replace("tag eq 0", "other eq 0"), "unexpected token"),
+        (dynamic.replace("Base x=", "Base tag="), "receiver shadows selector"),
+        (dynamic.replace("Base x=", "Left x="), "incompatible receiver"),
         (concrete.replace("let First x", "let Base x"), "wrong-arity"),
         (hierarchy.replace("x.pick()", "x.extra()"), "unknown-method"),
         (hierarchy.replace("let Base x", "let Second x"), "incompatible receiver"),
