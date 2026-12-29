@@ -1,5 +1,6 @@
 """Linux x86-64 Forge direct class regression. Run with python3 verification/direct_class_dispatch.py."""
 from pathlib import Path
+from itertools import product
 import platform
 import re
 import random
@@ -83,6 +84,40 @@ def check(work):
                 f"random case {case}: {program!r} {result.stderr!r}")
     print("150 seeded interpreter comparisons passed")
 
+    # Independent bit masks cover both arities, shadowing, sibling overload
+    # retention, unknown names, and mismatched construction types.
+    def methods(mask, value):
+        return "".join(
+            f"pub read({args}):int{{return {value+i};}}"
+            for i, args in enumerate(["", "int n"]) if mask & (1 << i))
+
+    types = ("Base", "Child")
+    for base, child, arity, declared, actual in product(range(4), range(4), range(2), types, types):
+        arg = "1" if arity else ""
+        source = (f"define class Base as {methods(base, 10)} end "
+                  f"define class Child extends Base as {methods(child, 20)} end "
+                  f"pub fnc main():int{{let {declared} x=new {actual}();return x.read({arg});}}")
+        result = compile_guest(source)
+        visible = base if declared == "Base" else base | child
+        if declared == "Child" and actual == "Base":
+            error = "incompatible receiver"
+        elif not visible:
+            error = "unknown-method"
+        elif not visible & (1 << arity):
+            error = "wrong-arity"
+        else:
+            override = actual == "Child" and child & (1 << arity)
+            value = (20 if override else 10) + arity
+            target = "Child.read" if override else "Base.read"
+            if override or base == 3:
+                target += f"$arity{arity}"
+            require(result.returncode == 0 and result.stdout and
+                    result.stderr.splitlines() == [str(value), target], source + result.stderr)
+            continue
+        require(result.returncode == 2 and not result.stdout and
+                result.stderr.startswith(error + " at byte "), source + result.stderr)
+    print("128 closed hierarchy comparisons passed")
+
     counter = CASES["direct-counter"]
     overload = CASES["direct-overload"]
     reverse = overload.replace("  pub read():int{return self.value;}\n", "").replace(
@@ -109,7 +144,36 @@ pub fnc main():int{
     # Keep source arity at one while filling every internal argument slot.
     full = wide.replace("let int w=3;", "let int w=3; let int d=4; let int e=5;")
     four = pair.replace("x.bump(1);", "let Pair u=new Pair(); let Pair v=new Pair(); x.bump(1);")
+    hierarchy = """define class Base as
+  pub pick():int{return 2;}
+  pub pick(int n):int{return n+3;}
+end
+define class First extends Base as
+  pub pick():int{return 10;}
+  pub pick(int a,int b):int{return a+b;}
+  pub extra():int{return 9;}
+end
+define class Second extends Base as
+  pub pick(int n):int{return n+20;}
+end
+pub fnc main():int{
+  let Base x=new First();
+  let Base y=new Second();
+  let Base z=new Base();
+  return x.pick()+x.pick(1)+y.pick()+y.pick(2)+z.pick(1);
+}
+"""
+    # Construction order and method arity must not leak across siblings.
+    concrete = hierarchy.replace("let Base x", "let First x").replace(
+        "x.pick()+x.pick(1)+y.pick()+y.pick(2)+z.pick(1)", "x.pick(21,12)+x.extra()")
+    inherited = counter.replace("pub fnc main", "define class Child extends Counter as end pub fnc main").replace(
+        "new Counter()", "new Child()")
     for source, expected, slots in [
+        (hierarchy, 42, [2, 1, 0, 5, 1]),
+        (concrete, 42, [3, 4]),
+        (inherited, 42, [1, 0]),
+        (hierarchy.replace("new First()", "new Base()"), 34, [0, 1, 0, 5, 1]),
+        (hierarchy.replace("new Second()", "new First()"), 33, [2, 1, 2, 1, 1]),
         (full, 62, [0, 0, 0, 1, 1]),
         (four.replace("x.sum()+y.sum()", "u.sum()+v.sum()"), 24, [0, 0, 0, 1, 1]),
         (pair.replace("return self.z+self.a;", "return self.z;"), 20, [0, 0, 0, 1, 1]),
@@ -129,6 +193,10 @@ pub fnc main():int{
     ]:
         result = compile_guest(source)
         targets = ["Counter.add"] * (len(slots)-1) + ["Counter.read"]
+        if "class Base" in source:
+            symbols = ["Base.pick$arity0", "Base.pick$arity1", "First.pick$arity0",
+                       "First.pick$arity2", "First.extra$arity0", "Second.pick$arity1"]
+            targets = [symbols[index] for index in slots]
         if "class Pair" in source:
             targets = ["Pair.bump" if slot == 0 else "Pair.sum" for slot in slots]
         if "class ValueCell" in source:
@@ -136,8 +204,9 @@ pub fnc main():int{
             targets = [f"ValueCell.{name}$arity{i}" for i in (0, 1)]
         require(result.returncode == 0 and result.stderr.splitlines() == [str(expected), *targets],
                 result.stderr)
-        calls = re.findall(r"^\s*callq?\s+\.Lores_fn_([01])\s*$", result.stdout, re.M)
-        require(list(map(int, calls)) == slots, f"unexpected call order {calls}")
+        calls = re.findall(r"^\s*callq?\s+\.Lores_fn_([0-9]+)\s*$", result.stdout, re.M)
+        entry = 6 if "class Base" in source else 2
+        require([int(i) for i in calls if int(i) != entry] == slots, f"unexpected call order {calls}")
         require(not re.search(r"^\s*(?:call|jmp)q?\s+\*", result.stdout, re.M),
                 "unexpected indirect transfer")
         (work / "guest.s").write_text(result.stdout)
@@ -150,6 +219,20 @@ pub fnc main():int{
 
     require(reordered != pair, "field order control did not change source")
     for source, diagnostic in [
+        (concrete.replace("let First x", "let Base x"), "wrong-arity"),
+        (hierarchy.replace("x.pick()", "x.extra()"), "unknown-method"),
+        (hierarchy.replace("let Base x", "let Second x"), "incompatible receiver"),
+        (hierarchy.replace("extends Base", "extends Other"), "unsupported base class"),
+        (hierarchy.replace("class Second", "class First"), "duplicate class"),
+        (hierarchy.replace("pub pick():int{return 10;", "pick():int{return 10;"),
+         "invalid override visibility"),
+        (hierarchy.replace("pub pick():int{return 2;", "pick():int{return 2;"),
+         "invalid override visibility"),
+        (hierarchy.replace("pub extra()", "pub pick()"), "duplicate-slot"),
+        (inherited.replace("Counter as end", "Counter as pub read():int{return self.value;} end"),
+         "private inherited field"),
+        (inherited.replace("Counter as end", "Counter as pub add(int n):int{return n;} end"),
+         "override receiver mismatch"),
         (full.replace("let int z", "let int extra=0; let int z"), "method parameter budget exceeded"),
         (pair.replace("let int a", "let int z"), "duplicate field"),
         (pair.replace("Pair y=", "Pair x="), "duplicate receiver"),
@@ -172,7 +255,7 @@ pub fnc main():int{
         (counter.replace("Counter", "Box"), "reserved class profile identifier"),
         (counter.replace("c.add(2);", "c.add(1);" * 33), "class update budget exceeded"),
         (counter + "fnc extra():int{return 0;}", "trailing class source"),
-        (overload.replace("new ValueCell", "new Other"), "unexpected token"),
+        (overload.replace("new ValueCell", "new Other"), "incompatible receiver"),
         (overload.replace(" as", " extends Base as"), "unexpected token"),
     ]:
         result = compile_guest(source)

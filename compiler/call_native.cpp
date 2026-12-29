@@ -182,7 +182,7 @@ class Parser {
   [[noreturn]] void fail(const char* message) const {
     throw std::runtime_error(std::string(message)+" at byte "+std::to_string(token_.offset));
   }
-  // Closed scalar class profile. One class, no aliases or escaping receivers.
+  // Closed scalar class profile. One root with direct children, no aliases or escapes.
   // Field values precede explicit arguments in declaration order. Each write
   // replaces just one field binding, preserving prior state for other receivers.
   void direct_class() {
@@ -191,7 +191,8 @@ class Parser {
       if (id.size()>128) fail("class identifier budget exceeded");
       for (const auto* word : {"Box","class","define","as","let","mut","self",
               "pub","fnc","main","return","new","int","void","bool","const",
-              "static","actor","if","then","else","for","while","method"})
+              "static","actor","if","then","else","for","while","method",
+              "extends","implements","private","final","abstract","override","sealed"})
         if (id==word) fail("reserved class profile identifier");
       return id;
     };
@@ -207,8 +208,8 @@ class Parser {
     std::map<std::string,std::size_t> fields;
     std::vector<std::int64_t> initial;
     std::vector<std::string> formals;
-    do {
-      expect("let"); expect("int");
+    while (take("let")) {
+      expect("int");
       if (fields.size()>=kInternalArgs) fail("class field budget exceeded");
       const auto field=name();
       if (!fields.emplace(field,initial.size()).second) fail("duplicate field");
@@ -216,7 +217,7 @@ class Parser {
       expect("=");
       initial.push_back(matcher_literal());
       expect(";");
-    } while (token_.text=="let");
+    }
     auto field_ref = [&]() {
       expect("self"); expect(".");
       const auto found=fields.find(name());
@@ -228,78 +229,121 @@ class Parser {
       bool visible;
       std::optional<std::size_t> write_index;
     };
-    std::map<std::string,std::map<std::size_t,Slot>> families;
-    while (!take("end")) {
-      const bool visible=take("pub");
-      const auto member=name();
-      if (fields.contains(member)) fail("field-method collision");
-      expect("(");
-      const bool writes=take("mut");
-      if (writes) { expect("self"); expect(")"); expect("("); }
-      std::vector<std::string> params;
-      if (!take(")")) {
-        do {
-          if (params.size()+fields.size()>=kInternalArgs) fail("method parameter budget exceeded");
-          expect("int");
-          auto param=name();
-          if (std::find(params.begin(),params.end(),param)!=params.end())
-            fail("duplicate parameter");
-          params.push_back(param);
-        } while (take(","));
-        expect(")");
+    using Table=std::map<std::string,std::map<std::size_t,Slot>>;
+    auto methods = [&](const std::string& declaring, bool derived) {
+      Table families;
+      while (!take("end")) {
+        const bool visible=take("pub");
+        const auto member=name();
+        if (fields.contains(member)) fail("field-method collision");
+        expect("(");
+        const bool writes=take("mut");
+        if (derived && writes) fail("derived write unsupported");
+        if (writes) { expect("self"); expect(")"); expect("("); }
+        std::vector<std::string> params;
+        if (!take(")")) {
+          do {
+            if (params.size()+fields.size()>=kInternalArgs) fail("method parameter budget exceeded");
+            expect("int");
+            auto param=name();
+            if (std::find(params.begin(),params.end(),param)!=params.end())
+              fail("duplicate parameter");
+            params.push_back(param);
+          } while (take(","));
+          expect(")");
+        }
+        const auto symbol=declaring+"."+member+"$arity"+std::to_string(params.size());
+        auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,std::nullopt});
+        if (!inserted)
+          fail("duplicate-slot");
+        function(symbol);
+        current_->parameters=formals;
+        current_->parameters.insert(current_->parameters.end(),params.begin(),params.end());
+        expect(":"); expect(writes?"void":"int"); expect("{");
+        if (writes) { slot->second.write_index=field_ref(); expect("="); }
+        else expect("return");
+        auto atom = [&]() {
+          if (derived && token_.text=="self") fail("private inherited field");
+          if (token_.text=="self") return add(Kind::Parameter,static_cast<std::int64_t>(field_ref()));
+          const auto it=std::find(params.begin(),params.end(),token_.text);
+          if (it!=params.end()) { next(); return add(Kind::Parameter,static_cast<std::int64_t>(fields.size())+(it-params.begin())); }
+          return add(Kind::Constant,matcher_literal());
+        };
+        int result=atom();
+        for (std::size_t n=1;take("+");++n) {
+          if (n>=32) fail("class expression budget exceeded");
+          result=add(Kind::Add,0,{}, {result,atom()});
+        }
+        current_->result=result;
+        expect(";");
+        if (writes) { expect("return"); expect(";"); }
+        expect("}");
       }
-      const auto symbol=owner+"."+member+"$arity"+std::to_string(params.size());
-      auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,std::nullopt});
-      if (!inserted)
-        fail("duplicate-slot");
-      function(symbol);
-      current_->parameters=formals;
-      current_->parameters.insert(current_->parameters.end(),params.begin(),params.end());
-      expect(":"); expect(writes?"void":"int"); expect("{");
-      if (writes) { slot->second.write_index=field_ref(); expect("="); }
-      else expect("return");
-      auto atom = [&]() {
-        if (token_.text=="self") return add(Kind::Parameter,static_cast<std::int64_t>(field_ref()));
-        const auto it=std::find(params.begin(),params.end(),token_.text);
-        if (it!=params.end()) { next(); return add(Kind::Parameter,static_cast<std::int64_t>(fields.size())+(it-params.begin())); }
-        return add(Kind::Constant,matcher_literal());
-      };
-      int result=atom();
-      for (std::size_t n=1;take("+");++n) {
-        if (n>=32) fail("class expression budget exceeded");
-        result=add(Kind::Add,0,{}, {result,atom()});
+      // The shared AOT corpus qualifies overloaded names by source arity.
+      // Singletons use their canonical Owner.member target.
+      for (auto& [member,overloads] : families) {
+        if (overloads.size()!=1 || derived) continue;
+        auto& slot=overloads.begin()->second;
+        const int index=names_.at(slot.symbol);
+        names_.erase(slot.symbol);
+        slot.symbol=declaring+"."+member;
+        names_.emplace(slot.symbol,index);
+        module_.functions.at(static_cast<std::size_t>(index)).name=slot.symbol;
       }
-      current_->result=result;
-      expect(";");
-      if (writes) { expect("return"); expect(";"); }
-      expect("}");
-    }
-    // The shared AOT corpus qualifies overloaded names by source arity.
-    // Singletons use their canonical Owner.member target.
-    for (auto& [member,overloads] : families) {
-      if (overloads.size()!=1) continue;
-      auto& slot=overloads.begin()->second;
-      const int index=names_.at(slot.symbol);
-      names_.erase(slot.symbol);
-      slot.symbol=owner+"."+member;
-      names_.emplace(slot.symbol,index);
-      module_.functions.at(static_cast<std::size_t>(index)).name=slot.symbol;
+      return families;
+    };
+    // The static receiver admits a slot. Only its implementation can change.
+    // No child may extend the layout or access the root's private fields.
+    std::map<std::string,Table> tables;
+    const auto& root=tables.emplace(owner,methods(owner,false)).first->second;
+    while (take("define")) {
+      expect("class");
+      const auto child=name();
+      if (tables.contains(child)) fail("duplicate class");
+      if (tables.size()>=kMaxFunctions) fail("class count budget exceeded");
+      expect("extends");
+      if (name()!=owner) fail("unsupported base class");
+      expect("as");
+      auto effective=root;
+      for (const auto& [member,overloads] : methods(child,true)) {
+        auto& family=effective[member];
+        for (const auto& [arity,replacement] : overloads) {
+          const auto inherited=family.find(arity);
+          if (inherited!=family.end()) {
+            const auto& base=inherited->second;
+            if (!base.visible || !replacement.visible) fail("invalid override visibility");
+            if (base.write_index) fail("override receiver mismatch");
+          }
+          family.insert_or_assign(arity,replacement);
+        }
+      }
+      tables.emplace(child,std::move(effective));
     }
     expect("pub"); expect("fnc"); expect("main"); expect("("); expect(")");
     expect(":"); expect("int"); expect("{");
     function("main");
     current_->source_public=true;
-    struct Receiver { bool writable; std::vector<int> values; };
+    struct Receiver {
+      bool writable;
+      const Table& declared;
+      const Table& concrete;
+      std::vector<int> values;
+    };
     std::map<std::string,Receiver> locals;
     std::vector<int> states;
     do {
       expect("let");
       if (locals.size()>=4) fail("class receiver budget exceeded");
       const bool writable=take("mut");
-      expect(owner);
+      const auto declared=name();
       const auto local=name();
-      expect("="); expect("new"); expect(owner); expect("("); expect(")"); expect(";");
-      auto [entry,inserted]=locals.emplace(local,Receiver{writable,{}});
+      expect("="); expect("new");
+      const auto concrete=name();
+      if (!tables.contains(declared) || !tables.contains(concrete) ||
+          (declared!=owner && declared!=concrete)) fail("incompatible receiver");
+      expect("("); expect(")"); expect(";");
+      auto [entry,inserted]=locals.emplace(local,
+          Receiver{writable,tables.at(declared),tables.at(concrete),{}});
       if (!inserted) fail("duplicate receiver");
       for (const auto value : initial) {
         states.push_back(add(Kind::Constant,value));
@@ -322,12 +366,15 @@ class Parser {
         } while (take(","));
         expect(")");
       }
+      const auto& families=receiver.declared;
       const auto family=families.find(member);
       if (family==families.end()) fail("unknown-method");
       const auto slot=family->second.find(args.size()-fields.size());
       if (slot==family->second.end()) fail("wrong-arity");
-      const auto& target=slot->second;
-      if (!target.visible) fail("private-access");
+      if (!slot->second.visible) fail("private-access");
+      // Each local has exactly one proven allocation and cannot be reassigned.
+      // Devirtualize only after lexical overload and visibility checks.
+      const auto& target=receiver.concrete.at(member).at(slot->first);
       if (target.write_index && !receiver.writable) fail("immutable receiver");
       if (target.write_index.has_value()!=statement) fail("unsupported method result context");
       const int call=add(Kind::Call,0,target.symbol,std::move(args));
