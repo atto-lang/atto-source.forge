@@ -46,9 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {compiler: g++, c_compiler: gcc}
-          - {compiler: clang++, c_compiler: clang}
+        compiler: [g++, clang++]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -65,8 +63,11 @@ jobs:
           git diff --quiet --exit-code
           echo "EXACT_SOURCE_COMMIT=$(git rev-parse HEAD)"
           echo "EXACT_SOURCE_TREE=$(git rev-parse HEAD^{tree})"
+      - name: Execute native scalar dispatch order and diagnostics
+        if: matrix.compiler == 'g++'
+        run: python3 verification/direct_slot_order.py
       - name: Configure
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=${{ matrix.c_compiler }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON -DCMAKE_C_COMPILER=${{ matrix.compiler == 'clang++' && 'clang' || 'gcc' }} -DCMAKE_CXX_COMPILER=${{ matrix.compiler }}
       - name: Compile
         run: cmake --build build --parallel 2
       - name: Self-test fail-closed Option-pattern evidence harness (synthetic only)

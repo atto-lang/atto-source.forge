@@ -112,6 +112,8 @@ class Parser {
   Module parse(bool index_root=false,bool cfg_versions=false) {
     retain_index_names_=index_root;
     index_cfg_versions_=cfg_versions;
+    if (!index_root && !compact_chains_ && token_.text=="define" && peek_next()=="class")
+      direct_class();
     bool has_namespace=false;
     if(take("use")) {
       if(index_root) fail("index profile does not retain namespace identity");
@@ -179,6 +181,174 @@ class Parser {
 
   [[noreturn]] void fail(const char* message) const {
     throw std::runtime_error(std::string(message)+" at byte "+std::to_string(token_.offset));
+  }
+  // Closed scalar class profile. One class, no aliases or escaping receivers.
+  // Field values precede explicit arguments in declaration order. Each write
+  // replaces just one field binding, preserving prior state for other receivers.
+  void direct_class() {
+    auto name = [&]() {
+      auto id = identifier();
+      if (id.size()>128) fail("class identifier budget exceeded");
+      for (const auto* word : {"Box","class","define","as","let","mut","self",
+              "pub","fnc","main","return","new","int","void","bool","const",
+              "static","actor","if","then","else","for","while","method"})
+        if (id==word) fail("reserved class profile identifier");
+      return id;
+    };
+    auto function = [&](const std::string& symbol) {
+      if (module_.functions.size()>=kMaxFunctions) fail("function count budget exceeded");
+      names_.emplace(symbol,static_cast<int>(module_.functions.size()));
+      module_.functions.push_back({symbol,{},{}});
+      current_=&module_.functions.back();
+    };
+    expect("define"); expect("class");
+    const auto owner=name();
+    expect("as");
+    std::map<std::string,std::size_t> fields;
+    std::vector<std::int64_t> initial;
+    std::vector<std::string> formals;
+    do {
+      expect("let"); expect("int");
+      if (fields.size()>=kInternalArgs) fail("class field budget exceeded");
+      const auto field=name();
+      if (!fields.emplace(field,initial.size()).second) fail("duplicate field");
+      formals.push_back("self."+field);
+      expect("=");
+      initial.push_back(matcher_literal());
+      expect(";");
+    } while (token_.text=="let");
+    auto field_ref = [&]() {
+      expect("self"); expect(".");
+      const auto found=fields.find(name());
+      if (found==fields.end()) fail("unknown field");
+      return found->second;
+    };
+    struct Slot {
+      std::string symbol;
+      bool visible;
+      std::optional<std::size_t> write_index;
+    };
+    std::map<std::string,std::map<std::size_t,Slot>> families;
+    while (!take("end")) {
+      const bool visible=take("pub");
+      const auto member=name();
+      if (fields.contains(member)) fail("field-method collision");
+      expect("(");
+      const bool writes=take("mut");
+      if (writes) { expect("self"); expect(")"); expect("("); }
+      std::vector<std::string> params;
+      if (!take(")")) {
+        do {
+          if (params.size()+fields.size()>=kInternalArgs) fail("method parameter budget exceeded");
+          expect("int");
+          auto param=name();
+          if (std::find(params.begin(),params.end(),param)!=params.end())
+            fail("duplicate parameter");
+          params.push_back(param);
+        } while (take(","));
+        expect(")");
+      }
+      const auto symbol=owner+"."+member+"$arity"+std::to_string(params.size());
+      auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,std::nullopt});
+      if (!inserted)
+        fail("duplicate-slot");
+      function(symbol);
+      current_->parameters=formals;
+      current_->parameters.insert(current_->parameters.end(),params.begin(),params.end());
+      expect(":"); expect(writes?"void":"int"); expect("{");
+      if (writes) { slot->second.write_index=field_ref(); expect("="); }
+      else expect("return");
+      auto atom = [&]() {
+        if (token_.text=="self") return add(Kind::Parameter,static_cast<std::int64_t>(field_ref()));
+        const auto it=std::find(params.begin(),params.end(),token_.text);
+        if (it!=params.end()) { next(); return add(Kind::Parameter,static_cast<std::int64_t>(fields.size())+(it-params.begin())); }
+        return add(Kind::Constant,matcher_literal());
+      };
+      int result=atom();
+      for (std::size_t n=1;take("+");++n) {
+        if (n>=32) fail("class expression budget exceeded");
+        result=add(Kind::Add,0,{}, {result,atom()});
+      }
+      current_->result=result;
+      expect(";");
+      if (writes) { expect("return"); expect(";"); }
+      expect("}");
+    }
+    // The shared AOT corpus qualifies overloaded names by source arity.
+    // Singletons use their canonical Owner.member target.
+    for (auto& [member,overloads] : families) {
+      if (overloads.size()!=1) continue;
+      auto& slot=overloads.begin()->second;
+      const int index=names_.at(slot.symbol);
+      names_.erase(slot.symbol);
+      slot.symbol=owner+"."+member;
+      names_.emplace(slot.symbol,index);
+      module_.functions.at(static_cast<std::size_t>(index)).name=slot.symbol;
+    }
+    expect("pub"); expect("fnc"); expect("main"); expect("("); expect(")");
+    expect(":"); expect("int"); expect("{");
+    function("main");
+    current_->source_public=true;
+    struct Receiver { bool writable; std::vector<int> values; };
+    std::map<std::string,Receiver> locals;
+    std::vector<int> states;
+    do {
+      expect("let");
+      if (locals.size()>=4) fail("class receiver budget exceeded");
+      const bool writable=take("mut");
+      expect(owner);
+      const auto local=name();
+      expect("="); expect("new"); expect(owner); expect("("); expect(")"); expect(";");
+      auto [entry,inserted]=locals.emplace(local,Receiver{writable,{}});
+      if (!inserted) fail("duplicate receiver");
+      for (const auto value : initial) {
+        states.push_back(add(Kind::Constant,value));
+        entry->second.values.push_back(states.back());
+      }
+    } while (token_.text=="let");
+    auto invoke = [&](bool statement) {
+      const auto found=locals.find(name());
+      if (found==locals.end()) fail("unknown receiver");
+      auto& receiver=found->second;
+      expect(".");
+      const auto member=name();
+      expect("(");
+      std::vector<int> args;
+      for (const int id : receiver.values) args.push_back(add(Kind::IntLocal,id));
+      if (!take(")")) {
+        do {
+          if (args.size()>=kInternalArgs) fail("wrong-arity");
+          args.push_back(add(Kind::Constant,matcher_literal()));
+        } while (take(","));
+        expect(")");
+      }
+      const auto family=families.find(member);
+      if (family==families.end()) fail("unknown-method");
+      const auto slot=family->second.find(args.size()-fields.size());
+      if (slot==family->second.end()) fail("wrong-arity");
+      const auto& target=slot->second;
+      if (!target.visible) fail("private-access");
+      if (target.write_index && !receiver.writable) fail("immutable receiver");
+      if (target.write_index.has_value()!=statement) fail("unsupported method result context");
+      const int call=add(Kind::Call,0,target.symbol,std::move(args));
+      if (target.write_index) receiver.values.at(*target.write_index)=call;
+      return call;
+    };
+    for (std::size_t updates=0;!take("return");++updates) {
+      if (updates>=32) fail("class update budget exceeded");
+      states.push_back(invoke(true));
+      expect(";");
+    }
+    int value=invoke(false);
+    for (std::size_t n=1;take("+");++n) {
+      if (n>=32) fail("class expression budget exceeded");
+      value=add(Kind::Add,0,{}, {value,invoke(false)});
+    }
+    expect(";"); expect("}");
+    if (!token_.text.empty()) fail("trailing class source");
+    for (auto it=states.rbegin();it!=states.rend();++it)
+      value=add(Kind::BindInt,0,{}, {*it,value});
+    current_->result=value;
   }
   void next() {
     while (at_<text_.size()) {

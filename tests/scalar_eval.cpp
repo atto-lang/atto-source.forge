@@ -84,6 +84,7 @@ int main() {
   for (const auto* invalid : {"const x as bool=42;", "const int x;",
       "const int x=1;const x as int=42;",
       "val mut int x=1;x=42;",
+      "val mut mut int x=42;", "val mut int x=42;x=1;",
       "const mut int x=1;x=42;", "int x=1;x=42;"}) {
     const auto input=std::string("fnc main():int{")+invalid+"return x;}";
     assert(!parse_source(input).ok());

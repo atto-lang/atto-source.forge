@@ -58,6 +58,7 @@ jobs:
       - name: Compile and execute actor lifecycle host CTest
         shell: bash
         env:
+          CC: ${{ matrix.compiler == 'clang++' && 'clang' || 'gcc' }}
           CXX: ${{ matrix.compiler }}
           MODE: ${{ matrix.mode }}
         run: |
