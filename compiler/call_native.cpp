@@ -113,7 +113,8 @@ class Parser {
   Module parse(bool index_root=false,bool cfg_versions=false) {
     retain_index_names_=index_root;
     index_cfg_versions_=cfg_versions;
-    if (!index_root && !compact_chains_ && token_.text=="define" && peek_next()=="class")
+    if (!index_root && !compact_chains_ && token_.text=="define" &&
+        (peek_next()=="class" || peek_next()=="interface"))
       direct_class();
     bool has_namespace=false;
     if(take("use")) {
@@ -183,7 +184,7 @@ class Parser {
   [[noreturn]] void fail(const char* message) const {
     throw std::runtime_error(std::string(message)+" at byte "+std::to_string(token_.offset));
   }
-  // Closed scalar class profile. One root with direct children, no aliases or escapes.
+  // Closed scalar class profile. One root, parent-first classes, no aliases or escapes.
   // Field values precede explicit arguments in declaration order. Each write
   // replaces just one field binding, preserving prior state for other receivers.
   void direct_class() {
@@ -193,7 +194,7 @@ class Parser {
       for (const auto* word : {"Box","class","define","as","let","mut","self",
               "pub","fnc","main","return","new","int","void","bool","const",
               "static","actor","if","then","else","for","while","method",
-              "extends","implements","private","final","abstract","override","sealed"})
+              "extends","implements","interface","private","final","abstract","override","sealed"})
         if (id==word) fail("reserved class profile identifier");
       return id;
     };
@@ -203,8 +204,68 @@ class Parser {
       module_.functions.push_back({symbol,{},{}});
       current_=&module_.functions.back();
     };
-    expect("define"); expect("class");
+    struct Slot {
+      std::string symbol;
+      bool visible;
+      std::optional<std::size_t> write_index;
+    };
+    using Table=std::map<std::string,std::map<std::size_t,Slot>>;
+    // Interface slots describe only public read-only integer signatures.
+    // Keep them distinct from allocation targets and concrete method bodies.
+    std::map<std::string,Table> interfaces;
+    std::size_t requirements=0;
+    expect("define");
+    while (take("interface")) {
+      const auto id=name();
+      if (interfaces.size()>=kMaxFunctions) fail("interface budget exceeded");
+      if (!interfaces.try_emplace(id).second) fail("duplicate interface");
+      expect("as");
+      while (!take("end")) {
+        if (++requirements>kMaxFunctions) fail("interface slot budget exceeded");
+        take("pub");
+        const auto member=name();
+        expect("(");
+        std::set<std::string> params;
+        if (!take(")")) {
+          do {
+            if (params.size()>=kInternalArgs) fail("method parameter budget exceeded");
+            expect("int");
+            if (!params.insert(name()).second) fail("duplicate parameter");
+          } while (take(","));
+          expect(")");
+        }
+        expect(":"); expect("int"); expect(";");
+        if (!interfaces.at(id)[member].emplace(params.size(),Slot{"",true,std::nullopt}).second)
+          fail("duplicate-slot");
+      }
+      expect("define");
+    }
+    std::map<std::string,std::set<std::string>> contracts;
+    auto implements=[&](const std::string& id) {
+      if (interfaces.contains(id)) fail("duplicate nominal type");
+      auto& entries=contracts[id];
+      if (take("implements")) {
+        do {
+          const auto contract=name();
+          if (!interfaces.contains(contract)) fail("unknown interface");
+          if (!entries.insert(contract).second) fail("duplicate implements");
+        } while (take(","));
+      }
+    };
+    auto check_contracts=[&](const std::string& id,const Table& effective) {
+      for (const auto& contract : contracts.at(id))
+        for (const auto& [member,slots] : interfaces.at(contract))
+          for (const auto& requirement : slots) {
+            const auto family=effective.find(member);
+            if (family==effective.end() || !family->second.contains(requirement.first))
+              fail("missing interface slot");
+            const auto& impl=family->second.at(requirement.first);
+            if (!impl.visible || impl.write_index) fail("incompatible interface slot");
+          }
+    };
+    expect("class");
     const auto owner=name();
+    implements(owner);
     expect("as");
     std::map<std::string,std::size_t> fields;
     std::vector<std::int64_t> initial;
@@ -225,12 +286,6 @@ class Parser {
       if (found==fields.end()) fail("unknown field");
       return found->second;
     };
-    struct Slot {
-      std::string symbol;
-      bool visible;
-      std::optional<std::size_t> write_index;
-    };
-    using Table=std::map<std::string,std::map<std::size_t,Slot>>;
     auto methods = [&](const std::string& declaring, bool derived) {
       Table families;
       while (!take("end")) {
@@ -296,16 +351,22 @@ class Parser {
     // The static receiver admits a slot. Only its implementation can change.
     // No child may extend the layout or access the root's private fields.
     std::map<std::string,Table> tables;
-    const auto& root=tables.emplace(owner,methods(owner,false)).first->second;
+    std::map<std::string,std::string> parents;
+    tables.emplace(owner,methods(owner,false));
+    check_contracts(owner,tables.at(owner));
     while (take("define")) {
       expect("class");
       const auto child=name();
       if (tables.contains(child)) fail("duplicate class");
       if (tables.size()>=kMaxFunctions) fail("class count budget exceeded");
       expect("extends");
-      if (name()!=owner) fail("unsupported base class");
+      const auto parent=name();
+      // Only completed classes can be parents, so ancestry is acyclic.
+      if (!tables.contains(parent)) fail("unsupported base class");
+      parents.emplace(child,parent);
+      implements(child);
       expect("as");
-      auto effective=root;
+      auto effective=tables.at(parent);
       for (const auto& [member,overloads] : methods(child,true)) {
         auto& family=effective[member];
         for (const auto& [arity,replacement] : overloads) {
@@ -318,6 +379,7 @@ class Parser {
           family.insert_or_assign(arity,replacement);
         }
       }
+      check_contracts(child,effective);
       tables.emplace(child,std::move(effective));
     }
     expect("pub"); expect("fnc"); expect("main"); expect("(");
@@ -347,8 +409,12 @@ class Parser {
       auto allocation=[&]() -> const Table& {
         expect("new");
         const auto concrete=name();
-        if (!tables.contains(declared) || !tables.contains(concrete) ||
-            (declared!=owner && declared!=concrete)) fail("incompatible receiver");
+        if (!tables.contains(concrete)) fail("incompatible receiver");
+        auto ancestor=concrete;
+        while (ancestor!=declared && !contracts.at(ancestor).contains(declared)) {
+          if (ancestor==owner) fail("incompatible receiver");
+          ancestor=parents.at(ancestor);
+        }
         expect("("); expect(")");
         return tables.at(concrete);
       };
@@ -365,7 +431,8 @@ class Parser {
       choices.push_back(&allocation());
       expect(";");
       auto [entry,inserted]=locals.emplace(local,
-          Receiver{writable,tables.at(declared),std::move(choices),std::move(keys),{}});
+          Receiver{writable,interfaces.contains(declared)?interfaces.at(declared):tables.at(declared),
+                   std::move(choices),std::move(keys),{}});
       if (!inserted) fail("duplicate receiver");
       for (const auto value : initial) {
         states.push_back(add(Kind::Constant,value));

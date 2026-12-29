@@ -2,6 +2,8 @@
 from pathlib import Path
 from itertools import product
 import platform
+import hashlib
+import json
 import re
 import random
 import subprocess
@@ -49,12 +51,56 @@ CASES = {
     "reject-missing-method": "define class Counter as\n  let int value=40;\n  pub read():int{return self.value;}\nend\npub fnc main():int{\n  let Counter c=new Counter();\n  return c.lookup();\n}\n",
     "direct-counter": "define class Counter as\n  let int value=40;\n  pub read():int{return self.value;}\n  pub add(mut self)(int n):void{self.value=self.value+n;return;}\nend\npub fnc main():int{\n  let mut Counter c=new Counter();\n  c.add(2);\n  return c.read();\n}\n"
 }
+# Shared nominal dispatch cases, also checked against chapter 27.
+DEEP = """define interface Reader as
+  read(int n):int;
+end
+define class Base as
+  let int seed=3;
+  pub read():int{return self.seed;}
+  pub read(int n):int{return self.seed+n;}
+  pub bump(mut self)(int n):void{self.seed=self.seed+n;return;}
+end
+define class Mid extends Base implements Reader as
+  pub read(int n):int{return n+10;}
+  pub extra():int{return 99;}
+end
+define class Peer extends Base as
+  pub extra():int{return 99;}
+end
+define class Leaf extends Mid as end
+define class Tip extends Leaf as
+  pub read(int n):int{return n+20;}
+end
+pub fnc main(int tag):int{
+  let Reader x=tag eq 0 ? new Leaf() : new Tip();
+  return x.read(7);
+}
+"""
+NOMINAL = [
+("interface",DEEP,[17,27]),
+("middle",DEEP.replace("let Reader","let mut Mid").replace("return x.read(7);","x.bump(2);return x.read()+x.read(7)+x.extra();"),[121,131]),
+("inherited",DEEP.replace("Mid extends Base implements Reader","Mid extends Base").replace("Leaf extends Mid","Leaf extends Mid implements Reader"),[17,27]),
+("sibling",DEEP.replace("let Reader","let Mid").replace("new Tip","new Peer"),"incompatible receiver"),
+("structural",DEEP.replace("new Tip","new Peer"),"incompatible receiver"),
+("hidden",DEEP.replace("x.read(7)","x.extra()"),"unknown-method"),
+("arity",DEEP.replace("x.read(7)","x.read()"),"wrong-arity"),
+("unused",DEEP.replace("Peer extends Base as","Peer extends Base implements Reader as").replace("pub read(int n):int{return self.seed+n;}",""),"missing interface slot"),
+("private",DEEP.replace("pub extra()", "extra()").replace("read(int n):int;","extra():int;"),"incompatible interface slot"),
+("mutation",DEEP.replace("read(int n):int;","bump(int n):int;"),"incompatible interface slot"),
+("override",DEEP.replace("pub read(int n):int{return n+20;", "read(int n):int{return n+20;"),"invalid override visibility"),
+("cycle",DEEP.replace("Leaf extends Mid","Leaf extends Leaf"),"unsupported base class")]
+
 def require(ok, message):
     if not ok:
         raise RuntimeError(message)
 
 
 def check(work):
+    corpus = (json.dumps(NOMINAL, indent=2) + "\n").encode()
+    require(hashlib.sha256(corpus).hexdigest() ==
+            "4c55cb940bb554b73f045b61c143c2149fdf69f981e45f3238b23c8a862d4972",
+            "nominal-dispatch-v1 corpus drift")
     (work / "bridge.cpp").write_text(BRIDGE)
     (work / "entry.cpp").write_text(
         '#include <cstdint>\n#include <iostream>\nextern "C" std::int64_t oresforge_entry();\n'
@@ -102,6 +148,12 @@ int main() {
     }
 }
 """)
+    # Compile each fixed host harness once, then link each fresh guest.
+    for opt in ["-O0", "-O2"]:
+        subprocess.run(["g++", opt, "-c", "entry.cpp", "-o", f"entry{opt}.o"],
+                       cwd=work, check=True, timeout=120)
+    subprocess.run(["g++", "-O2", "-fPIE", "-c", "runtime.cpp", "-o", "runtime.o"],
+                   cwd=work, check=True, timeout=120)
     tags = [0, 1, 0, -1, 1 << 32, -(1 << 63), (1 << 63)-1, 0]
     wide = dynamic.replace("let int seed", "".join(
         f"let int f{i}={i};" for i in range(6)) + "let int seed")
@@ -130,6 +182,8 @@ int main() {
         (dynamic.replace("x.read()+", "x.read(1)+"), 0, 28, 48, 2),
         (dynamic.replace("n+20", "n+9223372036854775807"), 0, 22, "error 65537", 1),
     ])
+    cases.extend((source, {0: want[0]}, want[1], 1, 2)
+                 for _, source, want in NOMINAL if isinstance(want, list))
     for source, outcomes, default, count, width in cases:
         expected = [str(outcomes.get(tag, default)) for tag in tags]
         result = subprocess.run(["./bridge", *map(str, tags)], cwd=work, text=True,
@@ -143,8 +197,8 @@ int main() {
                 all(label + ":\n  endbr64\n" in result.stdout for label in labels),
                 "missing indirect branch landing instruction")
         (work / "runtime.s").write_text(result.stdout)
-        subprocess.run(["g++", "-O2", "-fPIE", "-pie", "-Wl,-z,text", "runtime.cpp",
-                        "runtime.s", "-o", "runtime"], cwd=work, check=True, timeout=30)
+        subprocess.run(["g++", "-O2", "-fPIE", "-pie", "-Wl,-z,text", "runtime.o",
+                        "runtime.s", "-o", "runtime"], cwd=work, check=True, timeout=90)
         native = subprocess.run(["./runtime"], cwd=work, text=True, capture_output=True,
                                 input=" ".join(map(str, tags)), timeout=10, check=True)
         require(native.stdout.splitlines() == expected, native.stdout)
@@ -304,14 +358,31 @@ pub fnc main():int{
                 "unexpected indirect transfer")
         (work / "guest.s").write_text(result.stdout)
         for opt in ["-O0", "-O2"]:
-            subprocess.run(["g++", opt, "entry.cpp", "guest.s", "-o", "guest"],
-                           cwd=work, check=True, timeout=30)
+            subprocess.run(["g++", opt, f"entry{opt}.o", "guest.s", "-o", "guest"],
+                           cwd=work, check=True, timeout=90)
             value = subprocess.check_output(["./guest"], cwd=work, text=True, timeout=5)
             require(value == f"{expected}\n", f"host {opt}: {value!r}")
             print(slots, opt, value.strip())
 
     require(reordered != pair, "field order control did not change source")
+    chain64 = ("define class C0 as pub read():int{return 42;} end " +
+               "".join(f"define class C{i} extends C{i-1} as end " for i in range(1, 64)) +
+               "pub fnc main():int{let C1 x=new C63();return x.read();}")
+    limit = compile_guest(chain64)
+    require(limit.returncode == 0 and limit.stderr.splitlines() == ["42", "C0.read"],
+            limit.stderr)
+    interface = NOMINAL[0][1]
     for source, diagnostic in [
+        *((src, want) for _, src, want in NOMINAL if isinstance(want, str)),
+        (chain64.replace("pub fnc main", "define class C64 extends C63 as end pub fnc main"),
+         "class count budget exceeded"),
+        (interface.replace("implements Reader", "implements Reader, Reader"), "duplicate implements"),
+        (interface.replace("implements Reader", "implements Missing"), "unknown interface"),
+        (interface.replace("new Tip()", "new Reader()"), "incompatible receiver"),
+        (interface.replace("class Peer", "class Reader"), "duplicate nominal type"),
+        (interface.replace("read(int n):int;", "read(int n):int; read(int x):int;"), "duplicate-slot"),
+        (interface.replace("Leaf extends Mid", "Leaf extends Tip"), "unsupported base class"),
+        (interface.replace("new Tip()", "tag eq 0 ? new Peer() : new Tip()"), "incompatible receiver"),
         (eight.replace("new C7()", "tag eq 9 ? new Base() : new C7()"),
          "receiver choice budget exceeded"),
         (eight.replace("new C6()", "new Missing()"), "incompatible receiver"),
