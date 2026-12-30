@@ -66,6 +66,7 @@ add_custom_target(attoc-forge-cli
           "${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
   DEPENDS oresforge VERBATIM)
 include(CTest)
+include(compiler/hosted_counter.cmake)
 add_custom_target(attoc-forge-cli-test
   COMMAND "${CMAKE_COMMAND}" "-DLEGACY=$<TARGET_FILE:oresforge>"
           "-DCANONICAL=${CMAKE_CURRENT_BINARY_DIR}/atto-cli/$<CONFIG>/attoc-forge${CMAKE_EXECUTABLE_SUFFIX}"
@@ -2623,7 +2624,10 @@ if(BUILD_TESTING)
   set_tests_properties(forge_ontology_typed_domains_v1_host_only PROPERTIES TIMEOUT 60 LABELS "host-only;ontology")
 endif()
 
-# Trusted host reference from atto-common-source 0a35d74baaedad6590813559e6574f440a5a7bdb.
+# Trusted host reference from atto-common-source a33134d106a76aa0f11941faac0dda4fb4e04471.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  "${CMAKE_CURRENT_SOURCE_DIR}/include/atto/sharded_counter_v1.hpp"
+  "${CMAKE_CURRENT_SOURCE_DIR}/tests/sharded_counter_v1.cpp")
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/include/atto/sharded_counter_v1.hpp" ATTO_COUNTER_HEADER_SHA)
 file(SHA256 "${CMAKE_CURRENT_SOURCE_DIR}/tests/sharded_counter_v1.cpp" ATTO_COUNTER_TEST_SHA)
 if(NOT ATTO_COUNTER_HEADER_SHA STREQUAL "0acfadb4ae2da60bd670c4e05a670c501ff2bb9bf9feb8fe9b4bc1eb92a4ed3d" OR

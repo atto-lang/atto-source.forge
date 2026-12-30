@@ -29,6 +29,9 @@
 #include <stdexcept>
 #include <string>
 #include <sstream>
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+extern "C" int forge_counter_command(const char*, std::size_t, std::uint8_t);
+#endif
 namespace {
 std::string read_file(const char* path) {
   return read_regular_source(path, 1024u * 1024u,
@@ -186,16 +189,24 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    // Check the actual stage-0 scalar guest without publishing a result.
-    // This subset is pure and zero-argument, so checked interpretation also
-    // rejects constant arithmetic overflow, unlike an IR-only syntax check.
-    if (argc==3 && std::string(argv[1])=="check") {
-      auto program=oresforge::parse_source(read_file(argv[2]));
-      (void)oresforge::interpret(program);
-      return 0;
-    }
-    if (argc==3 && (std::string(argv[1])=="run" || std::string(argv[1])=="ir")) {
-      auto program=oresforge::parse_source(read_file(argv[2]));
+    // Resolve the closed counter profile before the pure scalar fallback.
+    // Only run may start hosted workers or execute a guest stdout operation.
+    if (argc==3 && (std::string(argv[1])=="check" || std::string(argv[1])=="run" || std::string(argv[1])=="ir")) {
+      const auto source=read_file(argv[2]);
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+      if (std::string_view(argv[2]).ends_with(".atto") &&
+          (source.find("counter_math")!=std::string::npos || source.find("sharded_counter")!=std::string::npos)) {
+        const auto mode=std::string_view(argv[1]);
+        const int status=forge_counter_command(source.data(),source.size(),mode=="check" ? 0 : mode=="ir" ? 1 : 2);
+        if (status!=0) return status==1 ? 0 : 1;
+      }
+#endif
+      auto program=oresforge::parse_source(source);
+      if (std::string_view(argv[1])=="check") {
+        // Checked interpretation also rejects constant arithmetic overflow.
+        (void)oresforge::interpret(program);
+        return 0;
+      }
       if (std::string(argv[1])=="run") std::cout<<oresforge::interpret(program)<<'\n';
       else {
         // Today all admitted source expressions are compile-time i64 values.
