@@ -22,6 +22,18 @@ int main() {
         assert(child->try_send(child->ref(), 1) == ScalarActor::Send::Accepted);
         assert(child->run_one().value == (child == &a ? 43 : 50));
     }
+    values = {44, 2};
+    SupervisedScalar worker(4, 1, oresforge_actor_init, oresforge_actor_handle, values, 16);
+    values[0] = 99;
+    assert(worker.deliver(4) == 46);
+    for (int i = 0; i < 17; ++i) {
+        assert(worker.retained_bytes() == (i < 16 ? 16 : 0));
+        try { worker.deliver(std::numeric_limits<I>::max()); assert(false); }
+        catch (const std::overflow_error&) {}
+        if (i < 16) assert(worker.deliver(2) == 44);
+    }
+    assert(!worker.ready());
+    assert(a.try_send(b.ref(), 2) == ScalarActor::Send::Foreign);
     for (auto bad : {std::vector<I>{1}, std::vector<I>{std::numeric_limits<I>::min(),1}}) {
         ScalarActor child(3, 1, 4, oresforge_actor_init, oresforge_actor_handle, bad);
         assert(child.try_send(child.ref(), 99) == ScalarActor::Send::Accepted);

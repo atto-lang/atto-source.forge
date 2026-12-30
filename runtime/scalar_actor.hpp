@@ -80,4 +80,26 @@ private:
     bool active_ = false, stopped_ = false, initialized_ = false;
     void wipe_queue() noexcept;
 };
+
+// Single-carrier host policy. Each replacement gets a new authority, heap,
+// frame stack and empty mailbox. A failing DATA turn still throws to its caller.
+class SupervisedScalar {
+public:
+    SupervisedScalar(std::uint64_t id, std::size_t fields, ScalarActor::StartupInitializer,
+                     ScalarActor::FramedHandler, const std::vector<std::int64_t>&, unsigned limit);
+    ~SupervisedScalar() noexcept;
+    std::int64_t deliver(std::int64_t);
+    std::size_t retained_bytes() const noexcept { return snapshot_.size() * sizeof(std::int64_t); }
+    bool ready() const noexcept { return child_ != nullptr; }
+private:
+    void replace();
+    void release() noexcept;
+    std::uint64_t id_;
+    std::size_t fields_;
+    ScalarActor::StartupInitializer init_;
+    ScalarActor::FramedHandler handler_;
+    unsigned remaining_;
+    std::vector<std::int64_t> snapshot_;
+    std::unique_ptr<ScalarActor> child_;
+};
 } // namespace oresforge::runtime

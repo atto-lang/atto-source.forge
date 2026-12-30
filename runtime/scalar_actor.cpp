@@ -166,3 +166,57 @@ std::size_t ScalarActor::queued() const {
     return count_;
 }
 } // namespace oresforge::runtime
+
+namespace oresforge::runtime {
+SupervisedScalar::SupervisedScalar(std::uint64_t id, std::size_t fields,
+        ScalarActor::StartupInitializer init, ScalarActor::FramedHandler handler,
+        const std::vector<std::int64_t>& values, unsigned limit)
+    : id_(id), fields_(fields), init_(init), handler_(handler), remaining_(limit) {
+    if (!limit || limit > 128 || values.empty() || values.size() > 256)
+        throw std::invalid_argument("invalid startup supervision policy");
+    snapshot_ = values;
+    replace();
+}
+
+void SupervisedScalar::release() noexcept {
+    volatile std::int64_t* ptr = snapshot_.data();
+    for (std::size_t i = 0; i < snapshot_.size(); ++i) ptr[i] = 0;
+    std::vector<std::int64_t>().swap(snapshot_);
+}
+
+SupervisedScalar::~SupervisedScalar() noexcept { release(); }
+
+void SupervisedScalar::replace() {
+    child_.reset();
+    try {
+        auto next = std::make_unique<ScalarActor>(id_, fields_, 1, init_, handler_, snapshot_);
+        if (next->run_one().status != ScalarActor::Turn::Initialized)
+            throw std::logic_error("startup turn missing");
+        child_ = std::move(next);
+        if (!remaining_) release();
+    } catch (...) {
+        release();
+        throw;
+    }
+}
+
+std::int64_t SupervisedScalar::deliver(std::int64_t value) {
+    if (!child_ || child_->try_send(child_->ref(), value) != ScalarActor::Send::Accepted)
+        throw std::logic_error("actor unavailable");
+    try {
+        auto result = child_->run_one();
+        if (result.status != ScalarActor::Turn::Executed) throw std::logic_error("missing DATA");
+        return result.value;
+    } catch (const std::overflow_error&) {
+        if (remaining_) {
+            --remaining_;
+            replace();
+        } else child_.reset();
+        throw;
+    } catch (...) {
+        child_.reset();
+        release();
+        throw;
+    }
+}
+} // namespace oresforge::runtime

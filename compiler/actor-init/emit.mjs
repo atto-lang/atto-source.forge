@@ -59,7 +59,7 @@ export function emit(p) {
     lines.push(
       ' uint64_t generation=1;I mail;while(std::cin>>mail){',
       '  try{std::cout<<deliver(*a0,mail)<<"\\n";}',
-      '  catch(const std::domain_error&){a0.reset();a0=spawn(++generation,init0);}',
+      '  catch(const std::domain_error&){if(generation>=17)throw std::runtime_error("E_RESTART_LIMIT");a0.reset();a0=spawn(++generation,init0);}',
       ' }',
     );
   else {
