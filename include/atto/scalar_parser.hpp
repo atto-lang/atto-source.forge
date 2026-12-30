@@ -1089,8 +1089,83 @@ class Parser {
     }
     return root;
   }
+  // Ordinary i64 expressions form a closed, effect-free DAG. Helper calls
+  // have already been checked and expanded into scalar nodes. Keep prefixes
+  // inside the selected edge so an unused checked calculation still runs.
+  int value_depth_ = 0;
+  std::optional<std::size_t> value_arm(int depth) {
+    const auto base = bindings_.size();
+    std::vector<std::size_t> prefix;
+    const auto boundary = [&] {
+      return current().kind == Kind::name &&
+             (text()=="elif" || text()=="else" || text()=="fi");
+    };
+    while (prefix.size() <= 32) {
+      if (boundary()) break;
+      if (name("const")) {
+        if (!name("int") || current().kind!=Kind::name || !binding_name(text())) break;
+        auto key = text();
+        ++pos_;
+        if (!take(Kind::equals)) break;
+        auto init = expr(depth+1);
+        if (!init || !scalar_cast(*init) || !take(Kind::semicolon)) break;
+        bindings_.emplace_back(key,*init);
+        prefix.push_back(*init);
+        continue;
+      }
+      auto result = expr(depth+1);
+      if (!result) break;
+      const bool comma = take(Kind::comma);
+      const bool semi = !comma && take(Kind::semicolon);
+      if (boundary() && !comma) {
+        bindings_.resize(base);
+        for (auto it=prefix.rbegin(); it!=prefix.rend() && result; ++it)
+          result = append(Node{Op::sequence,*it,*result,0});
+        return result;
+      }
+      if (!comma && !semi) break;
+      prefix.push_back(*result);
+    }
+    bindings_.resize(base);
+    fail(ParseError::syntax);
+    return std::nullopt;
+  }
+
+  std::optional<std::size_t> value_chain(int depth) {
+    if (value_depth_ >= 16) { fail(ParseError::depth_limit); return std::nullopt; }
+    ++value_depth_;
+    struct Restore { int& depth; ~Restore(){ --depth; } } restore{value_depth_};
+    const bool invert = text()!="if";
+    ++pos_;
+    const auto incoming = facts();
+    std::vector<std::pair<std::size_t,std::size_t>> arms;
+    do {
+      if (arms.size() >= 127) { fail(ParseError::node_limit); return std::nullopt; }
+      auto p = guard_or(incoming,0);
+      if (!p || !name("then")) { fail(ParseError::syntax); return std::nullopt; }
+      set_facts(incoming);
+      auto y = value_arm(depth);
+      if (!y) return std::nullopt;
+      arms.emplace_back(p->node,*y);
+    } while (name("elif"));
+    if (!name("else")) { fail(ParseError::syntax); return std::nullopt; }
+    auto tail = value_arm(depth);
+    if (!tail || !name("fi")) { fail(ParseError::syntax); return std::nullopt; }
+    set_facts(incoming);
+    for (auto i=arms.size(); i>0 && tail; --i) {
+      auto [condition,yes] = arms[i-1];
+      auto no = *tail;
+      if (invert && i==1) std::swap(yes,no);
+      tail = append(Node{Op::choose,condition,yes,static_cast<i64>(no)});
+    }
+    return tail;
+  }
+
   [[nodiscard]] std::optional<std::size_t> unary(int depth) {
     if (depth > max_parse_depth) { fail(ParseError::depth_limit); return std::nullopt; }
+    if (!strict_ && current().kind==Kind::name &&
+        (text()=="if" || text()=="ifnot" || text()=="unless"))
+      return postfix(value_chain(depth));
     if (direction_pair()) {
       fail(ParseError::io_direction_unsupported);
       return std::nullopt;
@@ -1662,7 +1737,22 @@ class Parser {
         if(!node)return std::nullopt;
         return Predicate{*node,incoming,incoming};}
     }
-    if(take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
+    // A comparison may use parenthesized arithmetic on its left side.
+    bool grouped = current().kind==Kind::lparen;
+    if (grouped && !strict_) {
+      unsigned level=0;
+      for (auto i=pos_; i+1<tokens_.size(); ++i) {
+        if (tokens_[i].kind==Kind::lparen) ++level;
+        if (tokens_[i].kind==Kind::rparen && --level==0) {
+          const auto& t=tokens_[i+1];
+          const auto word=source_.substr(t.offset,t.length);
+          grouped = t.kind!=Kind::gt && t.kind!=Kind::lt && t.kind!=Kind::equal_equal &&
+                    t.kind!=Kind::not_equal && word!="eq";
+          break;
+        }
+      }
+    }
+    if(grouped && take(Kind::lparen)){auto p=guard_or(incoming,depth+1);if(!p||!take(Kind::rparen))return std::nullopt;return p;}
     auto a=expr(0);if(!a)return std::nullopt;
     Op op,inverse;
     if(take(Kind::equal_equal)||(!strict_&&name("eq"))){op=Op::eq;inverse=Op::ne;}
@@ -1873,33 +1963,50 @@ class Parser {
   };
   std::optional<std::size_t> ordinary_flow(std::vector<ReturnFlow>& flow,int depth,bool branch){
     if(depth>16){fail(ParseError::depth_limit);return std::nullopt;}
-    const auto boundary=[&](){return branch&&current().kind==Kind::name&&(text()=="else"||text()=="fi");};
+    const auto boundary=[&](){return branch&&current().kind==Kind::name&&(text()=="elif"||text()=="else"||text()=="fi");};
     if(boundary())return std::size_t{0};
     if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
     if(name("if")){
-      const auto incoming=facts();auto p=guard_or(incoming,0);
-      if(!p||!name("then")){fail(ParseError::syntax);return std::nullopt;}
-      auto y=ordinary_flow(flow,depth+1,true);
-      if(!y||!*y){fail(ParseError::syntax);return std::nullopt;}
-      set_facts(incoming);
+      const auto incoming=facts();
+      std::vector<std::pair<std::size_t,std::size_t>> arms;
+      bool imperative=false;
+      do {
+        if(arms.size()>=127){fail(ParseError::node_limit);return std::nullopt;}
+        auto p=guard_or(incoming,0);
+        if(arms.empty() && name("do")) imperative=true;
+        else if(!name(imperative?"do":"then")){fail(ParseError::syntax);return std::nullopt;}
+        if(!p)return std::nullopt;
+        auto y=ordinary_flow(flow,depth+1,true);
+        if(!y||(!*y&&!imperative)){fail(ParseError::syntax);return std::nullopt;}
+        arms.emplace_back(p->node,*y);
+        set_facts(incoming);
+      } while(name("elif"));
       std::size_t no=0;
       if(name("else")){
+        const auto& previous=tokens_[pos_-1];
+        const auto start=previous.offset+previous.length;
+        if(imperative && source_.substr(start,current().offset-start).find_first_of("\r\n")==std::string_view::npos)
+          (void)name("do");
         auto n=ordinary_flow(flow,depth+1,true);
-        if(!n||!*n){fail(ParseError::syntax);return std::nullopt;}
+        if(!n||(!*n&&!imperative)){fail(ParseError::syntax);return std::nullopt;}
         no=*n;
       }
       if(!name("fi")){fail(ParseError::syntax);return std::nullopt;}
       set_facts(incoming);
-      const bool total=flow[*y].total&&flow[no].total;
-      std::size_t next=0;
-      if(!total){
-        auto tail=ordinary_flow(flow,depth+1,branch);
-        if(!tail)return std::nullopt;
-        next=*tail;
+      for(auto i=arms.size();i>0;--i){
+        auto [condition,yes]=arms[i-1];
+        const bool total=flow[yes].total&&flow[no].total;
+        std::size_t next=0;
+        if(i==1&&!total){
+          auto tail=ordinary_flow(flow,depth+1,branch);
+          if(!tail)return std::nullopt;
+          next=*tail;
+        }
+        if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
+        flow.push_back(ReturnFlow{false,total||flow[next].total,condition,yes,no,next});
+        no=flow.size()-1;
       }
-      if(flow.size()>=max_nodes){fail(ParseError::node_limit);return std::nullopt;}
-      flow.push_back(ReturnFlow{false,total||flow[next].total,p->node,*y,no,next});
-      return flow.size()-1;
+      return no;
     }
     if(!name("return")&&!take(Kind::caret)){fail(ParseError::syntax);return std::nullopt;}
     auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;
@@ -2164,7 +2271,7 @@ class Parser {
         bindings_.emplace_back(n,cells.front());
         strict_arrays_.emplace_back(n,std::move(cells));continue;
       }
-      auto value=expr(0);
+      auto value=strict_ ? expr(0) : scalar_return_expression();
       if(!value||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
       if(want&&!compatible(*value,*want,ParseError::refinement_binding)){
         fail(ParseError::syntax);return std::nullopt;

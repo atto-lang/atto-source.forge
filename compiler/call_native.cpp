@@ -156,6 +156,20 @@ class Parser {
           module_.functions.at(static_cast<std::size_t>(operand.callee)).returns_scalar_result)
         operand.kind=Kind::ResultCall;
     }
+    // Check all source value regions before emission, including dead arms.
+    // The callable subset has a closed call graph. Retain source writes
+    // explicitly because SSA lowering turns them into ordinary BindInt nodes.
+    std::set<int> checked;
+    while (!value_calls_.empty()) {
+      const auto symbol=*value_calls_.begin();
+      value_calls_.erase(value_calls_.begin());
+      auto target=names_.find(symbol);
+      if(target==names_.end() || writes_.contains(symbol))
+        fail("E_IF_EFFECT: unresolved or mutating conditional callee");
+      if(!checked.insert(target->second).second) continue;
+      for(const auto& node:module_.functions.at(target->second).nodes)
+        if(node.callee>=0) value_calls_.insert(node.name);
+    }
     verify(module_);
     return std::move(module_);
   }
@@ -168,6 +182,15 @@ class Parser {
   Token token_;
   Module module_;
   std::map<std::string,int> names_;
+  std::set<std::string> value_calls_, writes_;
+  void check_value_calls(std::size_t start) {
+    for(auto i=start;i<current_->nodes.size();++i) {
+      const auto& node=current_->nodes[i];
+      if(node.kind==Kind::Call || node.kind==Kind::BoolCall ||
+         node.kind==Kind::ResultCall || node.kind==Kind::OptionCall)
+        value_calls_.insert(node.name);
+    }
+  }
   bool matcher_profile_=false;
   struct MatcherDescriptor { bool array; std::vector<std::vector<std::int64_t>> elements; };
   std::map<std::string,MatcherDescriptor> matcher_constants_;
@@ -1146,7 +1169,7 @@ class Parser {
   };
   bool flow_boundary() const {
     return token_.text.empty() || token_.text=="}" || token_.text=="fi" ||
-           token_.text=="else" || token_.text=="end";
+           token_.text=="elif" || token_.text=="else" || token_.text=="end";
   }
   // Closed literal profile: no operand duplication, no implicit truthiness
   // outside these four statement markers, and no new guest storage.
@@ -1171,7 +1194,8 @@ class Parser {
     return token_.text=="^?" || token_.text=="return?" ||
            token_.text=="^?=" || token_.text=="return?=";
   }
-  int parse_flow(std::vector<Flow>& flows,std::size_t d,bool allow_bindings=false) {
+  int parse_flow(std::vector<Flow>& flows,std::size_t d,bool allow_bindings=false,
+                 std::string_view chain={}) {
     depth(d);
     Flow flow{-1};
     const bool prefixed=take("do");
@@ -1209,6 +1233,7 @@ class Parser {
       int_locals_.erase(name);
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
     } else if(!prefixed && take("set")) {
+      writes_.insert(current_->name);
       if(!allow_bindings || current_->returns_bool)
         fail("scalar update requires function-level int callable");
       const auto name=identifier();
@@ -1280,20 +1305,24 @@ class Parser {
         flow.after=parse_flow(flows,d+1,allow_bindings);
         flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
       }
-    } else if(prefixed || token_.text=="if") {
-      expect("if");
+    } else if(prefixed || token_.text=="if" || !chain.empty()) {
+      expect(chain.empty()?"if":"elif");
       flow.expression=logical_or(d+1);
       require_boolean(flow.expression);
       bool braced=false;
-      if(prefixed) expect("then");
+      bool imperative=chain=="do";
+      if(!chain.empty()) expect(chain);
+      else if(prefixed) expect("then");
       else if(take("{")) braced=true;
       // The core policy uses an explicit condition terminator before do.
       // A semicolon is only admitted with do, not as an empty statement.
-      else if(take(";")) expect("do");
-      else if(!take("do")) expect("then");
+      else if(take(";")) { expect("do"); imperative=true; }
+      else if(take("do")) imperative=true;
+      else expect("then");
       const bool explicit_set=take("set");
       const auto legacy_target=int_locals_.find(token_.text);
       if(explicit_set || (legacy_target!=int_locals_.end() && legacy_target->second.writable)) {
+        writes_.insert(current_->name);
         if(!allow_bindings || current_->returns_bool || (retain_index_names_ && !index_cfg_versions_))
           fail("guarded update requires qualified function-level int callable");
         const auto name=identifier();
@@ -1316,16 +1345,31 @@ class Parser {
         binding->second.source=previous;
         flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
       } else {
-        flow.yes=parse_flow(flows,d+1);
+        if(!imperative || !flow_boundary()) flow.yes=parse_flow(flows,d+1);
         if(braced) expect("}");
-        if(take("else")) {
-          if(braced) expect("{");
-          flow.no=parse_flow(flows,d+1);
-          expect(braced?"}":"fi");
-        } else if(!braced) expect("fi");
-        flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls ||
+        if(!braced && token_.text=="elif") {
+          flow.no=parse_flow(flows,d+1,false,imperative?"do":"then");
+        } else {
+          const auto end_else=token_.offset+token_.text.size();
+          if(take("else")) {
+            if(braced) expect("{");
+            else if(imperative && token_.text=="do" &&
+                    text_.substr(end_else,token_.offset-end_else).find_first_of("\r\n")==std::string_view::npos) {
+              const auto marker=token_;
+              const auto saved=at_;
+              next();
+              if(token_.text=="if" && text_.substr(marker.offset,token_.offset-marker.offset).find_first_of("\r\n")==std::string_view::npos) {
+                token_=marker; at_=saved;
+              }
+            }
+            if(!imperative || !flow_boundary()) flow.no=parse_flow(flows,d+1);
+            if(braced) expect("}");
+          }
+          if(!braced) expect("fi");
+        }
+        flow.falls=flow.yes<0 || flows.at(static_cast<std::size_t>(flow.yes)).falls ||
                    flow.no<0 || flows.at(static_cast<std::size_t>(flow.no)).falls;
-        if(flow.falls && !flow_boundary()) {
+        if(chain.empty() && flow.falls && !flow_boundary()) {
           flow.after=parse_flow(flows,d+1,allow_bindings);
           flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
         }
@@ -1533,8 +1577,46 @@ class Parser {
     return value;
   }
   void depth(std::size_t n) {if(n>kMaxDepth)fail("callable expression nesting too deep");}
+  int value_arm(std::size_t d,bool legacy_tail=false) {
+    std::vector<int> prefixes;
+    std::vector<std::string> names;
+    while(prefixes.size()<=32) {
+      if(take("const")) {
+        expect("int");
+        const auto key=identifier();
+        if(int_locals_.contains(key) || key=="_" || key=="else" || key=="elif" ||
+           key=="fi" || key=="if" || key=="return" || key=="then" ||
+           std::find(current_->parameters.begin(),current_->parameters.end(),key)!=current_->parameters.end())
+          fail("invalid or duplicate conditional local");
+        expect("=");
+        const int init=expr(d+1);
+        require_integer(init);
+        expect(";");
+        int_locals_.emplace(key,IntBinding{init,false});
+        names.push_back(key);
+        prefixes.push_back(init);
+        continue;
+      }
+      int result=expr(d+1);
+      require_integer(result);
+      const bool comma=take(",");
+      // Preserve the outer return delimiter of the historical unclosed form.
+      const bool terminator=legacy_tail && token_.text==";" &&
+        (peek_next()=="}" || peek_next()=="return" || peek_next()=="^");
+      const bool semi=!comma && !terminator && take(";");
+      if(!comma && (token_.text=="else" || token_.text=="elif" || token_.text=="fi" || !semi)) {
+        for(const auto& key:names) int_locals_.erase(key);
+        for(auto it=prefixes.rbegin();it!=prefixes.rend();++it)
+          result=add(Kind::BindInt,0,{}, {*it,result});
+        return result;
+      }
+      prefixes.push_back(result);
+    }
+    fail("conditional prefix budget exceeded");
+  }
   int expr(std::size_t d) {
     depth(d);
+    const auto start=current_->nodes.size();
     if (token_.text=="if" || token_.text=="ifnot" || token_.text=="unless") {
       const bool negated=token_.text!="if";
       next();
@@ -1542,17 +1624,23 @@ class Parser {
       require_boolean(condition);
       if (negated) condition=add(Kind::Not,0,{}, {condition});
       expect("then");
-      const int yes=expr(d+1);
+      std::vector<std::pair<int,int>> arms;
+      arms.emplace_back(condition,value_arm(d));
+      while(take("elif")) {
+        if(arms.size()>=127) fail("conditional arm budget exceeded");
+        condition=logical_or(d+1);
+        require_boolean(condition);
+        expect("then");
+        arms.emplace_back(condition,value_arm(d));
+      }
       expect("else");
-      const int no=expr(d+1);
-      // Admit the canonical explicit fi. Preserve historical unclosed
-      // ordinary value-if in this migration-compatible native-call lane.
-      // Negated forms still require the terminator.
-      if (negated) expect("fi");
-      else take("fi");
-      require_integer(yes);
-      require_integer(no);
-      return add(Kind::If,0,{}, {condition,yes,no});
+      int tail=value_arm(d,!negated && arms.size()==1);
+      if(negated || arms.size()>1) expect("fi");
+      else take("fi"); // historical two-arm migration spelling
+      check_value_calls(start);
+      for(auto it=arms.rbegin();it!=arms.rend();++it)
+        tail=add(Kind::If,0,{}, {it->first,it->second,tail});
+      return tail;
     }
     const int condition=logical_or(d+1);
     if (take("?")) {
@@ -1562,6 +1650,7 @@ class Parser {
       const int no=ternary_arm(d+1);
       require_integer(yes);
       require_integer(no);
+      check_value_calls(start);
       return add(Kind::Ternary,0,{}, {condition,yes,no});
     }
     return condition;
