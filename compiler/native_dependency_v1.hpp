@@ -1,5 +1,6 @@
 #pragma once
 #include "compiler/source_input.hpp"
+#include "../native-deps/handle_plan.hpp"
 #include <charconv>
 #include <cstdint>
 #include <iostream>
@@ -97,7 +98,8 @@ public:
 
 inline int run(int argc, char **argv) {
 #if defined(__linux__) && defined(__x86_64__) && !defined(ATTO_TENANT_ONLY)
-    if (argc != 7 || View(argv[1]) != "--native-dep-v1" || View(argv[2]) != "regular")
+    const bool session = argc == 7 && View(argv[1]) == "--native-session-v1";
+    if (argc != 7 || (!session && View(argv[1]) != "--native-dep-v1") || View(argv[2]) != "regular")
         return 1;
     try {
         View package(argv[3]), symbol(argv[4]), hash(argv[5]);
@@ -107,6 +109,22 @@ inline int run(int argc, char **argv) {
         require(View(argv[6]).ends_with(".atto") && !::lstat(argv[6],&info) && S_ISREG(info.st_mode));
         auto source = read_regular_source(argv[6],262144,"native source exceeds limit");
         Reader r(source);
+        if (session) {
+            std::string plan;
+            require(package == "archive_store" && symbol == "session_blocking");
+            require(atto_native::handle_plan(source,plan) && !plan.empty() && plan.size() <= 1024 &&
+                    plan.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") == View::npos);
+            // System V AMD64 leaves argc/argv in edi/rsi. Plan is argument six.
+            std::cout << ".section .rodata\n.Lpkg: .asciz \"" << package
+                      << "\"\n.Lsym: .asciz \"" << symbol << "\"\n.Lhash: .asciz \"" << hash
+                      << "\"\n.Lplan: .asciz \"" << plan
+                      << "\"\n.text\n.globl main\n.type main,@function\nmain:\n"
+                         " leaq .Lpkg(%rip),%rdx\n leaq .Lsym(%rip),%rcx\n"
+                         " leaq .Lhash(%rip),%r8\n leaq .Lplan(%rip),%r9\n"
+                         " jmp atto_native_launch_session@PLT\n.size main,.-main\n"
+                         ".section .note.GNU-stack,\"\",@progbits\n" << std::flush;
+            return std::cout ? 0 : 1;
+        }
         r.take("import");
         const auto alias = r.name();
         r.take("from");

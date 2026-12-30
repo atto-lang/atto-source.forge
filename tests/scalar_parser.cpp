@@ -5,6 +5,20 @@
 using namespace atto::forge;
 using namespace atto::forge::scalar;
 int main() {
+  const std::string client =
+    "define protocol Gate as initial Shut state Shut as on Unlock -> Open replies Key end "
+    "terminal state Open end define actor Guard implements Gate as end "
+    "pub fnc main(): int { val a = await spawn Guard(); val p = a.call(Unlock()); ";
+  assert(parse_source(client + "return 0; }").error == ParseError::protocol_reply_required);
+  assert(parse_source(client + "val (k: Receipt, b) = await p?; return 0; }").error ==
+         ParseError::protocol_reply_mismatch);
+  const auto answered = client + "val (k: Key, b) = await p?; ";
+  assert(parse_source(answered + "return 0; }").error == ParseError::protocol_terminal_incomplete);
+  assert(parse_source(answered + "b.complete_protocol(); return 0; }").error ==
+         ParseError::protocol_runtime_unsupported);
+  assert(parse_source(answered + "b.complete_protocol(); b.complete_protocol(); return 0; }").error ==
+         ParseError::protocol_affine_handle);
+
   for(const auto* expr:{"seq! ()","seq! (1,)","seq! (,1)","seq! (1;2)",
        "(>)","(> 1,)","seq 1,","seq! ,1","seq ! (1,42)","seq(1,42)",
        "(1,42)","seq! (1 >> 2,42)"}){

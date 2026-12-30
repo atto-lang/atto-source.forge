@@ -1,6 +1,7 @@
 #include "compiler/actor_source.hpp"
 #include <charconv>
 #include <algorithm>
+#include <set>
 #include <vector>
 #include <cstdint>
 #include <limits>
@@ -25,7 +26,7 @@ class Parser final {
             if (white(c)) { ++next_byte_; continue; }
             if (c == '/' && next_byte_ + 1 < source_.size() && source_[next_byte_+1] == '/') {
                 next_byte_ += 2;
-                while (next_byte_ < source_.size() && source_[next_byte_] != '\n') {
+                while (next_byte_ < source_.size() && source_[next_byte_] != '\n' && source_[next_byte_] != '\r') {
                     const auto b = static_cast<unsigned char>(source_[next_byte_++]);
                     if ((b < 32 && b != 9 && b != 13) || b > 126)
                             fail("non-ASCII source byte");
@@ -48,7 +49,7 @@ class Parser final {
             ++next_byte_;
         } else if (c == ':' && next_byte_ < source_.size() && source_[next_byte_] == ':') {
             ++next_byte_;
-        } else if (std::string_view(":(),;=+-{}|.").find(static_cast<char>(c)) == std::string_view::npos) {
+        } else if (std::string_view(":(),;=+-{}|.<>").find(static_cast<char>(c)) == std::string_view::npos) {
             fail("unsupported actor syntax");
         }
         token_ = source_.substr(token_at_, next_byte_ - token_at_);
@@ -98,10 +99,138 @@ class Parser final {
         return negative ? -signed_value : signed_value;
     }
 public:
-    explicit Parser(std::string_view source) : source_(source) {
-        if (source.empty() || source.size() > kMaxSourceBytes)
+    explicit Parser(std::string_view source, std::size_t limit = kMaxSourceBytes) : source_(source) {
+        if (source.empty() || source.size() > limit)
             throw std::runtime_error("actor source: invalid bounded source length");
         advance();
+    }
+    // A counter owns a single actor across turns. The one-shot form may
+    // instead issue a second request to an independent sibling. No spelling
+    // from guest source is interpolated into C++.
+    struct Lifecycle {
+        std::int64_t increment, input;
+        bool serial, siblings;
+        std::vector<std::int64_t> turns;
+    };
+    Lifecycle supervised() {
+        auto name = [&]() {
+            auto n = ident();
+            if (n[0] == '_' || n == "cpu" || n == "gpu" || n == "quantum" ||
+                n == "task" || n == "main" || n == "ActorMail" || n == "stop" || n == "workers" || n == "serial" || n == "spawn" ||
+                n == "with" || n == "under" || n == "val" || n == "stdio" || n == "supervisor")
+                fail("reserved binding");
+            return n;
+        };
+        expect("define");
+        const bool serial = token_ == "serial";
+        if (serial) advance();
+        expect("actor"); const auto actor = name(); expect("as");
+        const bool counter = token_ == "state";
+        auto natural = [&]() {
+            if (token_ == "-" || (token_.size() > 1 && token_.front() == '0'))
+                fail("E_LITERAL");
+            return literal();
+        };
+        std::string field;
+        std::int64_t increment = 0;
+        if (counter) {
+            if (!serial) fail("E_SERIAL_REQUIRED");
+            expect("state"); expect("{"); expect("let"); expect("int");
+            field = name(); expect(":"); increment = natural(); expect(";"); expect("}");
+        }
+        expect("receive"); expect("("); expect("ActorMail"); expect("<"); expect("int"); expect(">");
+        const auto mail = name();
+        expect(")"); expect(":"); expect("void"); expect("{");
+        if (counter) {
+            expect("val"); const auto total = name(); expect("="); expect("handle_state"); expect("(");
+            const auto start = token_at_;
+            expect("critical");
+            if (token_at_ != start + 8) fail("E_CRITICAL_MODE");
+            expect("-");
+            if (token_at_ != start + 9) fail("E_CRITICAL_MODE");
+            expect("write"); expect("|"); const auto view = name(); expect("|");
+            if (total == mail || view == mail || total == view) fail("E_NAME");
+            expect("->"); expect("{");
+            auto projection = [&]() { expect(view); expect("."); expect(field); };
+            projection(); expect("="); projection(); expect("+"); expect(mail); expect(".");
+            expect("value"); expect(";"); projection(); expect(";"); expect("}");
+            expect(")"); expect(";");
+            expect("self"); expect("."); expect("send"); expect("("); expect(total); expect(")"); expect(";");
+        } else {
+            expect("self"); expect("."); expect("send"); expect("("); expect(mail); expect(".");
+            expect("value"); expect("+"); increment = literal(); expect(")"); expect(";");
+            expect("self"); expect("."); expect("end"); expect("("); expect(")"); expect(";");
+        }
+        expect("return"); expect(";"); expect("}"); expect("end");
+        expect("pub"); expect("async"); expect("routine"); expect("main");
+        expect("("); expect(")"); expect(":"); expect("void"); expect("{");
+        auto spawn = [&]() {
+            expect("val"); const auto child = name(); expect("="); expect("spawn"); expect(actor);
+            expect("("); expect(")");
+            if (token_ == "under") {
+                advance(); expect("workers");
+            } else if (token_ == "with") {
+                advance(); expect("{"); expect("supervisor"); expect("="); expect("workers");
+                expect(";"); expect("}");
+            } else fail("E_SUPERVISOR_REQUIRED");
+            expect(";"); expect("await"); expect(child); expect("."); expect("get_ready");
+            expect("("); expect(")"); expect(";");
+            return child;
+        };
+        const auto first = spawn();
+        const bool siblings = !counter && token_ == "val";
+        const auto second = siblings ? spawn() : std::string{};
+        if (first == second) fail("E_REPLY_BINDING");
+        auto send = [&](const std::string& child) {
+            expect(child); expect("."); expect("send"); expect("(");
+        };
+        std::string reply;
+        std::set<std::string> bindings{first, second};
+        auto receive = [&](const std::string& child) {
+            expect(")"); expect(";"); expect("val");
+            const auto result = name();
+            if (!bindings.insert(result).second) fail("E_REPLY_BINDING");
+            expect("="); expect("("); expect("await"); expect(child); expect("."); expect("outputs");
+            expect("."); expect("next"); expect("("); expect(")"); expect(")"); expect(".");
+            expect("value"); expect("."); expect("unwrap"); expect("("); expect(")"); expect(";");
+            reply = result;
+        };
+        auto read_reply = [&]() {
+            if (token_ != reply) fail("E_REPLY_BINDING");
+            advance(); expect("."); expect("value");
+        };
+        auto write = [&]() {
+            expect("stdio"); expect("."); expect("stdout"); expect("."); expect("write");
+            expect("("); read_reply(); expect(")"); expect(";");
+        };
+        Lifecycle plan{increment, 0, serial, siblings, {}};
+        if (counter) {
+            auto sum = increment;
+            do {
+                if (plan.turns.size() >= 64) fail("E_TURN_LIMIT");
+                send(first);
+                const auto input = natural();
+                if (input > std::numeric_limits<std::int64_t>::max() - sum) fail("E_OVERFLOW");
+                sum += input;
+                plan.turns.push_back(input);
+                receive(first);
+                write();
+            } while (token_ == first);
+            expect("stop"); expect(first); expect(";");
+        } else {
+            send(first); plan.input = literal(); receive(first);
+            if (siblings) { send(second); read_reply(); receive(second); }
+            write();
+        }
+        auto done = [&](const std::string& child) {
+            expect("await"); expect(child); expect("."); expect("get_done");
+            expect("("); expect(")"); expect(";");
+        };
+        done(first);
+        if (siblings) done(second);
+        expect("return"); expect(";"); expect("}");
+        if (!token_.empty()) fail("trailing supervised source");
+        return plan;
     }
     enum class Scope { legacy, read, write };
     struct Plan {
@@ -222,10 +351,7 @@ public:
 };
 } // namespace
 
-std::string emit_cxx(std::string_view source) {
-    // Verify the entire input before emitting any C++ or executable symbol.
-    // Unsupported AttoLang constructs never silently compile as host code.
-    const auto plan = Parser(source).parse();
+static std::string emit_plan(Parser::Plan plan) {
     std::ostringstream output;
     output << "// Forge stage-0 verified .atto scalar actor; NOT general actor support.\n"
               "#include \"runtime/arena/ActorOwnedI64Heap.h\"\n"
@@ -327,5 +453,30 @@ std::string emit_cxx(std::string_view source) {
               "    throw;\n"
               "  }\n}\n";
     return output.str();
+}
+
+std::string emit_cxx(std::string_view source) {
+    return emit_plan(Parser(source).parse());
+}
+
+std::string emit_supervised_cxx(std::string_view source) {
+    const auto plan = Parser(source, supervised_source_limit).supervised();
+    // Both profiles share the same protected heap and checked addition.
+    auto cpp = emit_plan({plan.increment, false, Parser::Scope::write});
+    if (!plan.turns.empty()) {
+        cpp += "#include \"runtime/supervised_scalar.hpp\"\nint main() { return "
+               "oresforge::runtime::run_supervised_counter(oresforge_actor_init, "
+               "oresforge_actor_handle, {";
+        for (auto input : plan.turns) cpp += std::to_string(input) + ",";
+        return cpp + "}); }\n";
+    }
+    cpp += "#include \"runtime/supervised_scalar.hpp\"\nint main() { return "
+           "oresforge::runtime::run_supervised_scalar(oresforge_actor_init, "
+           "oresforge_actor_handle, ";
+    cpp += plan.input == std::numeric_limits<std::int64_t>::min()
+        ? "std::numeric_limits<std::int64_t>::min()" : std::to_string(plan.input);
+    cpp += plan.serial ? ", true" : ", false";
+    cpp += plan.siblings ? ", 2); }\n" : ", 1); }\n";
+    return cpp;
 }
 } // namespace oresforge::actor_source

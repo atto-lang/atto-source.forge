@@ -12,6 +12,9 @@ struct FlatPlacement {
   std::vector<layout::Decl> owners;
   std::vector<Step> steps;
   std::vector<std::size_t> result;
+  // Nonempty only for an automatic ::make owner. Each index is a
+  // physical field, in constructor execution order.
+  std::vector<std::size_t> initialization_order{};
 };
 [[nodiscard]] inline bool fits_flat(std::uint64_t width,std::int64_t v){
   switch(width){
@@ -59,6 +62,14 @@ struct FlatShape {std::vector<layout::Layout> layouts;std::vector<FlatLeaf> leav
 }
 [[nodiscard]] inline std::optional<std::int64_t> verify_flat_placement(const FlatPlacement& p){
   if(!flat_shape(p)||p.steps.empty()||p.steps.size()>32||p.result.empty()||p.result.size()>8)return std::nullopt;
+  if(!p.initialization_order.empty()){
+    if(p.owners.size()!=1||p.initialization_order.size()!=p.widths.size())return std::nullopt;
+    unsigned seen=0;
+    for(auto slot:p.initialization_order){
+      if(slot>=p.widths.size()||(seen&(1u<<slot)))return std::nullopt;
+      seen|=1u<<slot;
+    }
+  }
   enum class State{empty,live,freed};State state=State::empty;
   unsigned generation=0;std::optional<unsigned> bound;
   std::vector<std::int64_t> fields,values;

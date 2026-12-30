@@ -36,7 +36,8 @@ std::string read_file(const char* path) {
 }
 }
 int main(int argc,char** argv) {
-  if(argc>1 && std::string_view(argv[1])=="--native-dep-v1")
+  if (argc > 1 && (std::string_view(argv[1]) == "--native-dep-v1" ||
+                   std::string_view(argv[1]) == "--native-session-v1"))
     return oresforge::native_dependency_v1::run(argc,argv);
   if(argc>1 && std::string_view(argv[1])=="machine-graph-v1")
     return oresforge::machine_graph_cli(argc,argv);
