@@ -1,0 +1,392 @@
+{
+  "schema": "atto-diagnostic-catalog-v1",
+  "owner": "forge",
+  "source_revision": "212f4647c62bf183502f77d9ade18b6aaceb5729",
+  "definitions": [
+    {
+      "code": "E_FORGE_BOOL_OPERAND",
+      "title": "Bool operand",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_BOOL_OPERAND"
+    },
+    {
+      "code": "E_FORGE_DUPLICATE_LOCAL",
+      "title": "Duplicate local",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_DUPLICATE_LOCAL"
+    },
+    {
+      "code": "E_FORGE_ENTRY_ESCAPE_UNSUPPORTED",
+      "title": "Entry escape unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ENTRY_ESCAPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_ENTRY_PROJECTION_UNSUPPORTED",
+      "title": "Entry projection unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ENTRY_PROJECTION_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_ENTRY_SCOPE_UNSUPPORTED",
+      "title": "Entry scope unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_ENTRY_SCOPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_I32_RANGE",
+      "title": "I32 range",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_I32_RANGE"
+    },
+    {
+      "code": "E_FORGE_IMMUTABLE",
+      "title": "Immutable",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_IMMUTABLE"
+    },
+    {
+      "code": "E_FORGE_IO_DIRECTION_UNSUPPORTED",
+      "title": "Io direction unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_IO_DIRECTION_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_LOCK_UNSUPPORTED",
+      "title": "Lock unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_LOCK_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_MISSING_INITIALIZER",
+      "title": "Missing initializer",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_MISSING_INITIALIZER"
+    },
+    {
+      "code": "E_FORGE_NEW_REQUIRED",
+      "title": "New required",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_NEW_REQUIRED"
+    },
+    {
+      "code": "E_FORGE_OWNERSHIP_BANG_UNSUPPORTED",
+      "title": "Ownership bang unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_OWNERSHIP_BANG_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_PAIR_ESCAPE_UNSUPPORTED",
+      "title": "Pair escape unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_ESCAPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_PAIR_KEY_TYPE",
+      "title": "Pair key type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_KEY_TYPE"
+    },
+    {
+      "code": "E_FORGE_PAIR_KEY_UNSUPPORTED",
+      "title": "Pair key unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_KEY_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_PAIR_PROJECTION_UNSUPPORTED",
+      "title": "Pair projection unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_PROJECTION_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_PAIR_SCOPE_UNSUPPORTED",
+      "title": "Pair scope unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PAIR_SCOPE_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_PARSE_DEPTH",
+      "title": "Parse depth",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_DEPTH"
+    },
+    {
+      "code": "E_FORGE_PARSE_LEXICAL",
+      "title": "Parse lexical",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_LEXICAL"
+    },
+    {
+      "code": "E_FORGE_PARSE_NODES",
+      "title": "Parse nodes",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_NODES"
+    },
+    {
+      "code": "E_FORGE_PARSE_RANGE",
+      "title": "Parse range",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_RANGE"
+    },
+    {
+      "code": "E_FORGE_PARSE_SYNTAX",
+      "title": "Parse syntax",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_SYNTAX"
+    },
+    {
+      "code": "E_FORGE_PARSE_UNKNOWN",
+      "title": "Parse unknown",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_PARSE_UNKNOWN"
+    },
+    {
+      "code": "E_FORGE_POINTER_PROFILE",
+      "title": "Pointer profile",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_POINTER_PROFILE"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_BINDING",
+      "title": "Refinement binding",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_BINDING"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_BODY",
+      "title": "Refinement body",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_BODY"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_CALL",
+      "title": "Refinement call",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_CALL"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_CAST",
+      "title": "Refinement cast",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_CAST"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_CONTRACT",
+      "title": "Refinement contract",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_CONTRACT"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_DUPLICATE",
+      "title": "Refinement duplicate",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_DUPLICATE"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_EMPTY",
+      "title": "Refinement empty",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_EMPTY"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_EXPORT",
+      "title": "Refinement export",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_EXPORT"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_POSTCONDITION",
+      "title": "Refinement postcondition",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_POSTCONDITION"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_PRECONDITION",
+      "title": "Refinement precondition",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_PRECONDITION"
+    },
+    {
+      "code": "E_FORGE_REFINEMENT_RETURN",
+      "title": "Refinement return",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_REFINEMENT_RETURN"
+    },
+    {
+      "code": "E_FORGE_SOURCE_BIDI",
+      "title": "Source bidi",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SOURCE_BIDI"
+    },
+    {
+      "code": "E_FORGE_SPAWN_OPTIONS_UNSUPPORTED",
+      "title": "Spawn options unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SPAWN_OPTIONS_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_STDOUT_PROFILE_UNSUPPORTED",
+      "title": "Stdout profile unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_STDOUT_PROFILE_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_SUSPENDS_UNSUPPORTED",
+      "title": "Suspends unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_SUSPENDS_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_TASK_RETURN_TYPE",
+      "title": "Task return type",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TASK_RETURN_TYPE"
+    },
+    {
+      "code": "E_FORGE_TASK_UNSUPPORTED",
+      "title": "Task unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TASK_UNSUPPORTED"
+    },
+    {
+      "code": "E_FORGE_TELEMETRY_SCOPE",
+      "title": "Telemetry scope",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_TELEMETRY_SCOPE"
+    },
+    {
+      "code": "E_FORGE_UNBOUND_LOCAL",
+      "title": "Unbound local",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNBOUND_LOCAL"
+    },
+    {
+      "code": "E_FORGE_UNIT_ATTACHMENT",
+      "title": "Unit attachment",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_ATTACHMENT"
+    },
+    {
+      "code": "E_FORGE_UNIT_DIMENSION",
+      "title": "Unit dimension",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_DIMENSION"
+    },
+    {
+      "code": "E_FORGE_UNIT_DUPLICATE",
+      "title": "Unit duplicate",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_DUPLICATE"
+    },
+    {
+      "code": "E_FORGE_UNIT_ERASURE",
+      "title": "Unit erasure",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_ERASURE"
+    },
+    {
+      "code": "E_FORGE_UNIT_INEXACT",
+      "title": "Unit inexact",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_INEXACT"
+    },
+    {
+      "code": "E_FORGE_UNIT_LIMIT",
+      "title": "Unit limit",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_LIMIT"
+    },
+    {
+      "code": "E_FORGE_UNIT_NAME",
+      "title": "Unit name",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_NAME"
+    },
+    {
+      "code": "E_FORGE_UNIT_RANGE",
+      "title": "Unit range",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_RANGE"
+    },
+    {
+      "code": "E_FORGE_UNIT_SCALE",
+      "title": "Unit scale",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNIT_SCALE"
+    },
+    {
+      "code": "E_FORGE_UNSUPPORTED_CONTINUOUS_PIPE",
+      "title": "Unsupported continuous pipe",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_UNSUPPORTED_CONTINUOUS_PIPE"
+    },
+    {
+      "code": "E_FORGE_VERIFY_UNPROVEN",
+      "title": "Verify unproven",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_VERIFY_UNPROVEN"
+    },
+    {
+      "code": "E_FORGE_VERIFY_UNSUPPORTED",
+      "title": "Verify unsupported",
+      "families": [],
+      "kind": "Backend",
+      "legacy": "E_VERIFY_UNSUPPORTED"
+    }
+  ]
+}
