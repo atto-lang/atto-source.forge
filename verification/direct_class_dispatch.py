@@ -166,7 +166,44 @@ int main() {
     eight = wide.replace("pub fnc main", children + "pub fnc main").replace(
         "tag eq 0 ? new Left() : new Right()", chain + "new C7()")
     triple = dynamic.replace("new Right()", "tag eq -1 ? new Base() : new Right()")
+    # The interface has no field offsets. Its inherited writer targets the
+    # second field, while read(int) dispatches through the runtime receiver.
+    mutable = (DEEP.replace("  read(int n):int;",
+                            "  read(int n):int; read():int; bump(mut self)(int n):void;")
+               .replace("let int seed", "let int padding=81; let int seed")
+               .replace("let Reader x", "let mut Reader x")
+               .replace("return x.read(7);", """let mut Reader y=new Leaf();
+  x.bump(2); y.bump(5);
+  return x.read()+y.read()+x.read(7);"""))
+    overflow = mutable.replace("x.bump(2)", "x.bump(9223372036854775807)")
+    mutable_rejections = [
+        (mutable.replace("let mut Reader x", "let Reader x"), "immutable receiver"),
+        (mutable.replace("pub bump", "bump"), "incompatible interface slot"),
+        (mutable.replace("bump(mut self)(int n):void;", "read(mut self)(int n):void;"),
+         "duplicate-slot"),
+        (mutable.replace("bump(mut self)(int n):void;", "extra(mut self)():void;"),
+         "incompatible interface slot"),
+        (mutable.replace("bump(mut self)(int n):void;", "bump(int n):int;"),
+         "incompatible interface slot"),
+        (mutable.replace("bump(mut self)(int n):void;", "bump(mut self)():void;"),
+         "missing interface slot"),
+        (mutable.replace("return x.read()+", "return x.bump(3)+"),
+         "unsupported method result context"),
+        (mutable.replace("x.bump(2);", "x.read();"), "unsupported method result context"),
+        (mutable.replace("bump(mut self)(int n):void;", "bump(mut self)(int n):int;"),
+         "unexpected token"),
+        (mutable.replace("bump(mut self)(int n):void;", "bump(mut other)(int n):void;"),
+         "unexpected token"),
+    ]
+    mutable_cases = [(mutable, [30, 40]), (overflow, ["error 65537", "error 65537"]),
+                     *mutable_rejections]
+    encoded = (json.dumps(mutable_cases, indent=2) + "\n").encode()
+    require(hashlib.sha256(encoded).hexdigest() ==
+            "c3e61913b44a3b2a407b00d2b6803b33d2233fcbee82aa55a457ca5fe279f2a1",
+            "mutable-interface-dispatch-v1 corpus drift")
     cases = [
+        (mutable, {0: 30}, 40, 1, 2),
+        (overflow, {}, "error 65537", 1, 2),
         (eight, {key: 12+i for i, key in enumerate(keys)}, 19, 1, 8),
         (triple, {0: 22, -1: 17}, 32, 1, 3),
         (triple.replace("eq -1", "eq 0"), {0: 22}, 32, 1, 3),
@@ -373,6 +410,7 @@ pub fnc main():int{
             limit.stderr)
     interface = NOMINAL[0][1]
     for source, diagnostic in [
+        *mutable_rejections,
         *((src, want) for _, src, want in NOMINAL if isinstance(want, str)),
         (chain64.replace("pub fnc main", "define class C64 extends C63 as end pub fnc main"),
          "class count budget exceeded"),

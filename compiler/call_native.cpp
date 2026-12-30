@@ -207,10 +207,12 @@ class Parser {
     struct Slot {
       std::string symbol;
       bool visible;
+      // The contract describes receiver access, never a concrete field offset.
+      bool mutating;
       std::optional<std::size_t> write_index;
     };
     using Table=std::map<std::string,std::map<std::size_t,Slot>>;
-    // Interface slots describe only public read-only integer signatures.
+    // Interface slots describe integer queries and mutating void commands.
     // Keep them distinct from allocation targets and concrete method bodies.
     std::map<std::string,Table> interfaces;
     std::size_t requirements=0;
@@ -225,6 +227,8 @@ class Parser {
         take("pub");
         const auto member=name();
         expect("(");
+        const bool writes=take("mut");
+        if (writes) { expect("self"); expect(")"); expect("("); }
         std::set<std::string> params;
         if (!take(")")) {
           do {
@@ -234,8 +238,8 @@ class Parser {
           } while (take(","));
           expect(")");
         }
-        expect(":"); expect("int"); expect(";");
-        if (!interfaces.at(id)[member].emplace(params.size(),Slot{"",true,std::nullopt}).second)
+        expect(":"); expect(writes?"void":"int"); expect(";");
+        if (!interfaces.at(id)[member].emplace(params.size(),Slot{"",true,writes,std::nullopt}).second)
           fail("duplicate-slot");
       }
       expect("define");
@@ -260,7 +264,8 @@ class Parser {
             if (family==effective.end() || !family->second.contains(requirement.first))
               fail("missing interface slot");
             const auto& impl=family->second.at(requirement.first);
-            if (!impl.visible || impl.write_index) fail("incompatible interface slot");
+            if (!impl.visible || impl.mutating!=requirement.second.mutating)
+              fail("incompatible interface slot");
           }
     };
     expect("class");
@@ -309,7 +314,7 @@ class Parser {
           expect(")");
         }
         const auto symbol=declaring+"."+member+"$arity"+std::to_string(params.size());
-        auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,std::nullopt});
+        auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,writes,std::nullopt});
         if (!inserted)
           fail("duplicate-slot");
         function(symbol);
@@ -464,7 +469,9 @@ class Parser {
       std::vector<const Slot*> targets;
       for (const auto* table : receiver.choices) {
         const auto& impl=table->at(member).at(slot->first);
-        if (impl.write_index!=slot->second.write_index) fail("inconsistent receiver mutation");
+        if (impl.write_index.has_value()!=slot->second.mutating ||
+            (!targets.empty() && impl.write_index!=targets.front()->write_index))
+          fail("inconsistent receiver mutation");
         targets.push_back(&impl);
       }
       const auto& target=*targets.front();
