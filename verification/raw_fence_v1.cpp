@@ -9,7 +9,9 @@ using namespace oresforge::source_syntax;
 static void require(bool ok) { if(!ok) throw std::runtime_error("raw fence mismatch"); }
 int main() {
   constexpr std::array<char,3> quotes={'\'', '"', '`'};
-  constexpr std::string_view alphabet="'\"`|\\a\n";
+  // An array of characters, not a string_view literal: libc++ cannot take a
+  // literal's length in a constant expression here.
+  constexpr std::array<char,7> alphabet={'\'','"','`','|','\\','a','\n'};
   std::array<std::array<std::regex,3>,3> oracle;
   for(std::size_t q=0;q<quotes.size();++q) for(std::size_t w=1;w<=3;++w) {
     std::string pattern(1,quotes[q]);

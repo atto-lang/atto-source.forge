@@ -5,6 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <cstdlib>
+#include <unistd.h> // mkdtemp on macOS
 using namespace oresforge::runtime::durable;
 static std::vector<std::uint8_t> b(const std::string& s){return {s.begin(),s.end()};}
 template<class F>static bool rejects(F f){try{f();return false;}catch(const std::exception&){return true;}}

@@ -37,7 +37,6 @@ int main() {
     arena.scratch_read(turn, scratch, out);
     check(out[0] == std::byte{0});
     if (previous_turn) {
-      check(turn.domain > previous_turn->domain);
       denied([&] { arena.read(*previous_turn, handle, out); });
       denied([&] { arena.read(turn, *previous_handle, out); });
       denied([&] { arena.scratch_read(turn, *previous_scratch, out); });

@@ -151,7 +151,7 @@ inline constexpr std::size_t max_strict_tokens = 256;
       const bool keyword = word == "throw" || word == "raise" || word == "panic" ||
           word == "trap" || word == "copy" || word == "take" || word == "move" ||
           word == "borrow" || word == "share" || word == "pin" || word == "drop" ||
-          word == "pipe" || word == "rpipe" || word == "stop" || word == "expand";
+          word == "freeze" || word == "weak" || word == "pipe" || word == "rpipe" || word == "stop" || word == "expand";
       if (keyword && !comparison && i < src.size() && src[i] == '!') {
         const auto suffix = src.substr(i, 2);
         const bool extended = (word == "copy" && suffix == "!!") ||

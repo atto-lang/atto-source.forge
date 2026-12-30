@@ -38,6 +38,8 @@ class ActorArena final {
   struct Turn {
     Turn(const Turn&) = default;
     Turn& operator=(const Turn&) = default;
+    // Comparing issued tickets reveals no field and cannot create one.
+    friend bool operator==(const Turn&, const Turn&) = default;
    private:
     friend class ActorArena;
     Turn(std::uint64_t d, std::uint64_t e) : domain(d), epoch(e) {}

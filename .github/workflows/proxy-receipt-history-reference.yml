@@ -31,7 +31,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain --untracked-files=all)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object include/atto/proxy_receipt_gate_v1.hpp)" = 6679196b5d94838d0e193459bac0dc62865a3c7e
+          test "$(git hash-object include/atto/proxy_receipt_gate_v1.hpp)" = d7b36f4c97eaab3c8482991d9d795dd01457a9b9
           test "$(git hash-object tests/proxy_receipt_history_reference.cpp)" = 507802e5ba3451b01c6d316aec701036c833ae9b
           "$CXX" --version
           "$CXX" -std=c++20 "$OPT" -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -Iinclude tests/proxy_receipt_history_reference.cpp -o "$RUNNER_TEMP/probe"

@@ -32,7 +32,7 @@ jobs:
           test -z "$(git status --porcelain)"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           # Historical pin and scope audit: docs/NATIVE_FRAME_BUDGET_PROVENANCE_V2.md.
-          test "$(git hash-object --no-filters compiler/call_native.cpp)" = 171981ee3735392269b3d22bff90f93611f30c42
+          test "$(git hash-object --no-filters compiler/call_native.cpp)" = a057cc36f2398eb9c84ac0893d2bd9b373929b92
           test "$(git hash-object --no-filters compiler/native_stack_envelope.hpp)" = fe294eee0f8cf17c865523ada4a0502bbe4d61ff
           test "$(git hash-object --no-filters compiler/native_stack_budget.hpp)" = 0b4af85238a5e9e0e14581a788dc223c0f0e2d90
           test "$(git hash-object --no-filters compiler/call_native_stack_envelope.hpp)" = 2740396c3e455d2357ca87314a258806127d44f9

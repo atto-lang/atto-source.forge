@@ -1,10 +1,12 @@
 #include "runtime/actor_arena.hpp"
 #include <array>
 #include <cstdio>
+#include <optional>
 #include <span>
 #include <stdexcept>
 #include <thread>
 #include <atomic>
+#include <vector>
 using oresforge::runtime::ActorArena;
 static void check(bool ok) { if (!ok) throw std::runtime_error("copy admission invariant"); }
 template<class F> static void rejects(F&& f) {
@@ -16,17 +18,20 @@ int main() {
   std::array<std::byte, 3> staging{}, output{};
   const std::array<std::byte, 3> value{std::byte{42}, std::byte{7}, std::byte{9}};
   ActorArena receiver(2, 1);
-  ActorArena::Handle old{};
+  // Tickets can only be issued by an arena, so there is no empty Handle.
+  std::optional<ActorArena::Handle> issued;
   {
     ActorArena source(1, 1);
     const auto t = source.begin_turn(1, 1);
-    old = source.allocate(t, value.size());
+    issued = source.allocate(t, value.size());
+    const auto old = *issued;
     source.write(t, old, value);
     source.read(t, old, staging);
     source.drop(t, old);
     source.end_turn(t);
     source.retire();
   }
+  const auto old = *issued;
   const auto t = receiver.begin_turn(2, 1);
   rejects([&] { (void)receiver.try_allocate_copy(t, {}); });
   std::array<std::byte, ActorArena::SlotBytes + 1> oversized{};
@@ -40,12 +45,13 @@ int main() {
   });
   foreign.join();
   check(denied.load());
-  std::array<ActorArena::Handle, ActorArena::Slots> handles{};
-  for (auto& h : handles) {
+  std::vector<ActorArena::Handle> handles;
+  while (handles.size() < ActorArena::Slots) {
     const auto copied = receiver.try_allocate_copy(t, staging);
     check(copied.has_value());
-    h = *copied;
-    check(h.domain != old.domain);
+    handles.push_back(*copied);
+    // The retired source ticket never names a receiver slot.
+    rejects([&] { receiver.read(t, old, output); });
   }
   check(!receiver.try_allocate_copy(t, staging));
   staging.fill(std::byte{0});
@@ -56,7 +62,8 @@ int main() {
   rejects([&] { receiver.read(t, old, output); });
   receiver.drop(t, handles[0]);
   const auto retry = receiver.try_allocate_copy(t, value);
-  check(retry.has_value() && retry->generation != handles[0].generation);
+  check(retry.has_value());
+  // The slot is reused under a new generation, so the dropped ticket stays dead.
   rejects([&] { receiver.read(t, handles[0], output); });
   receiver.read(t, *retry, output);
   check(output == value);

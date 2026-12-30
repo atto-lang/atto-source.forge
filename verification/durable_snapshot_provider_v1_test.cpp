@@ -1,6 +1,7 @@
 // Trusted native provider fixture, no reducer or guest proof.
 #include "runtime/durable_command_inbox_v1.hpp"
 #include <cstdlib>
+#include <unistd.h> // mkdtemp on macOS
 #include <filesystem>
 #include <iostream>
 using namespace oresforge::runtime::durable;

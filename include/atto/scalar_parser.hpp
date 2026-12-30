@@ -1676,13 +1676,30 @@ class Parser {
     }else{fail(ParseError::verify_unsupported);return std::nullopt;}
     auto b=expr(0);if(!b)return std::nullopt;
     auto yes=incoming,no=incoming;
-    if(ranges_[*b].lo==ranges_[*b].hi){
-      for(std::size_t i=0;i<incoming.size();++i)if(out_.nodes[*a].op==Op::copy&&
-        out_.nodes[*a].left==incoming[i].first&&dims_[*a]==dims_[incoming[i].first]&&scales_[*a]==scales_[incoming[i].first]){
-        yes[i].second=incoming[i].second.restrict(op,ranges_[*b].lo);
-        no[i].second=incoming[i].second.restrict(inverse,ranges_[*b].lo);
+    auto swap_op=[](Op c){
+      switch(c){
+        case Op::lt:return Op::gt; case Op::le:return Op::ge;
+        case Op::gt:return Op::lt; case Op::ge:return Op::le;
+        default:return c;
       }
-    }
+    };
+    // Read both projections from the incoming facts, before either update.
+    auto project=[&](std::size_t operand,Range peer,Op on_true,Op on_false){
+      for(std::size_t i=0;i<incoming.size();++i){
+        const auto [slot,r]=incoming[i];
+        if(out_.nodes[operand].op!=Op::copy||out_.nodes[operand].left!=slot||
+           dims_[operand]!=dims_[slot]||scales_[operand]!=scales_[slot])continue;
+        auto edge=[&](Op cmp){
+          if(cmp==Op::eq)return r.restrict(Op::ge,peer.lo).restrict(Op::le,peer.hi);
+          if(cmp==Op::ne&&peer.lo!=peer.hi)return r;
+          return r.restrict(cmp,(cmp==Op::lt||cmp==Op::le)?peer.hi:peer.lo);
+        };
+        yes[i].second=edge(on_true);
+        no[i].second=edge(on_false);
+      }
+    };
+    project(*a,ranges_[*b],op,inverse);
+    project(*b,ranges_[*a],swap_op(op),swap_op(inverse));
     auto c=append(Node{op,*a,*b,0});if(!c)return std::nullopt;
     return Predicate{*c,std::move(yes),std::move(no)};
   }
@@ -1923,7 +1940,16 @@ class Parser {
       return result;
     }
     if(!name("return")&&!take(Kind::caret)){fail(ParseError::syntax);return std::nullopt;}
-    auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;return root;
+    auto root=scalar_return_expression();if(!root||!take(Kind::semicolon))return std::nullopt;
+    if(!return_checks_.empty()){
+      auto params=return_params_;
+      for(std::size_t i=0;i<params.size();++i){
+        params[i].lo=ranges_[i].lo;
+        params[i].hi=ranges_[i].hi;
+      }
+      if(!prove_contracts(return_checks_,*root,params))return std::nullopt;
+    }
+    return root;
   }
   using MutableTypes=std::vector<std::pair<std::string_view,Refinement>>;
   using ContinueBranch=std::function<std::optional<std::size_t>(int)>;
@@ -2510,6 +2536,8 @@ class Parser {
     if(n.op==Op::div&&nonnegative)return relation(n.left,param,params,nonnegative,depth+1)&&positive_constant(n.right,params,depth+1);
     return false;
   }
+  std::vector<Contract> return_checks_;
+  std::vector<Refinement> return_params_;
   bool prove_contracts(const std::vector<Contract>& checks,std::size_t root,const std::vector<Refinement>& params){
     const auto r=ranges_[root];
     for(const auto& c:checks){
@@ -2581,8 +2609,11 @@ class Parser {
           ++pos_;end_delimited=true;
         }else{fail(ParseError::syntax);return false;}
       }
+      if(strict_){return_checks_=*checks;return_params_=params;}
       auto root=binding_body(*result,end_delimited);
-      if(!root||!prove_contracts(*checks,*root,params))return false;
+      return_checks_.clear();
+      return_params_.clear();
+      if(!root||(!strict_&&!prove_contracts(*checks,*root,params)))return false;
       out_.root=*root;
       if(!validate_ast(out_))return false;
       helpers_.push_back(Helper{fname,std::move(params),*result,std::move(out_.nodes),std::move(dims_),std::move(scales_),std::move(ranges_)});

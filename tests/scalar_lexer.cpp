@@ -119,12 +119,18 @@ int main() {
   // Unlowered ownership operations fail closed, but the typed pointer
   // profile must continue to tokenize its ref!/deref!/unref! aliases.
   for (const std::string_view src : {
-      "copy!42", "take!item", "borrow! mut item", "share!item",
-      "pin!item", "drop!item", "freeze!item", "weak!item",
-      "copy!eqfoo", "copy!eq\xC3\xA9" }) {
+      "copy! 42", "take! item", "borrow! mut item", "share! item",
+      "pin! item", "drop! item", "freeze! item", "weak! item",
+      "copy! eqfoo", "copy! eq\xC3\xA9" }) {
     const auto lexed = tokenize(src);
     assert(lexed.error == LexError::ownership_bang_unsupported);
     assert(lexed.error_offset == 0);
+  }
+  // Without the required separator, the spacing error is reported first.
+  for (const std::string_view src : {
+      "copy!42", "take!item", "share!item", "pin!item", "drop!item",
+      "freeze!item", "weak!item", "copy!eqfoo", "copy!eq\xC3\xA9" }) {
+    assert(tokenize(src).error == LexError::bang_keyword_whitespace);
   }
   for (const std::string_view src : {
       "copy!=item", "copy!eq item", "copy !item",

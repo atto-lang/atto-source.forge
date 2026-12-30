@@ -1,6 +1,7 @@
 // Host-only differential over the existing fixed-slot actor arena.
 // No raw Offset32 ABI, guest lowering, or actual stack-placement claim.
 #include "runtime/actor_arena.hpp"
+#include <vector>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -80,8 +81,8 @@ int main(){
     const auto cases=differential<1>(arena,turn)+differential<2>(arena,turn)
         +differential<3>(arena,turn)+differential<8>(arena,turn)+differential<16>(arena,turn);
     check(cases==1150);
-    std::array<ActorArena::Handle,ActorArena::Slots> slots{};
-    for(auto& h:slots)h=arena.allocate(turn,8);
+    std::vector<ActorArena::Handle> slots;
+    while(slots.size()<ActorArena::Slots)slots.push_back(arena.allocate(turn,8));
     const std::array<std::byte,8> marker{std::byte{42}};
     arena.write(turn,slots.front(),marker);
     denied([&]{(void)arena.allocate(turn,8);});

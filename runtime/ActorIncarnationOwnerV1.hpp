@@ -163,7 +163,7 @@ class ActorIncarnationOwnerV1 final {
     }
     // A failed signal allocation/depth check cannot consume DATA.
     OwnerScopeSignalV1 signal(lexical_parent ? &lexical_parent->signal_ : nullptr);
-    ActorArena::Turn physical{};
+    std::optional<ActorArena::Turn> physical;
     std::optional<std::vector<std::uint8_t>> message;
     {
       std::scoped_lock lock(gate_);
@@ -195,7 +195,7 @@ class ActorIncarnationOwnerV1 final {
 
     std::exception_ptr failure;
     {
-      Turn context(*this, actor, physical, signal);
+      Turn context(*this, actor, *physical, signal);
       try {
         std::invoke(std::forward<Handler>(handler), context,
                     std::span<const std::uint8_t>(*message));
@@ -215,7 +215,7 @@ class ActorIncarnationOwnerV1 final {
       std::scoped_lock lock(gate_);
       bool ended = false;
       try {
-        arena_->end_turn(physical);
+        arena_->end_turn(*physical);
         ended = true;
       } catch (...) {
         if (!failure) failure = std::current_exception();
@@ -227,7 +227,7 @@ class ActorIncarnationOwnerV1 final {
       if (ended) {
         in_turn_ = false;
         carrier_ = {};
-        physical_ = {};
+        physical_.reset();
       }
       if (failure) {
         mailbox_.close();
@@ -291,7 +291,7 @@ class ActorIncarnationOwnerV1 final {
   const std::size_t heap_bytes_, stack_bytes_, heap_slots_, max_frames_;
   std::unique_ptr<ActorArena> arena_;
   std::unique_ptr<ActorIncarnationMemoryV1> memory_;
-  ActorArena::Turn physical_{};
+  std::optional<ActorArena::Turn> physical_;
   std::thread::id carrier_{};
   bool in_turn_ = false;
   bool stopping_ = false;
@@ -303,8 +303,7 @@ class ActorIncarnationOwnerV1 final {
     std::scoped_lock lock(gate_);
     if (!in_turn_ || stopping_ || quarantined_ || !memory_ ||
         carrier_ != std::this_thread::get_id() ||
-        turn.physical_.domain != physical_.domain ||
-        turn.physical_.epoch != physical_.epoch ||
+        !physical_ || turn.physical_ != *physical_ ||
         turn.actor_.id != current_.id ||
         turn.actor_.generation != current_.generation ||
         !mailbox_.authorizes(turn.actor_))
