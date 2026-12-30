@@ -91,6 +91,7 @@ impl<'a> Frame<'a> {
             Host::Print(ty) => {
                 match ty {
                     Type::Int => write!(self.output, "{a}"),
+                    Type::U64 => write!(self.output, "{}", a as u64),
                     Type::Float => write!(self.output, "{:?}", f64::from_bits(a as u64)),
                     _ => return Err("invalid print type".into()),
                 }

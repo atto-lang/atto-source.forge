@@ -71,6 +71,10 @@ fn shared_guests() {
     for (source, want) in [
         (fixture!("core_counter_math"), "0\n"),
         (fixture!("tasks"), "0|8042|3.75"),
+        (
+            fixture!("u64"),
+            "18446744073709551615|0|9223372036854775808|0|12000|8",
+        ),
         (fixture!("unsigned"), "4294967295|4294967295|0|2147483648|0"),
         (fixture!("resize"), "24000|8|1.5"),
     ] {
@@ -125,6 +129,23 @@ fn aliases_routing_growth_and_retention() {
 #[test]
 fn reject_before_publication() {
     for mode in ["check", "ir", "run"] {
+        denied(invoke(mode, fixture!("neg_u64_delta"), 2), "argument type");
+        denied(
+            invoke(mode, fixture!("neg_u64_overflow"), 2),
+            "invalid u64 literal",
+        );
+        for body in [
+            "h.add(1u64);",
+            "val x=c.new_u64(1); x.add(-1u64);",
+            "val x=c.new_u64(1); x.add(1.0);",
+            "val x=c.new_u64(1); c.value_int(x);",
+            "val x: ShardedCounter<int> = c.automatic_u64();",
+            "val x: u64 = c.value_int(h);",
+            "c.value_u64(h);",
+            "val x=c.new_u64(0);",
+        ] {
+            denied(invoke(mode, &program(body), 2), "");
+        }
         denied(
             invoke(mode, fixture!("neg_counter_delta"), 2),
             "argument type mismatch",

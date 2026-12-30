@@ -11,10 +11,12 @@ fn require(test: bool, error: &str) -> R<()> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Type {
     Int,
+    U64,
     Float,
     Bool,
     Void,
     IntHandle,
+    U64Handle,
     FloatHandle,
 }
 use Type::*;
@@ -22,18 +24,23 @@ impl Type {
     fn number(self) -> R<Type> {
         match self {
             IntHandle => Ok(Int),
+            U64Handle => Ok(U64),
             FloatHandle => Ok(Float),
             _ => Err("expected a counter".into()),
         }
     }
     fn handle(self) -> bool {
-        matches!(self, IntHandle | FloatHandle)
+        matches!(self, IntHandle | U64Handle | FloatHandle)
     }
 }
 
 pub type Reg = usize;
 #[derive(Debug, Clone, Copy)]
 pub enum Compare {
+    Ult,
+    Ugt,
+    Ule,
+    Uge,
     Lt,
     Gt,
     Eq,
@@ -61,6 +68,7 @@ pub enum Host {
 }
 #[derive(Debug)]
 pub enum Op {
+    WrappingAdd(Reg, Reg, Reg),
     Const(Reg, i64),
     Copy(Reg, Reg),
     Compare(Reg, Compare, Reg, Reg),
@@ -134,6 +142,8 @@ fn lex(mut s: &str) -> R<Vec<&str>> {
                 let decimals = s[n..].bytes().take_while(u8::is_ascii_digit).count();
                 require(decimals > 0, "missing fractional digits")?;
                 n += decimals;
+            } else if s[n..].starts_with("u64") {
+                n += 3;
             }
             n
         } else if ["==", "!=", "<=", ">=", "||", "&&"]
@@ -243,6 +253,7 @@ impl<'a, 'p> Parser<'a, 'p> {
                         | "throw"
                         | "void"
                         | "bool"
+                        | "u64"
                         | "float"
                         | "int"
                         | "end"
@@ -269,6 +280,9 @@ impl<'a, 'p> Parser<'a, 'p> {
         )
     }
     fn ty(&mut self) -> R<Type> {
+        if self.eat("u64") {
+            return Ok(U64);
+        }
         if self.eat("int") {
             return Ok(Int);
         }
@@ -285,6 +299,8 @@ impl<'a, 'p> Parser<'a, 'p> {
         self.need("<")?;
         let t = if self.eat("int") {
             IntHandle
+        } else if self.eat("u64") {
+            U64Handle
         } else {
             self.need("float")?;
             FloatHandle
@@ -401,6 +417,11 @@ impl<'a, 'p> Parser<'a, 'p> {
             return Ok(Value(result, r));
         }
         let Value(t, h) = self.local(owner)?;
+        if let (U64, "wrapping_add", [Value(U64, delta)]) = (t, member, a.as_slice()) {
+            let dst = self.reg();
+            self.f.code.push(Op::WrappingAdd(dst, h, *delta));
+            return Ok(Value(U64, dst));
+        }
         let number = t.number()?;
         Ok(match (member, a.as_slice()) {
             ("add", [Value(t, x)]) if *t == number => self.host(Void, Host::Add, h, *x),
@@ -440,6 +461,11 @@ impl<'a, 'p> Parser<'a, 'p> {
             } else {
                 word.to_owned()
             };
+            if let Some(raw) = word.strip_suffix("u64") {
+                require(!neg, "invalid u64 literal")?;
+                let bits = raw.parse::<u64>().map_err(|_| "invalid u64 literal")?;
+                return Ok(self.constant(U64, bits as i64));
+            }
             if word.contains('.') {
                 let x = digits.parse::<f64>().map_err(|_| "invalid float")?;
                 require(x.is_finite(), "invalid float")?;
@@ -497,7 +523,10 @@ impl<'a, 'p> Parser<'a, 'p> {
                 x = self.host(Float, Host::FloatPlus, x.1, y.1);
                 continue;
             }
-            require(x.0 == Int, "expected integer operands")?;
+            require(
+                x.0 == Int || (x.0 == U64 && prec < 5),
+                "expected integer operands",
+            )?;
             if prec >= 5 {
                 let kind = match op {
                     "+" => Host::Plus,
@@ -510,6 +539,10 @@ impl<'a, 'p> Parser<'a, 'p> {
                 let c = match op {
                     "==" => Compare::Eq,
                     "!=" => Compare::Ne,
+                    "<" if x.0 == U64 => Compare::Ult,
+                    ">" if x.0 == U64 => Compare::Ugt,
+                    "<=" if x.0 == U64 => Compare::Ule,
+                    ">=" if x.0 == U64 => Compare::Uge,
                     "<" => Compare::Lt,
                     ">" => Compare::Gt,
                     "<=" => Compare::Le,
@@ -707,7 +740,7 @@ impl<'a, 'p> Parser<'a, 'p> {
                     self.host(Void, Host::Text(text[1..text.len() - 1].to_owned()), 0, 0);
                 } else {
                     let x = self.expr(0, 0)?;
-                    require(matches!(x.0, Int | Float), "invalid stdout argument")?;
+                    require(matches!(x.0, Int | U64 | Float), "invalid stdout argument")?;
                     self.host(Void, Host::Print(x.0), x.1, 0);
                 }
                 self.need(")")?;

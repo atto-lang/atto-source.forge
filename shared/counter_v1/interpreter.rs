@@ -23,6 +23,7 @@ impl Execute for Interpreter {
             let op = &f.code[pc];
             pc += 1;
             match *op {
+                Op::WrappingAdd(dst, l, h) => r[dst] = r[l].wrapping_add(r[h]),
                 Op::Const(dst, n) => r[dst] = n,
                 Op::Copy(dst, src) => r[dst] = r[src],
                 Op::Compare(dst, cmp, l, h) => {
@@ -34,6 +35,10 @@ impl Execute for Interpreter {
                         Compare::Gt => a > b,
                         Compare::Le => a <= b,
                         Compare::Ge => a >= b,
+                        Compare::Ult => (a as u64) < b as u64,
+                        Compare::Ugt => (a as u64) > b as u64,
+                        Compare::Ule => (a as u64) <= b as u64,
+                        Compare::Uge => (a as u64) >= b as u64,
                     } as i64;
                 }
                 Op::Call(dst, target, ref regs) => {

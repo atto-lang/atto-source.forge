@@ -1,10 +1,15 @@
 # Hosted counter programs
 
 Use the exact selectors `atto.std/sharded_counter` and
-`atto.core/counter_math`. The [shared source and contract](https://github.com/atto-lang/atto-common-source/blob/a33134d106a76aa0f11941faac0dda4fb4e04471/docs/SHARDED_COUNTER.md)
+`atto.core/counter_math`. The [shared source and contract](https://github.com/atto-lang/atto-common-source/blob/2c1b75c370f30aadc93e80fc9df2eb0db6e3bde8/docs/SHARDED_COUNTER.md)
 define the Atto API, admission limits and concurrency semantics.
 The build verifies the embedded module and frontend bytes. Local guest files
 cannot replace either module.
+
+Use `new_u64(width)` or `automatic_u64()` for a `ShardedCounter<u64>`.
+Call `counter.add(1u64)` with a typed delta and `value_u64(counter)` to
+read the unsigned sum. The [guest test](../fixtures/sharded-counter/u64.atto) covers wraparound
+and concurrent updates while shrinking.
 
 The normal Forge `run` command interprets the checked register program.
 It calls the shared C++20 atomic storage through a small host interface.
