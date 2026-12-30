@@ -33,6 +33,10 @@ public:
                                       std::uint64_t, ActorFrameStack&);
     using FramedHandler = std::int64_t (*)(OresActorI64Heap*, std::uint64_t,
                                           std::uint64_t, std::int64_t, ActorFrameStack&);
+    using StartupInitializer = void (*)(OresActorI64Heap*, std::uint64_t, std::uint64_t,
+                                        ActorFrameStack&, const std::vector<std::int64_t>&);
+    ScalarActor(std::uint64_t id, std::size_t fields, std::size_t mailbox_capacity,
+                StartupInitializer, FramedHandler, const std::vector<std::int64_t>& inputs);
     enum class Send { Accepted, Full, Closed, Foreign };
     enum class Turn { Initialized, Executed, Empty, Busy, Stopped };
     struct Result { Turn status; std::int64_t value = 0; };
@@ -57,12 +61,16 @@ public:
     std::size_t queued() const;
 private:
     ScalarActor(std::uint64_t id, std::size_t fields, std::size_t mailbox_capacity,
-                Initializer, Handler, FramedInitializer, FramedHandler, std::uint64_t fuel);
+                Initializer, Handler, FramedInitializer, FramedHandler, std::uint64_t fuel,
+                StartupInitializer = nullptr, const std::vector<std::int64_t>* = nullptr);
     const std::uint64_t id_;
     std::shared_ptr<const ScalarActorIdentity> identity_;
     std::vector<std::int64_t> ring_;
     OresActorI64Heap* heap_ = nullptr;
     std::unique_ptr<ActorFrameStack> frames_;
+    StartupInitializer startup_ = nullptr;
+    std::vector<std::int64_t> inputs_;
+    void release_inputs() noexcept;
     Initializer initializer_;
     Handler handler_;
     FramedInitializer framed_initializer_ = nullptr;

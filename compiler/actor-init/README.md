@@ -1,5 +1,17 @@
 # Experimental integer actor initialization
 
+## Backend integration
+
+The stage-0 actor compiler now emits a checked initializer from named projections. ScalarActor copies and releases the supplied vector and closes the mailbox on startup failure. The native startup and existing stage-0 regression suites passed. The caller still provides values in schema order and the receiver retains Forge stage-0 syntax.
+
+Run from the checkout root.
+
+```sh
+bash verification/actor_startup.sh
+```
+
+## Initial experimental runner
+
 Generated C++ drives ScalarActor through its initializer, mailbox, turn heap and retirement APIs.
 
 From the repository root, run these commands with Node.js.

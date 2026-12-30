@@ -15,27 +15,45 @@ ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capac
 
 ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capacity,
                          Initializer initialize, Handler handler,
-                         FramedInitializer framed_initialize, FramedHandler framed_handler, std::uint64_t fuel)
+                         FramedInitializer framed_initialize, FramedHandler framed_handler, std::uint64_t fuel,
+                         StartupInitializer startup, const std::vector<std::int64_t>* inputs)
     : id_(id), initializer_(initialize), handler_(handler),
       framed_initializer_(framed_initialize), framed_handler_(framed_handler) {
     // Validate before allocating either mailbox storage or an authority.
     const bool legacy = initialize != nullptr && handler != nullptr;
-    const bool framed = framed_initialize != nullptr && framed_handler != nullptr;
+    const bool framed = (framed_initialize || startup) && framed_handler;
+    if ((startup != nullptr) != (inputs != nullptr) || (startup && framed_initialize) ||
+        (inputs && (inputs->empty() || inputs->size() > 256)))
+        throw std::invalid_argument("invalid scalar actor startup");
     if (!id || !fields || fields > 4096 || !capacity || capacity > 4096 ||
         legacy == framed ||
         (initialize == nullptr) != (handler == nullptr) ||
-        (framed_initialize == nullptr) != (framed_handler == nullptr))
+        (!framed_initialize && !startup) != (framed_handler == nullptr))
         throw std::invalid_argument("invalid bounded scalar actor configuration");
     // Reserve actor-private frame bytes during construction, never in a
     // guest turn. Failure does not publish an actor with half a stack.
     auto frames = std::make_unique<ActorFrameStack>(id, 1, ActorFrameStack::max_frames, ActorFrameStack::max_bytes, fuel);
     identity_ = std::make_shared<ScalarActorIdentity>();
     ring_.resize(capacity);
+    startup_ = startup;
+    if (inputs) inputs_ = *inputs;
     heap_ = ores_actor_i64_heap_open(id, 1, fields);
     frames_ = std::move(frames);
     // Initialization is CONTROL work for the first admitted worker turn.
     // Constructing metadata must not execute a child's code on its parent.
 }
+ScalarActor::ScalarActor(std::uint64_t id, std::size_t fields, std::size_t capacity,
+                         StartupInitializer init, FramedHandler handler,
+                         const std::vector<std::int64_t>& inputs)
+    : ScalarActor(id, fields, capacity, nullptr, nullptr, nullptr, handler,
+                  CooperationBudget::kMaxFuel, init, &inputs) {}
+
+void ScalarActor::release_inputs() noexcept {
+    volatile std::int64_t* data = inputs_.data();
+    for (std::size_t i = 0; i < inputs_.size(); ++i) data[i] = 0;
+    std::vector<std::int64_t>().swap(inputs_);
+}
+
 void ScalarActor::wipe_queue() noexcept {
     volatile std::int64_t* bytes = ring_.data();
     for (std::size_t i = 0; i < ring_.size(); ++i) bytes[i] = 0;
@@ -43,6 +61,7 @@ void ScalarActor::wipe_queue() noexcept {
 }
 ScalarActor::~ScalarActor() noexcept {
     if (active_) std::abort(); // external scheduler must fence its callbacks
+    release_inputs();
     wipe_queue();
     if (frames_) frames_->retire();
     if (heap_) {
@@ -84,6 +103,7 @@ ScalarActor::Result ScalarActor::run_one() {
     try {
         turn = ores_actor_i64_heap_enter(heap_, id_, 1);
     } catch (...) {
+        release_inputs();
         frames_->retire();
         std::scoped_lock lock(mutex_);
         active_ = false;
@@ -97,7 +117,10 @@ ScalarActor::Result ScalarActor::run_one() {
         // This is separate *logical* frame storage, not a switched OS stack.
         ActorFrameStack::Turn frame_turn(*frames_);
         if (!initialized_) {
-            if (framed_initializer_) framed_initializer_(heap_, turn.domain, turn.epoch, *frames_);
+            if (startup_) {
+                startup_(heap_, turn.domain, turn.epoch, *frames_, inputs_);
+                release_inputs();
+            } else if (framed_initializer_) framed_initializer_(heap_, turn.domain, turn.epoch, *frames_);
             else initializer_(heap_, turn.domain, turn.epoch);
         }
         // Only the admitted physical carrier invokes the callbacks; they
@@ -111,6 +134,7 @@ ScalarActor::Result ScalarActor::run_one() {
         if (frames_->poisoned() || frames_->retired())
             throw std::logic_error("actor frame poisoned or retired");
     } catch (...) {
+        release_inputs();
         frames_->retire();
         ores_actor_i64_heap_leave(heap_, turn);
         std::scoped_lock lock(mutex_);
@@ -131,7 +155,7 @@ ScalarActor::Result ScalarActor::run_one() {
 void ScalarActor::stop() {
     std::scoped_lock lock(mutex_);
     stopped_ = true;
-    if (!active_ && !count_) frames_->retire();
+    if (!active_ && !count_) { release_inputs(); frames_->retire(); }
 }
 bool ScalarActor::done() const {
     std::scoped_lock lock(mutex_);

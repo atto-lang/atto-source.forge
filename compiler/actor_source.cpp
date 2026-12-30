@@ -1,5 +1,7 @@
 #include "compiler/actor_source.hpp"
 #include <charconv>
+#include <algorithm>
+#include <vector>
 #include <cstdint>
 #include <limits>
 #include <sstream>
@@ -102,11 +104,61 @@ public:
         advance();
     }
     enum class Scope { legacy, read, write };
-    struct Plan {std::int64_t initial; bool subtract; Scope scope;};
+    struct Plan {
+        std::int64_t initial;
+        bool subtract;
+        Scope scope;
+        std::size_t inputs = 0;
+        std::vector<std::pair<bool, std::size_t>> projections{};
+    };
     Plan parse() {
         expect("define"); expect("actor");
         const auto actor = ident();
         expect("as");
+        if (token_ == "init") {
+            advance(); expect("{");
+            std::vector<std::string> keys;
+            while (token_ != "}") {
+                expect("int");
+                const auto key = ident();
+                if (std::find(keys.begin(), keys.end(), key) != keys.end()) fail("E_INIT_DUPLICATE");
+                if (keys.size() == 256) fail("E_INIT_LIMIT");
+                keys.push_back(key); expect(";");
+            }
+            if (keys.empty()) fail("E_INIT_SCHEMA");
+            advance(); expect("let"); expect("int"); const auto field = ident(); expect(";");
+            expect("on_start"); expect("("); expect(")"); expect(":"); expect("void"); expect("{");
+            if (token_ != "const" && token_ != "val") fail("E_INIT_TAKE");
+            advance(); const auto data = ident();
+            expect("="); expect("self"); expect("."); expect("take_init"); expect("("); expect(")"); expect(";");
+            expect("self"); expect("."); expect(field); expect("=");
+            Plan plan{0, false, Scope::legacy};
+            plan.inputs = keys.size();
+            bool minus = false;
+            for (;;) {
+                expect(data); expect(".");
+                const auto key = ident();
+                const auto it = std::find(keys.begin(), keys.end(), key);
+                if (it == keys.end()) fail("E_INIT_UNKNOWN");
+                if (plan.projections.size() == 64) fail("E_INIT_LIMIT");
+                plan.projections.emplace_back(minus, static_cast<std::size_t>(it - keys.begin()));
+                if (token_ == ";") break;
+                minus = token_ == "-";
+                if (!minus && token_ != "+") fail("E_INIT_TYPE");
+                advance();
+            }
+            advance(); expect("return"); expect(";"); expect("}");
+            expect("receive"); expect("("); expect("int"); const auto msg = ident();
+            if (field == msg || msg == "_" || field == "_" || actor == "_") fail("invalid binding");
+            expect(")"); expect("->"); expect("int"); expect("::");
+            expect(field); expect("="); expect(field);
+            plan.subtract = token_ == "-";
+            if (plan.subtract) advance(); else expect("+");
+            expect(msg); expect(";"); expect("return"); expect(field); expect(";");
+            expect("end"); expect("end");
+            if (!token_.empty()) fail("trailing actor source");
+            return plan;
+        }
         const bool sealed = token_ == "state";
         if (sealed) { advance(); expect("{"); }
         expect("let"); expect("int");
@@ -180,13 +232,24 @@ std::string emit_cxx(std::string_view source) {
               "#include \"runtime/actor_frames.hpp\"\n"
               "#include <array>\n#include <cstdint>\n#include <cstring>\n"
               "#include <limits>\n#include <stdexcept>\n"
-              "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames) {\n"
-              "  frames.admit_bounded_callback(frames.current_turn());\n"
-              "  ";
+              "#include <vector>\n"
+              "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames";
+    if (plan.inputs) output << ", const std::vector<std::int64_t>& inputs";
+    output << ") {\n  frames.admit_bounded_callback(frames.current_turn());\n  ";
+    if (plan.inputs) {
+        output << "if (inputs.size() != " << plan.inputs << ") throw std::invalid_argument(\"E_INIT_MISSING\");\n"
+               << "  auto initial = inputs[" << plan.projections.front().second << "];\n";
+        for (std::size_t i = 1; i < plan.projections.size(); ++i) {
+            const auto [minus, slot] = plan.projections[i];
+            output << "  if (__builtin_" << (minus ? "sub" : "add") << "_overflow(initial, inputs["
+                   << slot << "], &initial)) throw std::overflow_error(\"E_INIT_OVERFLOW\");\n";
+        }
+    }
     output << (plan.scope == Parser::Scope::legacy
         ? "ores_actor_i64_heap_field_init_mutable" : "ores_actor_i64_heap_field_init_protected")
            << "(h, d, e, 0, ";
-    if (plan.initial == std::numeric_limits<std::int64_t>::min())
+    if (plan.inputs) output << "initial";
+    else if (plan.initial == std::numeric_limits<std::int64_t>::min())
         output << "std::numeric_limits<std::int64_t>::min()";
     else output << plan.initial;
     output << ");\n}\n"
