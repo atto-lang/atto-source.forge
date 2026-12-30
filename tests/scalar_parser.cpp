@@ -316,6 +316,14 @@ int main() {
     assert(rejected.error == ParseError::ownership_bang_unsupported);
     assert(parse_error_name(rejected.error) == "E_OWNERSHIP_BANG_UNSUPPORTED");
   }
+  for (const auto* keyword : {"lt!", "lifetime!"}) {
+    for (const auto* gap : {"", " ", "\n"}) {
+      const auto bad = parse_source(std::string("fnc main(): int { ") + keyword + gap + "(x, result); return 42; }");
+      assert(bad.error == ParseError::lifetime_context);
+      assert(parse_error_name(bad.error) == "E_LIFETIME_CONTEXT");
+    }
+  }
+  assert(parse_source("fnc main(): int { /* lt!(x) */ return 42; }").ok());
   const auto unspaced = parse_source("fnc main(): int {return copy!42;}");
   assert(unspaced.error == ParseError::bang_keyword_whitespace);
   assert(parse_error_name(unspaced.error) == "E_BANG_KEYWORD_WHITESPACE");

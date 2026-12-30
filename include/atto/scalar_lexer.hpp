@@ -12,7 +12,7 @@ enum class Kind {
   plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, bullet, at, end
 };
 struct Token { Kind kind; std::size_t offset; std::size_t length; };
-enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace };
+enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail, lifetime_context, bang_keyword_whitespace };
 struct Lexed {
   std::vector<Token> tokens;
   LexError error = LexError::none;
@@ -135,6 +135,14 @@ inline constexpr std::size_t max_strict_tokens = 256;
         out.error = LexError::suspension_unsupported;
         out.error_offset = start;
         return out;
+      }
+      if ((word == "lt" || word == "lifetime") && i < src.size() && src[i] == '!') {
+        const auto next = src.find_first_not_of(" \t\r\n\v\f", i + 1);
+        if (next != std::string_view::npos && src[next] == '(') {
+          out.error = LexError::lifetime_context;
+          out.error_offset = start;
+          return out;
+        }
       }
       const bool unlowered_ownership =
           word == "copy" || word == "take" || word == "borrow" ||

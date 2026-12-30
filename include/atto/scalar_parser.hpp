@@ -40,6 +40,7 @@ inline constexpr char E_REMOVED_RT_FAIL[] = "E_REMOVED_RT_FAIL";
 enum class ParseError {
   none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace,
   protocol_cfg_unsupported,
+  lifetime_context,
   protocol_header_mismatch,
   protocol_state,
   protocol_affine_handle,
@@ -72,6 +73,7 @@ enum class ParseError {
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
     case ParseError::unsafe_unsupported: return "UNSAFE_BACKEND_UNSUPPORTED";
     case ParseError::removed_rt_fail: return E_REMOVED_RT_FAIL;
+    case ParseError::lifetime_context: return "E_LIFETIME_CONTEXT";
     case ParseError::bang_keyword_whitespace: return E_BANG_KEYWORD_WHITESPACE;
     case ParseError::spawn_options_unsupported: return "E_SPAWN_OPTIONS_UNSUPPORTED";
     case ParseError::stdout_profile_unsupported: return "E_STDOUT_PROFILE_UNSUPPORTED";
@@ -3568,6 +3570,7 @@ public:
     if (!lexed.ok()) {
       out_.error = lexed.error == LexError::bang_keyword_whitespace
           ? ParseError::bang_keyword_whitespace
+          : lexed.error == LexError::lifetime_context ? ParseError::lifetime_context
           : lexed.error == LexError::ownership_bang_unsupported
           ? ParseError::ownership_bang_unsupported
           : lexed.error == LexError::suspension_unsupported
