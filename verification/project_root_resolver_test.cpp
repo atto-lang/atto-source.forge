@@ -145,6 +145,32 @@ int main() {
         write(project / "src/routes/main.ores", "fnc main():int{return 42;}\n");
         write(project / "src/routes/local.ores", "fnc local():int{return 42;}\n");
         const auto importer = project / "src/routes/main.ores";
+        const auto current = project / "src/routes/main.atto";
+        const auto local = project / "src/routes/local.atto";
+        write(current, "fnc main():int{return 1;}\n");
+        reject([&] { (void)relative_source(current, "./local", project); },
+               "canonical relative import fell back to .ores");
+        reject([&] { (void)project_root_source(project, "+/src/routes/local", SourceDialect::atto); },
+               "canonical rooted import fell back to .ores");
+        write(local, "fnc local():int{return 1;}\n");
+        check(relative_source(current, "./local", project) == local,
+              "canonical relative import selected a legacy sibling");
+        check(project_root_source(project, "+/src/routes/local", SourceDialect::atto) == local,
+              "canonical rooted import selected a legacy sibling");
+        check(project_root_source(project, "+/src/routes/local.atto") == local,
+              "explicit canonical rooted source unresolved");
+        check(project_root_source(project, "+/src/routes/local") == project / "src/routes/local.ores",
+              "legacy rooted resolution changed");
+        check(relative_source(current, "./local.ores", project) == project / "src/routes/local.ores",
+              "explicit legacy sibling unresolved");
+        std::error_code link_error;
+        fs::create_symlink(project / "src/routes/local.ores", project / "src/routes/alias.atto", link_error);
+        if (!link_error) {
+            reject([&] { (void)relative_source(current, "./alias", project); },
+                   "canonical import followed a legacy source alias");
+            reject([&] { (void)project_root_source(project, "+/src/routes/alias.atto"); },
+                   "rooted import followed a legacy source alias");
+        }
         check(relative_source(importer, "./local", project) ==
                   fs::canonical(project / "src/routes/local.ores"),
               "relative ./ import did not resolve");

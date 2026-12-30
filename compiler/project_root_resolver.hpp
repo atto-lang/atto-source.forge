@@ -210,8 +210,15 @@ inline void require_no_nested_manifest(const fs::path& root, const fs::path& can
 
 // Requires an explicitly selected, physically verified package manifest.
 // Never falls back to the current directory, vendor, or ambient search paths.
+enum class SourceDialect { atto, legacy_ores };
+
+inline bool guest_source(const fs::path& path) {
+    return path.extension() == ".atto" || path.extension() == ".ores";
+}
+
 inline fs::path project_root_source(const fs::path& manifest_dir,
-                                    std::string_view specifier) {
+                                    std::string_view specifier,
+                                    SourceDialect dialect) {
     if (specifier.size() < 3 || specifier.substr(0, 2) != "+/")
         throw std::invalid_argument("expected canonical +/ source import");
     if (specifier.size() > 4096)
@@ -247,13 +254,14 @@ inline fs::path project_root_source(const fs::path& manifest_dir,
     require_v1_manifest_text(snapshot);
     const auto selected_root = configured_project_root_text(root, snapshot);
     auto candidate = selected_root / fs::path(std::string(suffix));
-    if (candidate.extension().empty()) candidate += ".ores";
+    if (candidate.extension().empty())
+        candidate += (dialect == SourceDialect::atto ? ".atto" : ".ores");
     if (!fs::is_regular_file(candidate))
         throw std::invalid_argument("project-root source not found");
-    if (candidate.extension() != ".ores")
-        throw std::invalid_argument("non-Oreslang source requires unsupported backend");
+    if (!guest_source(candidate))
+        throw std::invalid_argument("expected an .atto or legacy .ores source");
     const auto physical = fs::canonical(candidate);
-    if (physical.extension() != ".ores" || !within(selected_root, physical))
+    if (physical.extension() != candidate.extension() || !within(selected_root, physical))
         throw std::invalid_argument("project-root source escapes physical package root");
     // A source spelled through a nested package symlink to a parent-owned
     // physical file is still a cross-package import and must be denied.
@@ -261,6 +269,12 @@ inline fs::path project_root_source(const fs::path& manifest_dir,
     require_no_nested_manifest(selected_root, physical);
     return physical;
 }
+// The original entry point has no importer context. Keep its legacy default.
+inline fs::path project_root_source(const fs::path& manifest_dir,
+                                    std::string_view specifier) {
+    return project_root_source(manifest_dir, specifier, SourceDialect::legacy_ores);
+}
+
 // Host-only explicit relative resolution: this does not wire any import
 // into Forge's parser/IR. The caller must supply the already-authorized
 // physical package source root. Do not infer authority from process CWD.
@@ -281,19 +295,20 @@ inline fs::path relative_source(const fs::path& importer,
     // alone would erase traversal into a nested package via a back-reference.
     const fs::path spelled_owner = fs::absolute(importer).lexically_normal();
     const fs::path owner = fs::canonical(importer);
-    if (!fs::is_regular_file(owner) || owner.extension() != ".ores" ||
+    if (!fs::is_regular_file(owner) || !guest_source(owner) ||
+        owner.extension() != spelled_owner.extension() ||
         !within(root, owner) || !within(root, spelled_owner))
         throw std::invalid_argument("relative importer is outside source root");
     require_no_nested_manifest(root, spelled_owner);
     require_no_nested_manifest(root, owner);
     auto spelled = (owner.parent_path() / fs::path(std::string(specifier))).lexically_normal();
-    if (spelled.extension().empty()) spelled += ".ores";
-    if (spelled.extension() != ".ores" || !within(root, spelled))
+    if (spelled.extension().empty()) spelled += owner.extension();
+    if (!guest_source(spelled) || !within(root, spelled))
         throw std::invalid_argument("relative source escapes owning package");
     if (!fs::is_regular_file(spelled))
         throw std::invalid_argument("relative source file not found");
     const auto physical = fs::canonical(spelled);
-    if (physical.extension() != ".ores" || !within(root, physical))
+    if (physical.extension() != spelled.extension() || !within(root, physical))
         throw std::invalid_argument("relative source escapes physical package root");
     if (physical == owner)
         throw std::invalid_argument("relative source cannot import itself");
