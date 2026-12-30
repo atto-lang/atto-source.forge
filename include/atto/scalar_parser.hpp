@@ -2982,7 +2982,7 @@ class Parser {
   }
 
 
-  [[nodiscard]] bool placement_flat() {
+  [[nodiscard]] bool placement_flat(bool automatic=false) {
     using K=FlatPlacement::Kind;FlatPlacement plan;
     std::vector<std::string> fields,names;
     auto bad=[&](){fail(ParseError::pointer_profile);return false;};
@@ -3041,6 +3041,7 @@ class Parser {
         const auto field=std::find_if(decl.fields.begin(),decl.fields.end(),
           [&](const auto& f){return f.first==text();});
         if(field==decl.fields.end())return bad();
+        if(automatic)plan.initialization_order.push_back(static_cast<std::size_t>(field-decl.fields.begin()));
         const auto bit=init::Mask{1}<<static_cast<std::size_t>(field-decl.fields.begin());
         ++pos_;
         if(!k(Kind::equals)||!w(field->first)||!k(Kind::semicolon)||
@@ -3065,8 +3066,38 @@ class Parser {
       return true;
     };
     if(!flatten(flatten,root_owner,"",0)||!flat_shape(plan))return bad();
-    if(!w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace)||
-       !w("let")||!w("Storage")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!w("s")||!k(Kind::equals)||!op("alloc")||!w(owner)||!k(Kind::semicolon)||
+    if(!w("pub")||!w("fnc")||!w("main")||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::colon)||!w("int")||!k(Kind::lbrace))return bad();
+    if(automatic){
+      // A single lexical owner. Only scalar operands and field projections
+      // can reach this lane, so the receiver cannot escape before commit.
+      if(plan.owners.size()!=1||(!name("const")&&!name("let")))return bad();
+      auto receiver=ident();
+      if(!receiver||!k(Kind::equals)||!w(owner)||!k(Kind::double_colon)||
+         !w("make")||!k(Kind::lparen))return bad();
+      FlatPlacement::Step create{K::construct};
+      for(std::size_t slot=0;slot<fields.size();++slot){
+        if(slot&&!k(Kind::comma))return bad();
+        auto value=number();
+        if(!value||!fits_flat(plan.widths[slot],*value))return bad();
+        create.values.push_back(*value);
+      }
+      if(!k(Kind::rparen)||!k(Kind::semicolon)||!w("return"))return bad();
+      plan.steps.push_back(std::move(create));
+      plan.steps.push_back({K::bind});
+      do{
+        if(plan.result.size()>=8||!w(*receiver)||!k(Kind::dot))return bad();
+        auto field=ident();if(!field)return bad();
+        auto found=std::find(fields.begin(),fields.end(),*field);
+        if(found==fields.end())return bad();
+        plan.steps.push_back({K::copy_field,{},static_cast<std::size_t>(found-fields.begin())});
+        plan.result.push_back(plan.result.size());
+      }while(take(Kind::plus));
+      if(!k(Kind::semicolon)||!k(Kind::rbrace)||current().kind!=Kind::end)return bad();
+      plan.steps.push_back({K::detach});
+      plan.steps.push_back({K::destroy});
+      plan.steps.push_back({K::free});
+    }else{
+    if(!w("let")||!w("Storage")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!w("s")||!k(Kind::equals)||!op("alloc")||!w(owner)||!k(Kind::semicolon)||
        !w("let")||!w("mut")||!w("RawPointer")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!w("p")||!k(Kind::equals)||
        !w("RawPointer")||!k(Kind::dot)||!w("empty")||!k(Kind::lt)||!w(owner)||!k(Kind::gt)||!k(Kind::lparen)||!k(Kind::rparen)||!k(Kind::semicolon))return bad();
     while(!(current().kind==Kind::name&&text()=="return")){
@@ -3122,6 +3153,7 @@ class Parser {
       plan.result.push_back(static_cast<std::size_t>(i-names.begin()));
     }while(take(Kind::plus));
     if(!k(Kind::semicolon)||!k(Kind::rbrace)||current().kind!=Kind::end)return bad();
+    }
     auto result=verify_flat_placement(plan);if(!result)return bad();
     auto root=append(Node{Op::literal,0,0,*result});if(!root)return bad();
     out_.root=*root;out_.flat_placement=std::move(plan);return true;
@@ -3435,6 +3467,12 @@ public:
     if(!strict_&&current().kind==Kind::name&&text()=="define"&&tokens_.size()>2&&
        tokens_[1].kind==Kind::name&&source_.substr(tokens_[1].offset,tokens_[1].length)=="struct"&&
        tokens_[2].kind==Kind::name){
+      for(std::size_t i=3;i+1<tokens_.size();++i){
+        if(tokens_[i].kind==Kind::double_colon&&tokens_[i+1].kind==Kind::name&&
+           source_.substr(tokens_[i+1].offset,tokens_[i+1].length)=="make"){
+          (void)placement_flat(true);return std::move(out_);
+        }
+      }
       if(source_.substr(tokens_[2].offset,tokens_[2].length)=="Point"){
         (void)placement_point();return std::move(out_);
       }

@@ -107,6 +107,29 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
     const auto& plan=*p.flat_placement;const auto shape=flat_shape(plan);if(!shape)return std::nullopt;
     using K=FlatPlacement::Kind;
     std::string code="#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <memory>\n#include <limits>\n";
+    if(!plan.initialization_order.empty()){
+      code+="#include <stdint.h>\n#define ATTO_CAPACITY "+std::to_string(plan.widths.size())+"\n";
+      code+=R"atto(// A synchronous provider returns nonzero only after transferring one ticket.
+// Release consumes a ticket and must not throw, jump or reenter this owner.
+#ifdef ATTO_OWNED_SCALAR_STORAGE
+extern int atto_acquire(uint32_t, int64_t, uintptr_t *);
+extern void atto_release(uintptr_t);
+typedef struct { uintptr_t tickets[ATTO_CAPACITY]; uint32_t live; } AttoOwner;
+static inline int atto_init(AttoOwner *o, uint32_t slot, int64_t value) {
+    if (o->live >= ATTO_CAPACITY || !atto_acquire(slot, value, &o->tickets[o->live])) return 0;
+    ++o->live;
+    return 1;
+}
+static inline void atto_drain(AttoOwner *o) {
+    while (o->live) atto_release(o->tickets[--o->live]);
+}
+#else
+typedef struct { unsigned char unused; } AttoOwner;
+#define atto_init(o,slot,value) (1)
+#define atto_drain(o) ((void)(o))
+#endif
+)atto";
+    }
     auto ty=[](std::uint64_t width){return "std::int"+std::to_string(width*8)+"_t";};
     auto literal=[](std::int64_t v)->std::string{
       if(v==std::numeric_limits<std::int64_t>::min())return "std::numeric_limits<std::int64_t>::min()";
@@ -132,10 +155,15 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
       std::string s;for(auto cell:shape->leaves[i].path){if(!s.empty())s+=".";s+="f"+std::to_string(cell);}return s;
     };
     code+="int main(){\n  alignas(AttoFlat) std::byte storage[sizeof(AttoFlat)];\n  AttoFlat* live=nullptr;\n  [[maybe_unused]] const AttoFlat* slot=nullptr;\n";
+    if(!plan.initialization_order.empty())code+="  AttoOwner owner{};\n";
     std::size_t next=0;
     for(const auto& s:plan.steps){
       switch(s.kind){
         case K::construct:
+          for(auto slot:plan.initialization_order){
+            code+="  if(!atto_init(&owner,"+std::to_string(slot)+","+literal(s.values[slot])+
+                  ")){atto_drain(&owner);return 2;}\n";
+          }
           code+="  live=std::construct_at(reinterpret_cast<AttoFlat*>(storage)";
           {
             std::size_t cursor=0;
@@ -156,7 +184,10 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
         case K::bind:code+="  slot=live;\n";break;
         case K::copy_field:code+="  [[maybe_unused]] const std::int64_t v"+std::to_string(next++)+"=slot->"+projection(s.field)+";\n";break;
         case K::detach:code+="  slot=nullptr;\n";break;
-        case K::destroy:code+="  std::destroy_at(live); live=nullptr;\n";break;
+        case K::destroy:
+          code+="  std::destroy_at(live); live=nullptr;\n";
+          if(!plan.initialization_order.empty())code+="  atto_drain(&owner);\n";
+          break;
         case K::free:code+="  // verified storage released at frame exit\n";break;
       }
     }
