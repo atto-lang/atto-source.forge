@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "f3a44e2ab4daa7e8f6672fc6da6d069c56bbf5cb",
-    "tree": "3cbd6c08cbda5941b99cfe6c63fec9f775b68378"
+    "commit": "6b05bb0d5c5917d82156e5626f4c472027406e89",
+    "tree": "f4f217cd0264d18db68e678117f10b6d86c4e153"
   },
   "units": [
     {
@@ -232,6 +232,18 @@
       "output": "stdlib/std/zorde.atto",
       "source_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2",
       "output_sha256": "9df9b13987a4eb1b392926af628ffdccc29144048da539c57daed30b39c800f2"
+    },
+    {
+      "source": "stdlib/core/counter_math.atto",
+      "output": "stdlib/core/counter_math.atto",
+      "source_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7",
+      "output_sha256": "a2e765e87ccaf2d3bf91ee9de67b928c6f95b93c0a48c0307f7ed96619e4e8e7"
+    },
+    {
+      "source": "stdlib/std/sharded_counter.atto",
+      "output": "stdlib/std/sharded_counter.atto",
+      "source_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339",
+      "output_sha256": "bdc66a4e768803b3ee3ec66923ab76fcc72e7de09bbeb195208cb5f704a00339"
     }
   ]
 }
