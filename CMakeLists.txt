@@ -2624,7 +2624,7 @@ if(BUILD_TESTING)
   set_tests_properties(forge_ontology_typed_domains_v1_host_only PROPERTIES TIMEOUT 60 LABELS "host-only;ontology")
 endif()
 
-# Trusted host reference from atto-common-source 2c1b75c370f30aadc93e80fc9df2eb0db6e3bde8.
+# Trusted host reference from atto-common-source 0bd29045bf9d2c2991a7c3ce70371750358e11af.
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/include/atto/sharded_counter_v1.hpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/tests/sharded_counter_v1.cpp")

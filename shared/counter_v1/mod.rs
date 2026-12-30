@@ -146,7 +146,7 @@ fn lex(mut s: &str) -> R<Vec<&str>> {
                 n += 3;
             }
             n
-        } else if ["==", "!=", "<=", ">=", "||", "&&"]
+        } else if ["==", "!=", "<=", ">=", "||", "&&", "<-"]
             .iter()
             .any(|op| s.starts_with(op))
         {
@@ -606,6 +606,9 @@ impl<'a, 'p> Parser<'a, 'p> {
         self.host(Void, Host::Spawn(index), capture, 0);
         Ok(())
     }
+    fn explicit_update(&mut self) -> bool {
+        self.tokens.get(self.pos + 2) == Some(&"<-") && self.eat("set")
+    }
     fn counted(&mut self, d: usize) -> R<()> {
         require(!self.env.in_loop, "nested guest loops unsupported")?;
         self.need("(")?;
@@ -627,7 +630,9 @@ impl<'a, 'p> Parser<'a, 'p> {
             self.constant(Int, n)
         };
         require(limit.0 == Int, "invalid loop bound")?;
-        for t in [";", id, "=", id, "+", "1", ")", "{"] {
+        self.need(";")?;
+        let op = if self.explicit_update() { "<-" } else { "=" };
+        for t in [id, op, id, "+", "1", ")", "{"] {
             self.need(t)?
         }
         let i = self.constant(Int, 0);
@@ -786,8 +791,12 @@ impl<'a, 'p> Parser<'a, 'p> {
                         },
                     );
                 } else {
+                    let explicit = self.explicit_update();
                     let id = self.name()?;
-                    if self.eat("=") {
+                    if explicit || self.eat("=") {
+                        if explicit {
+                            self.need("<-")?;
+                        }
                         let binding = *self.env.locals.get(id).ok_or("unknown local")?;
                         let x = self.expr(0, 0)?;
                         require(
