@@ -31,8 +31,11 @@ struct Node {
   std::vector<std::size_t> states{},effects{},updates{};
   std::vector<LoopExit> exits{};
 };
+// Generated subset of atto-common-source diagnostics.hpp
+inline constexpr char E_BANG_KEYWORD_WHITESPACE[] = "E_BANG_KEYWORD_WHITESPACE";
+inline constexpr char E_REMOVED_RT_FAIL[] = "E_REMOVED_RT_FAIL";
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -47,7 +50,8 @@ enum class ParseError {
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
     case ParseError::unsafe_unsupported: return "UNSAFE_BACKEND_UNSUPPORTED";
-    case ParseError::removed_rt_fail: return "E_REMOVED_RT_FAIL";
+    case ParseError::removed_rt_fail: return E_REMOVED_RT_FAIL;
+    case ParseError::bang_keyword_whitespace: return E_BANG_KEYWORD_WHITESPACE;
     case ParseError::spawn_options_unsupported: return "E_SPAWN_OPTIONS_UNSUPPORTED";
     case ParseError::stdout_profile_unsupported: return "E_STDOUT_PROFILE_UNSUPPORTED";
     case ParseError::io_direction_unsupported: return "E_IO_DIRECTION_UNSUPPORTED";
@@ -3239,7 +3243,9 @@ public:
   Parser(std::string_view source, Lexed lexed, bool strict = false)
       : source_(source), tokens_(std::move(lexed.tokens)), strict_(strict) {
     if (!lexed.ok()) {
-      out_.error = lexed.error == LexError::ownership_bang_unsupported
+      out_.error = lexed.error == LexError::bang_keyword_whitespace
+          ? ParseError::bang_keyword_whitespace
+          : lexed.error == LexError::ownership_bang_unsupported
           ? ParseError::ownership_bang_unsupported
           : lexed.error == LexError::suspension_unsupported
               ? ParseError::suspension_unsupported : lexed.error == LexError::source_bidi

@@ -12,7 +12,7 @@ enum class Kind {
   plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, bullet, at, end
 };
 struct Token { Kind kind; std::size_t offset; std::size_t length; };
-enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail };
+enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace };
 struct Lexed {
   std::vector<Token> tokens;
   LexError error = LexError::none;
@@ -148,6 +148,22 @@ inline constexpr std::size_t max_strict_tokens = 256;
            !is_name(src[i + 3]));
       const bool comparison = src.substr(i, 2) == "!=" ||
           (src.substr(i, 3) == "!eq" && eq_boundary);
+      const bool keyword = word == "throw" || word == "raise" || word == "panic" ||
+          word == "trap" || word == "copy" || word == "take" || word == "move" ||
+          word == "borrow" || word == "share" || word == "pin" || word == "drop" ||
+          word == "pipe" || word == "rpipe" || word == "stop" || word == "expand";
+      if (keyword && !comparison && i < src.size() && src[i] == '!') {
+        const auto suffix = src.substr(i, 2);
+        const bool extended = (word == "copy" && suffix == "!!") ||
+                              (word == "trap" && suffix == "!?");
+        const auto after = i + (extended ? 2 : 1);
+        if (after >= src.size() ||
+            std::string_view(" \t\r\n\v\f").find(src[after]) == std::string_view::npos) {
+          out.error = LexError::bang_keyword_whitespace;
+          out.error_offset = start;
+          return out;
+        }
+      }
       if (unlowered_ownership && i < src.size() && src[i] == '!' &&
           !comparison) {
         out.error = LexError::ownership_bang_unsupported;
