@@ -115,7 +115,8 @@ class Parser {
   Module parse(bool index_root=false,bool cfg_versions=false) {
     retain_index_names_=index_root;
     index_cfg_versions_=cfg_versions;
-    if (!index_root && !compact_chains_ && token_.text=="define" &&
+    out_of_line_=has_out_of_line_method();
+    if (!index_root && !compact_chains_ && !out_of_line_ && token_.text=="define" &&
         (peek_next()=="class" || peek_next()=="interface"))
       direct_class();
     bool has_namespace=false;
@@ -133,7 +134,7 @@ class Parser {
       if(token_.text=="use" || token_.text=="namespace")
         fail(has_namespace?"FORGE_NAMESPACE_DUPLICATE: duplicate file header":
              "FORGE_NAMESPACE_HEADER_ORDER: namespace must precede declarations");
-      if (!index_root && !compact_chains_ && !matcher_profile_ && !has_namespace &&
+      if (!index_root && !compact_chains_ && !matcher_profile_ && !has_namespace && !out_of_line_ &&
           token_.text=="define" && peek_next()=="class") {
         if (names_.contains("main")) fail("duplicate main");
         direct_class();
@@ -143,13 +144,21 @@ class Parser {
       if (module_.functions[i].name=="main") module_.entry=static_cast<int>(i);
     }
     if (module_.entry<0) fail("missing main function");
+    for (const auto& owner:class_uses_)
+      if (!classes_.contains(owner)) fail("unknown class");
+    for (const auto& owner:classes_)
+      if (names_.contains(owner)) fail("duplicate class or function name");
     // Resolve every function, including unused ones. No partially linked IR.
     for (auto& fn:module_.functions) {
       for (auto& node:fn.nodes) {
         if (node.kind != Kind::Call && node.kind != Kind::ResultCall && node.kind != Kind::OptionCall && node.kind != Kind::BoolCall) continue;
         const auto found=names_.find(node.name);
-        if (found==names_.end()) fail("unknown function");
+        if (found==names_.end()) fail(out_of_line_ && !owner_of(node.name).empty()?"unknown-method":"unknown function");
         node.callee=found->second;
+        // A method without `pub` is private to the methods of its own class.
+        if (out_of_line_ && !owner_of(node.name).empty() && owner_of(node.name)!=owner_of(fn.name) &&
+            !module_.functions.at(static_cast<std::size_t>(node.callee)).source_public)
+          fail("private-access");
         node.formal_sources=bind_call_slots(node,module_.functions.at(static_cast<std::size_t>(node.callee)));
         if(!node.actual_labels.empty() && std::find(fn.parameters.begin(),fn.parameters.end(),node.name)!=fn.parameters.end())
           fail("named callable target shadowed by parameter");
@@ -190,6 +199,95 @@ class Parser {
   Module module_;
   std::map<std::string,int> names_;
   std::set<std::string> value_calls_, writes_;
+  // Out-of-line `mtd (X self) name(...)` profile. A class here has no fields,
+  // so an instance carries no data: `X.name` is an ordinary function and a
+  // receiver local is erased. Programs without such a method keep the closed
+  // class profile below, unchanged.
+  bool out_of_line_=false;
+  std::set<std::string> classes_, class_uses_;
+  std::map<std::string,std::string,std::less<>> receivers_;
+  static std::string_view owner_of(std::string_view symbol) {
+    const auto dot=symbol.find('.');
+    return dot==std::string_view::npos?std::string_view{}:symbol.substr(0,dot);
+  }
+  // `mtd ( ... ) name (`. An in-class method that happens to be called `mtd`
+  // has no name after its parameter list, and is not one of these.
+  bool has_out_of_line_method() {
+    if (text_.find("mtd")==std::string_view::npos) return false;
+    const auto save_at=at_;
+    const auto save_token=token_;
+    bool found=false;
+    try {
+      while (!found && !token_.text.empty()) {
+        if (!take("mtd") || !take("(")) { if (token_.text!="mtd") next(); continue; }
+        while (!token_.text.empty() && token_.text!=")" && token_.text!="(" && token_.text!="{") next();
+        found=take(")") && name_start(token_.text) && peek_next()=="(";
+      }
+    } catch (const std::runtime_error&) {
+      // The declaration parser reports the same token at its own position.
+    }
+    at_=save_at;
+    token_=save_token;
+    return found;
+  }
+  std::string class_name() {
+    const auto id=identifier();
+    if (id.size()>128) fail("class identifier budget exceeded");
+    for (const auto* word:{"int","bool","void","self","mut","main","new","class","fnc","mtd",
+                           "routine","define","pub","as","return","if","then","else","Integer","Xor"})
+      if (id==word) fail("reserved class profile identifier");
+    return id;
+  }
+  // `define class X as end`.
+  void nominal_class() {
+    expect("class");
+    const auto owner=class_name();
+    expect("as");
+    if (token_.text!="end")
+      fail("E_MTD_CLASS_PROFILE: a class with out-of-line methods cannot declare fields or in-class methods here");
+    expect("end");
+    if (classes_.size()>=kMaxFunctions) fail("class budget exceeded");
+    if (!classes_.insert(owner).second) fail("duplicate class");
+  }
+  // `(X self)` or `(self: X)`; yields the class name.
+  std::string method_receiver() {
+    expect("(");
+    if (token_.text=="mut") fail("E_MTD_CLASS_PROFILE: a class without fields has nothing to change through mut self");
+    std::string owner;
+    if (take("self")) { expect(":"); owner=class_name(); }
+    else { owner=class_name(); expect("self"); }
+    expect(")");
+    class_uses_.insert(owner);
+    return owner;
+  }
+  // After `val`, `const` or `let`: `name = new X();` or `X name = new X();`.
+  bool receiver_follows() {
+    if (!out_of_line_ || !name_start(token_.text)) return false;
+    const auto save_at=at_;
+    const auto save_token=token_;
+    next();
+    if (token_.text!="=") next();
+    const bool found=take("=") && token_.text=="new";
+    at_=save_at;
+    token_=save_token;
+    return found;
+  }
+  std::string receiver_local() {
+    std::string declared;
+    if (peek_next()!="=") declared=class_name();
+    const auto name=identifier();
+    if (name=="_" || name=="self" || name=="int" || name=="bool" || name=="Integer" || name=="Xor" ||
+        receivers_.contains(name) || int_locals_.contains(name) ||
+        std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
+      fail("invalid or duplicate receiver local");
+    expect("="); expect("new");
+    const auto owner=class_name();
+    if (!declared.empty() && declared!=owner) fail("receiver type mismatch");
+    expect("("); expect(")"); expect(";");
+    class_uses_.insert(owner);
+    receivers_.emplace(name,owner);
+    return name;
+  }
   void check_value_calls(std::size_t start) {
     for(auto i=start;i<current_->nodes.size();++i) {
       const auto& node=current_->nodes[i];
@@ -844,12 +942,19 @@ class Parser {
         fail("HTTP_ACTOR_BACKEND_UNSUPPORTED: Forge native-call source has no HTTP actor scheduling or physical shutdown lowering");
       fail("SERIAL_ACTOR_BACKEND_UNSUPPORTED: Forge native-call compiler has no source serial actor lowering");
     }
-    expect("fnc");
-    const std::string name=identifier();
+    if (out_of_line_ && token_.text=="class") { nominal_class(); return; }
+    std::string owner;
+    const bool method=take("mtd");
+    if (retain_index_names_ && (method || token_.text=="routine"))
+      fail("index profile does not retain routine or mtd identity");
+    if (method) owner=method_receiver();
+    else if (!take("routine")) expect("fnc");
+    const std::string declared=identifier();
+    const std::string name=method?owner+"."+declared:declared;
     if (name=="init") fail("init lifecycle requires once-only reachable initialization lowering");
     if (name=="int"||name=="bool"||name=="return"||name=="if"||name=="else"||name=="then")
       fail("reserved function name");
-    if (names_.contains(name))fail("duplicate function");
+    if (names_.contains(name))fail(method?"duplicate method":"duplicate function");
     if (module_.functions.size()>=kMaxFunctions)fail("function count budget exceeded");
     const int index=static_cast<int>(module_.functions.size());
     names_[name]=index;
@@ -857,6 +962,8 @@ class Parser {
     current_=&module_.functions.back();
     current_->source_public=public_;
     local_name_.clear(); local_source_=-1; payload_bindings_.clear(); int_locals_.clear();
+    receivers_.clear();
+    if (method) receivers_.emplace("self",owner);
     expect("(");
     if (token_.text!=")") {
       do {
@@ -868,7 +975,7 @@ class Parser {
         if (token_.text=="?")
           fail("E_OPTIONAL_FORMAL_ABI_UNSUPPORTED: omittable formal requires checked omission/default ABI");
         if (param=="int"||param=="bool"||param=="if"||param=="then"||param=="else"||
-            param=="return"||param=="fnc"||
+            param=="return"||param=="fnc"||receivers_.contains(param)||
             std::find(current_->parameters.begin(),current_->parameters.end(),param)
             !=current_->parameters.end())fail("invalid or duplicate parameter");
         if(!type_first) { expect(":"); typed_bool=take("bool"); if(!typed_bool) expect("int"); }
@@ -908,6 +1015,12 @@ class Parser {
       current_->returns_scalar_option=true;
       expect("{");
       current_->result=option_terminal_body(0);
+    } else if (take("void")) {
+      if (retain_index_names_) fail("index profile does not retain void callables");
+      if (name=="main") fail("void entry is unsupported; main returns int");
+      current_->returns_void=true;
+      expect("{");
+      current_->result=terminal_body(0);
     } else {
       current_->returns_bool=take("bool");
       if(!current_->returns_bool) expect("int");
@@ -1282,6 +1395,8 @@ class Parser {
     int yes=-1, no=-1, after=-1;
     bool returning=false, falls=false;
     bool conditional_return=false, binding=false;
+    // `discard` is a statement call; `empty` is the end of a void path.
+    bool discard=false, empty=false;
     std::string binding_name{};
     IndexLocalKind binding_kind=IndexLocalKind::Immutable;
     std::vector<std::pair<bool,std::int64_t>> selectors{};
@@ -1317,12 +1432,24 @@ class Parser {
                  std::string_view chain={}) {
     depth(d);
     Flow flow{-1};
+    if(current_->returns_void && chain.empty() && flow_boundary()) {
+      flow.empty=flow.falls=true;
+      return push_flow(flows,std::move(flow));
+    }
     const bool prefixed=take("do");
     if(!prefixed && (token_.text=="const" || token_.text=="val" || token_.text=="let")) {
-      if(!allow_bindings || current_->returns_bool)
-        fail("ordinary int local requires function-level int callable");
       const bool writable=token_.text=="let";
       next();
+      if(receiver_follows()) {
+        if(!allow_bindings) fail("receiver local requires function-level scope");
+        const auto receiver=receiver_local();
+        if(flow_boundary() && !current_->returns_void) fail("receiver local requires terminal continuation");
+        const int id=parse_flow(flows,d+1,allow_bindings);
+        receivers_.erase(receiver);
+        return id;
+      }
+      if(!allow_bindings || current_->returns_bool)
+        fail("ordinary int local requires function-level int callable");
       const bool boolean=take("bool");
       if(boolean && (writable || retain_index_names_))
         fail("typed Boolean local requires immutable executable callable; index and mutable Boolean locals not lowered");
@@ -1333,7 +1460,7 @@ class Parser {
          name=="pub" || name=="define" || name=="if" || name=="then" ||
          name=="else" || name=="do" || name=="return" || name=="while" ||
          name=="loop" || name=="break" || name=="continue" ||
-         int_locals_.contains(name) ||
+         int_locals_.contains(name) || receivers_.contains(name) ||
          std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
         fail("invalid or duplicate immutable int local");
       expect("=");
@@ -1346,7 +1473,7 @@ class Parser {
       expect(";");
       flow.binding=true;
       if(retain_index_names_){flow.binding_name=name;flow.binding_kind=writable?IndexLocalKind::Mutable:IndexLocalKind::Immutable;}
-      if(flow_boundary()) fail("immutable local requires terminal continuation");
+      if(flow_boundary() && !current_->returns_void) fail("immutable local requires terminal continuation");
       int_locals_.emplace(name,IntBinding{flow.expression,writable,boolean});
       flow.after=parse_flow(flows,d+1,allow_bindings);
       int_locals_.erase(name);
@@ -1363,7 +1490,7 @@ class Parser {
       flow.expression=expr(d+1);
       require_integer(flow.expression);
       expect(";");
-      if(flow_boundary()) fail("scalar update requires terminal continuation");
+      if(flow_boundary() && !current_->returns_void) fail("scalar update requires terminal continuation");
       flow.binding=true;
       if(retain_index_names_){flow.binding_name=name;flow.binding_kind=IndexLocalKind::Set;}
       const int previous=binding->second.source;
@@ -1372,6 +1499,7 @@ class Parser {
       binding->second.source=previous;
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
     } else if(!prefixed && conditional_marker()) {
+      if(current_->returns_void) fail("void callable cannot return a value");
       const bool explicit_selector=token_.text.back()=='=';
       next();
       std::vector<std::pair<bool,std::int64_t>> selectors;
@@ -1453,7 +1581,7 @@ class Parser {
         require_integer(updated);
         expect(";");
         expect(braced?"}":"fi");
-        if(flow_boundary()) fail("guarded update requires terminal continuation");
+        if(flow_boundary() && !current_->returns_void) fail("guarded update requires terminal continuation");
         const int previous=binding->second.source;
         const int unchanged=add(Kind::IntLocal,previous);
         // One new version; the guard determines whether the RHS executes.
@@ -1511,14 +1639,45 @@ class Parser {
       expect(braced?"}":"end");
       flow.yes=parse_flow(flows,d+1,allow_bindings);
       flow.falls=flows.at(static_cast<std::size_t>(flow.yes)).falls;
+    } else if(statement_call()) {
+      // Evaluate the call, keep its faults, and drop the value if it has one.
+      if(current_->returns_bool) fail("statement call requires an int or void callable");
+      if(retain_index_names_) fail("index profile does not retain statement calls");
+      flow.expression=factor(d+1);
+      const auto& call=current_->nodes.at(static_cast<std::size_t>(flow.expression));
+      if(call.kind!=Kind::Call && call.kind!=Kind::BoolCall) fail("statement must be a call");
+      if(const auto target=names_.find(call.name);target!=names_.end()) {
+        const auto& callee=module_.functions.at(static_cast<std::size_t>(target->second));
+        if(callee.returns_scalar_result || callee.returns_scalar_option)
+          fail("statement call cannot drop a Result or Option");
+      }
+      expect(";");
+      flow.binding=flow.discard=flow.falls=true;
+      if(!flow_boundary()) {
+        flow.after=parse_flow(flows,d+1,allow_bindings);
+        flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+      }
     } else {
       flow.expression=terminal_return(d+1);
       flow.returning=true;
     }
+    return push_flow(flows,std::move(flow));
+  }
+  int push_flow(std::vector<Flow>& flows,Flow flow) const {
     if(flows.size()>=kMaxNodesPerFunction) fail("callable control flow budget exceeded");
     const int id=static_cast<int>(flows.size());
-    flows.push_back(flow);
+    flows.push_back(std::move(flow));
     return id;
+  }
+  // `name(...)`, `receiver.name(...)`. Words that begin another statement keep
+  // their existing refusal.
+  bool statement_call() {
+    if(!name_start(token_.text) || reserved_predicate_word(token_.text)) return false;
+    for(const auto* word:{"return","while","loop","for","do","break","continue","switch","match",
+                          "elif","else","then","int","bool","void","spawn","mtd","fnc","routine"})
+      if(token_.text==word) return false;
+    const auto after=peek_next();
+    return after=="(" || (after=="." && receivers_.contains(token_.text));
   }
   // Each cloned expression retains its own operand ownership and internal
   // payload references. No node is shared between mutually exclusive paths.
@@ -1616,21 +1775,26 @@ class Parser {
                  int id,std::vector<int> continuation,std::size_t d,std::map<int,int> mapped={}) {
     depth(d);
     if(id<0) {
+      // A void path may simply end. Its representation is the int 0, which
+      // the verifier keeps every caller from reading.
+      if(continuation.empty() && current_->returns_void) return add(Kind::Constant,0);
       if(continuation.empty()) fail("unexpected token: callable path requires terminal return");
       id=continuation.back();
       continuation.pop_back();
     }
     const Flow& flow=flows.at(static_cast<std::size_t>(id));
+    if(flow.empty) return lower_flow(flows,source,-1,std::move(continuation),d+1,std::move(mapped));
     const int expression=clone_flow_expr(source,flow.expression,mapped,0);
     if(flow.returning) return expression;
     if(flow.binding) {
-      if(compact_chains_) {
+      if(compact_chains_ && !flow.discard) {
         std::vector<int> children{expression};
         int after=flow.after;
         std::size_t next_depth=d+1;
         // Consecutive immutable bindings only. No movement across branches.
         while(after>=0 && children.size()<kMaxChainOperands &&
-              flows.at(static_cast<std::size_t>(after)).binding) {
+              flows.at(static_cast<std::size_t>(after)).binding &&
+              !flows.at(static_cast<std::size_t>(after)).discard) {
           depth(next_depth++);
           const auto& binding=flows.at(static_cast<std::size_t>(after));
           children.push_back(clone_flow_expr(source,binding.expression,mapped,0));
@@ -1641,7 +1805,7 @@ class Parser {
         return add(kind,0,{},std::move(children));
       }
       const int suffix=lower_flow(flows,source,flow.after,continuation,d+1,mapped);
-      const int bind=add(Kind::BindInt,0,{}, {expression,suffix});
+      const int bind=add(Kind::BindInt,flow.discard?1:0,{}, {expression,suffix});
       if(retain_index_names_&&!flow.binding_name.empty()){
         current_->index_local_names.emplace(bind,flow.binding_name);
         current_->index_local_kinds.emplace(bind,flow.binding_kind);
@@ -1676,7 +1840,7 @@ class Parser {
   int terminal_body(std::size_t d) {
     std::vector<Flow> flows;
     const int root=parse_flow(flows,d,true);
-    if(flows.at(static_cast<std::size_t>(root)).falls)
+    if(flows.at(static_cast<std::size_t>(root)).falls && !current_->returns_void)
       fail("unexpected token: callable path requires terminal return");
     // The same budgets are applied again to the expanded tree: a source
     // with many nested fallthrough paths cannot amplify into unbounded IR.
@@ -1688,6 +1852,10 @@ class Parser {
   int terminal_return(std::size_t d) {
     depth(d);
     if (!take("^")) expect("return");
+    if(current_->returns_void) {
+      if(!take(";")) fail("void callable cannot return a value");
+      return add(Kind::Constant,0);
+    }
     const int value=expr(d+1);
     if(current_->returns_bool) require_boolean(value);
     else require_integer(value);
@@ -1967,10 +2135,15 @@ class Parser {
       next();return add(Kind::Constant,value);
     }
     if (name_start(token_.text)) {
-      const std::string name=identifier();
+      std::string name=identifier();
       const auto binding=std::find_if(payload_bindings_.rbegin(),payload_bindings_.rend(),
           [&](const auto& entry){return entry.first==name;});
-      if (take(".")) {
+      const auto receiver=receivers_.find(name);
+      if (receiver!=receivers_.end() && binding==payload_bindings_.rend() && token_.text==".") {
+        next();
+        name=receiver->second+"."+identifier();
+        if(token_.text!="(") fail("unknown field");
+      } else if (take(".")) {
         if(name!="Integer")fail("unsupported qualified callable");
         if(binding!=payload_bindings_.rend() || int_locals_.contains(name) ||
            (local_source_>=0 && name==local_name_) ||
@@ -2820,7 +2993,7 @@ void verify(const Module& m) {
       return k==Kind::Trap||k==Kind::ResultCall||k==Kind::Ok;
     };
     if(static_cast<int>(fn.returns_scalar_result)+static_cast<int>(fn.returns_scalar_option)+
-       static_cast<int>(fn.returns_bool)>1)
+       static_cast<int>(fn.returns_bool)+static_cast<int>(fn.returns_void)>1)
       throw std::runtime_error("conflicting scalar return types");
     if (fn.returns_scalar_result) {
       if(root_kind!=Kind::Trap && root_kind!=Kind::ResultCall && root_kind!=Kind::BindResult && root_kind!=Kind::Ok)
@@ -2952,8 +3125,14 @@ void verify(const Module& m) {
           throw std::runtime_error("invalid Option int binding");
       }
       if(n.kind==Kind::BindInt) {
+        // value 1 marks a statement call: child 0 is a call whose result no
+        // later node may read.
+        const bool discards=n.value==1;
+        const auto first=fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind;
+        if(discards && first!=Kind::Call && first!=Kind::BoolCall)
+          throw std::runtime_error("statement call requires a call");
         if(fn.returns_bool || fn.returns_scalar_result || fn.returns_scalar_option ||
-           n.value!=0 || child_bool(0) || child_bool(1) ||
+           (n.value!=0 && !discards) || (child_bool(0) && !discards) || child_bool(1) ||
            option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
            option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
            result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
@@ -3058,6 +3237,22 @@ void verify(const Module& m) {
       } else if(n.callee!=-1||!n.actual_labels.empty()||!n.formal_sources.empty()||!n.trailing_immediates.empty())
         throw std::runtime_error("unexpected callable target or slot metadata");
     }
+    if(fn.returns_void) {
+      if(fi==static_cast<std::size_t>(m.entry)) throw std::runtime_error("void entry is unsupported");
+      // Every path ends in the literal 0: a void function has no value to leak.
+      // The loop above already proved the nodes form an owned tree.
+      std::vector<int> ends{fn.result};
+      while(!ends.empty()) {
+        const auto at=ends.back();
+        ends.pop_back();
+        const auto& end=fn.nodes[static_cast<std::size_t>(at)];
+        if(end.kind==Kind::If) { ends.push_back(end.children[1]); ends.push_back(end.children[2]); }
+        else if(end.kind==Kind::BindInt) ends.push_back(end.children[1]);
+        else if(end.kind==Kind::BindSeq) ends.push_back(end.children.back());
+        else if(end.kind!=Kind::Constant||end.value!=0)
+          throw std::runtime_error("void callable returns a value");
+      }
+    }
     for(std::size_t i=0;i<fn.nodes.size();++i) {
       const unsigned expected=(i==static_cast<std::size_t>(fn.result))?0u:1u;
       if(incoming[i]!=expected)
@@ -3065,6 +3260,9 @@ void verify(const Module& m) {
       const auto& n=fn.nodes[i];
       const auto parent_id=parent[i];
       const auto* p=parent_id<0?nullptr:&fn.nodes[static_cast<std::size_t>(parent_id)];
+      if(n.kind==Kind::Call && m.functions[static_cast<std::size_t>(n.callee)].returns_void &&
+         !(p && p->kind==Kind::BindInt && p->value==1 && p->children[0]==static_cast<int>(i)))
+        throw std::runtime_error("void call has no value");
       if(option_kind(n.kind)) {
         const bool permitted=p ? ((p->kind==Kind::OptionIf && p->children[0]!=static_cast<int>(i)) ||
                                   (p->kind==Kind::OptionMatch && p->children[0]==static_cast<int>(i)) ||
@@ -3108,7 +3306,7 @@ void verify(const Module& m) {
         int current=static_cast<int>(i);
         for(int owner_id=parent[i];owner_id>=0;owner_id=parent[static_cast<std::size_t>(owner_id)]) {
           const auto& owner=fn.nodes[static_cast<std::size_t>(owner_id)];
-          if((owner.kind==Kind::BindInt || owner.kind==Kind::OptionBindInt) && owner.children[0]==n.value && owner.children[1]==current) {
+          if((owner.kind==Kind::BindInt || owner.kind==Kind::OptionBindInt) && owner.value==0 && owner.children[0]==n.value && owner.children[1]==current) {
             dominated=true;
             break;
           }
@@ -3188,7 +3386,7 @@ std::size_t elide_identity_wrappers(Module& m) {
   std::vector<std::vector<std::size_t>> edges(m.functions.size());
   for(std::size_t i=0;i<m.functions.size();++i) {
     const auto& f=m.functions[i];
-    if(f.returns_bool||f.returns_scalar_result||f.returns_scalar_option||
+    if(f.returns_bool||f.returns_void||f.returns_scalar_result||f.returns_scalar_option||
        std::any_of(f.boolean_parameters.begin(),f.boolean_parameters.end(),[](bool b){return b;})||
        !f.index_local_names.empty()||!f.index_local_kinds.empty())
       throw std::runtime_error("E_WRAPPER_PROFILE");
@@ -3261,7 +3459,7 @@ void verify_direct(const Module& m,std::size_t arity) {
     std::set<std::string> params;
     for(const auto& p:fn.parameters)if(!valid(p)||!params.insert(p).second)
       throw std::runtime_error("invalid or duplicate callable parameter");
-    if(fn.returns_bool||fn.returns_scalar_result||fn.returns_scalar_option||
+    if(fn.returns_bool||fn.returns_void||fn.returns_scalar_result||fn.returns_scalar_option||
        std::any_of(fn.boolean_parameters.begin(),fn.boolean_parameters.end(),[](bool b){return b;}))
       throw std::runtime_error("direct profile requires integer functions");
     for(const auto& n:fn.nodes){
@@ -3407,7 +3605,7 @@ static std::string emit_consumer_impl(std::string_view source,std::span<const st
   }
   if(used.size()!=imports.size())deny("unused binding");
   for(const auto& f:m.functions)if(f.name!="main"){
-    if(!imports.contains(f.name)||!f.parameters.empty()||f.returns_bool||f.returns_scalar_option||f.returns_scalar_result)deny("signature");
+    if(!imports.contains(f.name)||!f.parameters.empty()||f.returns_bool||f.returns_void||f.returns_scalar_option||f.returns_scalar_result)deny("signature");
   }
   return Native{m}.build_qualified_consumer(imports,portable);
 }
