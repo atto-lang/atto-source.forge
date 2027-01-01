@@ -422,8 +422,8 @@ int main() {
     // parser's typed rejection for both equivalent serial spellings and 3x4.
     for (const char* program : {
       "define serial http actor Endpoint as end",
-      "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
-      "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+      "define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end",
+      "define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end",
       "pub define serial http actor Endpoint as end",
       "define pub http actor Endpoint as end"
     }) {
@@ -441,11 +441,11 @@ int main() {
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"explicit-1x1.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 1;\n  int messageConcurrency = 1;\n"
+       "  int request_concurrency = 1;\n  int message_concurrency = 1;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"unsupported-3x4.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 3;\n  int messageConcurrency = 4;\n"
+       "  int request_concurrency = 3;\n  int message_concurrency = 4;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"}
     }}) {
       std::ifstream input(std::string("http-actor-v1/")+name,std::ios::binary);
