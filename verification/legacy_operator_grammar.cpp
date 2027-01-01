@@ -76,7 +76,9 @@ int main() {
     }
     reject_callable("pub fnc main(): int { return 7 ^^ false; }","Boolean is not an int");
     reject_callable("fnc hidden(): int { return 7 ^^ false; } pub fnc main(): int { ^ 42; }","Boolean is not an int");
-    reject("pub fnc main(): int { return 5 / 2; }","FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED");
+    reject("pub fnc main(): int { return 5 / 2; }","E_INT_DIVISION");
+    reject("pub fnc main(): int { return Integer.div_trunc(5, 2); }","E_INT_DIV_TRUNC_UNSUPPORTED");
+    reject_callable("pub fnc main(): int { return 5 / 2; }","E_INT_DIVISION");
     accept("pub fnc main(): int { ^ 42; }");
     accept("fnc helper(): int { ^ 41; } pub fnc main(): int { ^ helper() + 1; }");
     reject("pub fnc main(): int { return 7 ^ 3; }","single caret is only a return statement");

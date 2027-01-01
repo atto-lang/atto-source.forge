@@ -30,11 +30,18 @@ def generate_cli(tmp, compiler):
                  "a" + "+b" * 33, "(" * 33 + "a+b" + ")" * 33):
         emit(program("u256", expr), False)
 
+    # '/' on two integers gives a double, so it has no wide-integer lowering.
+    source.write_text(program("u256", "a/b"))
+    result = subprocess.run([compiler, "emit-checked-wide-c-v1", source],
+                            capture_output=True, text=True, timeout=10)
+    if result.returncode == 0 or result.stdout or "E_INT_DIVISION" not in result.stderr:
+        raise RuntimeError(("missing E_INT_DIVISION", result))
+
     header = []
     dispatch = []
     idx = 0
     for ty in ("u128", "i128", "u256", "i256"):
-        for op, expr in enumerate(("a+b", "a-b", "a*b", "a/b", "Integer.rem(a,b)")):
+        for op, expr in enumerate(("a+b", "a-b", "a*b", "Integer.div_trunc(a,b)", "Integer.rem(a,b)")):
             header.append(f"#define atto_wide_fn_0 body_{idx}\n#define atto_wide_eval eval_{idx}\n")
             header.append(emit(program(ty, expr)))
             header.append("#undef atto_wide_fn_0\n#undef atto_wide_eval\n")
@@ -46,7 +53,7 @@ def generate_cli(tmp, compiler):
     header.extend(dispatch)
     header.append("return ATTO_WIDE_INVALID;\n}\n")
     header.append("#define atto_wide_eval atto_wide_fn_20\n")
-    header.append(emit(program("i128", "(a+b)/b")))
+    header.append(emit(program("i128", "Integer.div_trunc(a+b,b)")))
     header.append("#undef atto_wide_eval\n")
     (tmp / "wide_emitted.h").write_text("".join(header))
 

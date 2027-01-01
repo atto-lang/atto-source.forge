@@ -22,8 +22,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object compiler/typed_recovery_native_v1.hpp)" = b5d09b1a4a6749f3d6899834d856df6c72f31de6
-          test "$(git hash-object verification/typed_recovery_native_v1.sh)" = 5abbc16e25c223847ada67a972b84af6bf40ba2f
+          test "$(git hash-object compiler/typed_recovery_native_v1.hpp)" = 2d320d9ab706f30b6c7e40b530bf98caf780d419
+          test "$(git hash-object verification/typed_recovery_native_v1.sh)" = 368bf5790c47830b9604dd1857388148d27491f1
           test "$(git hash-object verification/check_typed_recovery_native_v1.py)" = 3c30e3ff0785aec4a6c0c45698d53d27ad081ed1
           cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2

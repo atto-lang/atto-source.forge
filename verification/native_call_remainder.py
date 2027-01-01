@@ -97,6 +97,6 @@ with tempfile.TemporaryDirectory() as tmp:
     for body in shadowed:
         source.write_text("pub fnc main(): int { " + body + " }\n")
         p = invoke([compiler,"emit-call-asm","x86_64",str(source)])
-        if p.returncode == 0 or p.stdout or b"Integer remainder intrinsic is shadowed" not in p.stderr:
+        if p.returncode == 0 or p.stdout or b"Integer intrinsic is shadowed" not in p.stderr:
             raise RuntimeError(("shadowed intrinsic not correctly denied", body))
     print(f"FORGE_REMAINDER_IMMUTABLE_COMPOSITION_PASS cases={len(mixed)} negatives={len(shadowed)}")

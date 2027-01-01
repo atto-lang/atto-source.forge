@@ -21,6 +21,8 @@ struct Admission {
   bool selected=false;
   std::optional<SourceStage> stage;
   std::size_t offset=0;
+  // Set when a stage used `/`, which gives a double on two integers.
+  bool int_division=false;
 };
 class NamedStageParser {
   std::string_view source_;
@@ -28,6 +30,7 @@ class NamedStageParser {
   std::size_t pos_=0;
   std::string_view self_,param_;
   std::vector<std::string_view> locals_;
+  bool int_division_=false;
   Stage body_;
   const Token& current() const {return tokens_[pos_];}
   std::string_view word() const {return source_.substr(current().offset,current().length);}
@@ -63,6 +66,17 @@ class NamedStageParser {
     if(take(Kind::lparen)){auto n=expression(depth+1,0);if(!n||!take(Kind::rparen))return {};return n;}
     if(current().kind!=Kind::name)return {};
     const auto n=word();++pos_;
+    if(n=="Integer"&&current().kind==Kind::dot){
+      // A source name Integer hides the built-in one.
+      if(n==self_||n==param_||std::find(locals_.begin(),locals_.end(),n)!=locals_.end())return {};
+      ++pos_;
+      if(!name("div_trunc")||!take(Kind::lparen))return {};
+      const auto a=expression(depth+1,0);
+      if(!a||!take(Kind::comma))return {};
+      const auto b=expression(depth+1,0);
+      if(!b||!take(Kind::rparen))return {};
+      return append({Op::div,*a,*b});
+    }
     if(self_.empty()){
       const auto it=std::find(locals_.begin(),locals_.end(),n);
       if(it==locals_.end())return {};
@@ -83,7 +97,7 @@ class NamedStageParser {
         case Kind::plus:op=Op::add;precedence=1;break;
         case Kind::minus:op=Op::sub;precedence=1;break;
         case Kind::star:op=Op::mul;precedence=2;break;
-        case Kind::slash:op=Op::div;precedence=2;break;
+        case Kind::slash:int_division_=true;return {};
         default:return left;
       }
       if(precedence<minimum)return left;
@@ -177,7 +191,7 @@ class NamedStageParser {
     if(a.kind==Kind::bit_or&&b.kind==Kind::gt&&c.kind==Kind::name&&source.substr(c.offset,c.length)=="fnc"){
       NamedStageParser parser(source,lexed.tokens);
       auto stage=parser.parse();
-      return {true,std::move(stage),parser.offset()};
+      return {true,std::move(stage),parser.offset(),parser.int_division_};
     }
   }
   return {};

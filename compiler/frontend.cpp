@@ -9,6 +9,7 @@
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
 #include "include/atto/primitive_spelling.hpp"
+#include "include/atto/int_division.hpp"
 #include <algorithm>
 #include <charconv>
 #include <memory>
@@ -959,7 +960,7 @@ class Parser {
     auto a=factor(depth+1);
     while (tok_.text=="*" || tok_.text=="/") {
       if (tok_.text=="/")
-        error("FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED: signed i64 quotient requires typed arithmetic error lowering");
+        error(atto::forge::int_division_error);
       next();
       a=binary(Expr::Tag::Mul,std::move(a),factor(depth+1));
     }
@@ -1076,6 +1077,12 @@ class Parser {
         return tuple_literal_projection(depth+1);
       }
       if (tok_.text==".") {
+        if (name=="Integer") {
+          next();
+          if (tok_.text=="div_trunc")
+            error("E_INT_DIV_TRUNC_UNSUPPORTED: Integer.div_trunc requires typed arithmetic error lowering in this scalar subset");
+          error("unsupported Integer operation in this scalar subset");
+        }
         for (std::string_view collection: {"Map","Entry","Pair","Array","List","Vector","Record","Set"})
           if (name==collection)
             error("E_AGGREGATE_FACTORY_UNSUPPORTED: typed ownership and collection IR required");
