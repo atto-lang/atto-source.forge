@@ -1886,6 +1886,17 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
   set_tests_properties(oresforge_shared_counted_ready_native PROPERTIES TIMEOUT 240)
 endif()
 
+# The shared select-arms corpus runs on the Forge IR interpreter on every host.
+if(BUILD_TESTING)
+  find_program(ATTO_SELECT_ARMS_NODE node)
+  if(ATTO_SELECT_ARMS_NODE)
+    add_test(NAME oresforge_select_arms_v1_corpus
+      COMMAND "${ATTO_SELECT_ARMS_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/check-corpus.mjs"
+        "$<TARGET_FILE:oresforge>" --select-arms-v1 run)
+    set_tests_properties(oresforge_select_arms_v1_corpus PROPERTIES TIMEOUT 120)
+  endif()
+endif()
+
 # Closed allocation optimization profile; not a general guest heap proof.
 if(BUILD_TESTING)
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
