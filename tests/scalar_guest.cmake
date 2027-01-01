@@ -343,7 +343,22 @@ verify_cast_expr(keyword "(40+2) as i64" 0 "42\n" "")
 verify_cast_expr(chained "(21::<int>)::<i64> * 2" 0 "42\n" "")
 verify_cast_expr(minimum "(-9223372036854775808)::<i64>" 0 "-9223372036854775808\n" "")
 verify_cast_expr(overflow "<i64>(9223372036854775807+1)" 70 "" "E_OVERFLOW\n")
-verify_cast_expr(divzero "(1/0)::<i64>" 71 "" "E_DIVZERO\n")
+verify_cast_expr(divzero "(Integer.div_trunc(1,0))::<i64>" 71 "" "E_DIVZERO\n")
+# `/` on two integers gives a double: refuse it, and leave no artifact.
+foreach(expr IN ITEMS "85 / 2" "84 / 2" "1 / 0" "2 * (85 / 2)" "(85 / 2)::<i64>")
+  file(WRITE "${OUT_DIR}/int-division.atto" "pub fnc main(): int { return ${expr}; }")
+  file(REMOVE "${OUT_DIR}/int-division.cpp" "${OUT_DIR}/int-division.cpp.part")
+  execute_process(COMMAND "${FORGE}" "${OUT_DIR}/int-division.atto" -o "${OUT_DIR}/int-division.cpp"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err TIMEOUT 15)
+  if(NOT "${rc}" STREQUAL "2" OR NOT "${out}" STREQUAL "" OR
+     NOT "${err}" MATCHES "^E_INT_DIVISION byte=[0-9]+: .*Integer[.]div_trunc" OR
+     EXISTS "${OUT_DIR}/int-division.cpp" OR EXISTS "${OUT_DIR}/int-division.cpp.part")
+    message(FATAL_ERROR "integer division ${expr}: rc=${rc}; diagnostic=[${err}]")
+  endif()
+endforeach()
+verify_cast_expr(div_trunc "Integer.div_trunc(85, 2)" 0 "42\n" "")
+verify_cast_expr(div_trunc_negative "Integer.div_trunc(-85, 2)" 0 "-42\n" "")
+verify_cast_expr(div_trunc_overflow "Integer.div_trunc(-9223372036854775808, -1)" 70 "" "E_OVERFLOW\n")
 foreach(expr IN ITEMS "42::<bool>" "<bool>42" "42 as bool" "42::<i32>" "42.<Second>" "<Second>42" "42::<i64" "<i64 42" "42 : : <i64>")
   file(WRITE "${OUT_DIR}/cast-invalid.atto" "pub fnc main() -> int {return ${expr};}")
   file(WRITE "${OUT_DIR}/cast-invalid.cpp" "ATTO_EXISTING_OUTPUT_SENTINEL")
@@ -526,8 +541,8 @@ verify_local_body(repeated "val distance=21.<Meter>; return (distance+distance)/
 verify_local_body(copy-attachment "val x=42; val distance=x.<Meter>; return distance/1.<Meter>+x-42;" 0 "42\n" "")
 verify_local_body(unused "val unused=10.<Meter>; return 42;" 0 "42\n" "")
 verify_local_body(unused-trap "val unused=1.<Second>/0.<Second>; return 42;" 71 "" "E_DIVZERO\n")
-verify_local_body(order "val first=1/0; val second=9223372036854775807+1; return 42;" 71 "" "E_DIVZERO\n")
-verify_local_body(order-reversed "val first=9223372036854775807+1; val second=1/0; return 42;" 70 "" "E_OVERFLOW\n")
+verify_local_body(order "val first=Integer.div_trunc(1,0); val second=9223372036854775807+1; return 42;" 71 "" "E_DIVZERO\n")
+verify_local_body(order-reversed "val first=9223372036854775807+1; val second=Integer.div_trunc(1,0); return 42;" 70 "" "E_OVERFLOW\n")
 foreach(body IN ITEMS "val using=1\; return using\;" "val dimension=1\; return dimension\;" "val unit=1\; return unit\;" "val Upper=42\; return Upper\;" "val distance=42.<Meter>\; return distance\;" "val x=1\; val x=2\; return x\;" "val x=y\; val y=42\; return x\;" "val x=x\; return x\;" "val x=1.<Meter>\; return x.<Meter>\;" "val x=1\; x=42\; return x\;")
   string(REPLACE "\\;" ";" body "${body}")
   file(WRITE "${OUT_DIR}/local-invalid.atto" "${quantity_declarations}\npub fnc main() -> int { ${body} }")
@@ -630,7 +645,7 @@ if(NOT "${rc}" STREQUAL "0" OR NOT "${out}" STREQUAL "42\n" OR NOT "${err}" STRE
   message(FATAL_ERROR "dynamic Pair helper native mismatch: ${rc}, ${out}, ${err}")
 endif()
 
-verify_local_body(pair-trap "return Pair.of<int>(\"key\",1/0).second;" 71 "" "E_DIVZERO\n")
+verify_local_body(pair-trap "return Pair.of<int>(\"key\",Integer.div_trunc(1,0)).second;" 71 "" "E_DIVZERO\n")
 
 # Eager scalar Entry: both selected and discarded arithmetic reach native C++.
 verify_pair_case(entry_value [=[Entry.of<int,int>(10+1,(10+11)*2).value]=] 42 "")
@@ -639,15 +654,15 @@ verify_pair_case(entry_escape [=[Entry.of(1,2)]=] "" E_ENTRY_ESCAPE_UNSUPPORTED)
 verify_pair_case(entry_member [=[Entry.of(1,2).second]=] "" E_ENTRY_PROJECTION_UNSUPPORTED)
 verify_pair_case(entry_witness [=[Entry.of<string,int>(1,2).value]=] "" E_ENTRY_PROJECTION_UNSUPPORTED)
 verify_pair_case(entry_unknown [=[Entry.of(42,missing).key]=] "" E_UNBOUND_LOCAL)
-verify_local_body(entry-key-trap "return Entry.of(42,1/0).key;" 71 "" "E_DIVZERO\n")
-verify_local_body(entry-value-trap "return Entry.of(1/0,42).value;" 71 "" "E_DIVZERO\n")
+verify_local_body(entry-key-trap "return Entry.of(42,Integer.div_trunc(1,0)).key;" 71 "" "E_DIVZERO\n")
+verify_local_body(entry-value-trap "return Entry.of(Integer.div_trunc(1,0),42).value;" 71 "" "E_DIVZERO\n")
 
 # Entry projections must preserve eager left-to-right faults even when the
 # other member is selected. Distinct diagnostics make reordering observable.
-verify_local_body(entry-key-order "return Entry.of(1/0,9223372036854775807+1).key;" 71 "" "E_DIVZERO\n")
-verify_local_body(entry-value-order "return Entry.of(1/0,9223372036854775807+1).value;" 71 "" "E_DIVZERO\n")
-verify_local_body(entry-key-order-reversed "return Entry.of(9223372036854775807+1,1/0).key;" 70 "" "E_OVERFLOW\n")
-verify_local_body(entry-value-order-reversed "return Entry.of(9223372036854775807+1,1/0).value;" 70 "" "E_OVERFLOW\n")
+verify_local_body(entry-key-order "return Entry.of(Integer.div_trunc(1,0),9223372036854775807+1).key;" 71 "" "E_DIVZERO\n")
+verify_local_body(entry-value-order "return Entry.of(Integer.div_trunc(1,0),9223372036854775807+1).value;" 71 "" "E_DIVZERO\n")
+verify_local_body(entry-key-order-reversed "return Entry.of(9223372036854775807+1,Integer.div_trunc(1,0)).key;" 70 "" "E_OVERFLOW\n")
+verify_local_body(entry-value-order-reversed "return Entry.of(9223372036854775807+1,Integer.div_trunc(1,0)).value;" 70 "" "E_OVERFLOW\n")
 verify_pair_case(entry_nested [=[Entry.of(Entry.of(20,21).value,Entry.of(21,22).key).key+21]=] 42 "")
 verify_local_body(entry-reused-binding "val x=21; return Entry.of(x,x+1).key+x;" 0 "42\n" "")
 
@@ -659,9 +674,9 @@ set(context_cases
   "0|42|const x=Scale::(offset=7,factor=5)|const y=x|return y.apply(7)"
   "0|42|const x=Scale::(2,3)|const y=Scale::(5,7)|return y.apply(7)"
   "70|E_OVERFLOW|const x=Scale::(9223372036854775807+1,3)|return Scale::(5,7).apply(7)"
-  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=1/0).apply(7)"
-  "71|E_DIVZERO|return Scale::(offset=1/0,factor=9223372036854775807+1).apply(7)"
-  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=5).apply(1/0)")
+  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=Integer.div_trunc(1,0)).apply(7)"
+  "71|E_DIVZERO|return Scale::(offset=Integer.div_trunc(1,0),factor=9223372036854775807+1).apply(7)"
+  "70|E_OVERFLOW|return Scale::(offset=9223372036854775807+1,factor=5).apply(Integer.div_trunc(1,0))")
 set(context_id 0)
 foreach(item IN LISTS context_cases)
   math(EXPR context_id "${context_id}+1")

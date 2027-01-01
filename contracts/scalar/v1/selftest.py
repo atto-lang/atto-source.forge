@@ -273,7 +273,7 @@ class ScalarHarnessTest(unittest.TestCase):
         diagnostics = {
             "forge": {
                 "reject.unknown": "oresforge: expected integer at byte 29: unbound identifier",
-                "reject.division": "oresforge: FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED: signed i64 quotient requires typed arithmetic error lowering at byte 30",
+                "reject.division": "oresforge: E_INT_DIVISION: '/' on two integers gives a double, which this compiler does not support here; use Integer.div_trunc(a, b) for whole-number division at byte 30",
                 "reject.actor": "oresforge: class/actor methods require typed native lowering at byte 7",
                 "reject.async": "oresforge: ASYNC_BACKEND_UNSUPPORTED: async/Future requires scheduler-aware continuation lowering at byte 4",
                 "reject.structural": "oresforge: MATCH_DEFAULT_BACKEND_UNSUPPORTED: typed match requires pattern CFG, exhaustiveness and checked fallback lowering at byte 29",

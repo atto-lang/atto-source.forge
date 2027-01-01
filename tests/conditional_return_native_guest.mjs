@@ -21,9 +21,9 @@ try {
       [marker+'[0,42] candidate(8); return 42;',42]
     ]:[
       [marker+' 0; '+marker+' -42; return 1;',-42],
-      [marker+' 42; return 1 / 0;',42],
+      [marker+' 42; return Integer.div_trunc(1, 0);',42],
       [marker+' 0; return 42;',42],
-      [marker+' candidate(41); return 1 / 0;',42],
+      [marker+' candidate(41); return Integer.div_trunc(1, 0);',42],
       [marker+' candidate(-1); return 42;',42]
     ];
     for(const [body,expected] of cases){
@@ -56,14 +56,14 @@ try {
   for (const mark of ['^?', 'return?']) {
     extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+' probe(x); return false; } pub fnc main(): int { if chosen(42) then return 42; fi return 1; }',42,0]);
     extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+' probe(x); return true; } pub fnc main(): int { if chosen(0) then return 42; fi return 1; }',42,0]);
-    extended.push(['pub fnc main(): int { '+mark+' 1 / 0; return 42; }',0,65538]);
-    extended.push(['pub fnc main(): int { '+mark+' 0; return 1 / 0; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+' Integer.div_trunc(1, 0); return 42; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+' 0; return Integer.div_trunc(1, 0); }',0,65538]);
   }
   for (const mark of ['^?=', 'return?=']) {
     extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+'false probe(x); return true; } pub fnc main(): int { if chosen(0) then return 1; fi return 42; }',42,0]);
     extended.push(['fnc probe(int x): bool { return x eq 42; } fnc chosen(int x): bool { '+mark+'[false,true] probe(x); return true; } pub fnc main(): int { if chosen(0) then return 1; fi return 42; }',42,0]);
     extended.push(['fnc identity(int x): int { return x; } pub fnc main(): int { '+mark+'['+Array.from({length:64},(_,i)=>i).join(',')+'] identity(63); return 1; }',63,0]);
-    extended.push(['pub fnc main(): int { '+mark+'0 1 / 0; return 42; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+'0 Integer.div_trunc(1, 0); return 42; }',0,65538]);
     for (const invalid of [Array.from({length:65},(_,i)=>i).join(','), Array.from({length:64},(_,i)=>i===63?0:i).join(',')]) {
       writeFileSync(join(dir,'guest.atto'),'pub fnc main(): int { '+mark+'['+invalid+'] 63; return 42; }');
       const rejected=spawnSync(compiler,['emit-call-asm','x86_64',join(dir,'guest.atto')],{cwd:dir,encoding:'utf8',timeout:30000});
@@ -75,9 +75,9 @@ try {
     extended.push(['pub fnc main(): int { '+mark+' None; '+mark+' Some(42); return 1; }',42,0]);
     extended.push(['pub fnc main(): int { '+mark+' Ok(0); return 42; }',0,0]);
     extended.push(['fnc candidate(int x): Option<int> { return if x eq 0 then None else Some(x) fi; } pub fnc main(): int { '+mark+' candidate(0); '+mark+' candidate(42); return 1; }',42,0]);
-    extended.push(['fnc candidate(int x): Result<int,Error> { return trap (42 / x); } pub fnc main(): int { '+mark+' candidate(0); '+mark+' candidate(1); return 1; }',42,0]);
-    extended.push(['pub fnc main(): int { '+mark+' Some(1 / 0); return 42; }',0,65538]);
-    extended.push(['pub fnc main(): int { '+mark+' Ok(1 / 0); return 42; }',0,65538]);
+    extended.push(['fnc candidate(int x): Result<int,Error> { return trap (Integer.div_trunc(42, x)); } pub fnc main(): int { '+mark+' candidate(0); '+mark+' candidate(1); return 1; }',42,0]);
+    extended.push(['pub fnc main(): int { '+mark+' Some(Integer.div_trunc(1, 0)); return 42; }',0,65538]);
+    extended.push(['pub fnc main(): int { '+mark+' Ok(Integer.div_trunc(1, 0)); return 42; }',0,65538]);
   }
   for(const mark of ['^?=','return?=']){
     for(const operand of ['Some(0)','None','Ok(0)']){

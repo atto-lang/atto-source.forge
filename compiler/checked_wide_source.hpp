@@ -1,5 +1,6 @@
 #pragma once
 #include "codegen/checked_wide.hpp"
+#include "include/atto/int_division.hpp"
 #include <string_view>
 
 namespace oresforge::wide {
@@ -54,21 +55,24 @@ class Source {
             a = expression(depth + 1);
             require(")");
         } else if (take("Integer")) {
-            require("."); require("rem"); require("(");
+            require(".");
+            const Op op = take("div_trunc") ? Op::Div : Op::Rem;
+            if (op == Op::Rem) require("rem");
+            require("(");
             const auto x = expression(depth + 1);
             require(",");
             const auto y = expression(depth + 1);
             require(")");
-            a = append(Op::Rem, x, y);
+            a = append(op, x, y);
         } else if (take("a")) a = {type, 0};
         else if (take("b")) a = {type, 1};
         else reject();
         for (;;) {
+            if (token == "/") throw std::invalid_argument(atto::forge::int_division_error);
             const unsigned prec = token == "+" || token == "-" ? 1 :
-                                  token == "*" || token == "/" ? 2 : 0;
+                                  token == "*" ? 2 : 0;
             if (prec < min_prec) return a;
-            const Op op = token == "+" ? Op::Add : token == "-" ? Op::Sub :
-                          token == "*" ? Op::Mul : Op::Div;
+            const Op op = token == "+" ? Op::Add : token == "-" ? Op::Sub : Op::Mul;
             next();
             const auto b = expression(depth + 1, prec + 1);
             a = append(op, a, b);

@@ -23,8 +23,8 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test "$(git hash-object verification/typed_recovery_abi_probe.S)" = 3c482ee634f7ea8dec6f765316ebc51f2642a489
           test "$(git hash-object verification/check_typed_recovery_abi.py)" = ef410c9d7f706e3f56a704dd4a610602f6002a1f
-          test "$(git hash-object verification/typed_recovery_abi_matrix.sh)" = ec457aaf6c7dbcf17a6dc23a3384d2b1fa9fb3dc
-          test "$(git hash-object compiler/typed_recovery_native_v1.hpp)" = b5d09b1a4a6749f3d6899834d856df6c72f31de6
+          test "$(git hash-object verification/typed_recovery_abi_matrix.sh)" = 159016757c9491cfe645e771221f4a81af09afdd
+          test "$(git hash-object compiler/typed_recovery_native_v1.hpp)" = 2d320d9ab706f30b6c7e40b530bf98caf780d419
           cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
           git init -q "$RUNNER_TEMP/corpus"

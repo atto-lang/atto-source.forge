@@ -2,6 +2,7 @@
 #include "compiler/source_utf8.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/primitive_spelling.hpp"
+#include "include/atto/int_division.hpp"
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/call_native.hpp"
@@ -2094,11 +2095,11 @@ class Parser {
     depth(d);
     int left=factor(d+1);
     while (token_.text=="*" || token_.text=="/") {
-      const bool multiply=token_.text=="*";
+      if(token_.text=="/") fail(atto::forge::int_division_error);
       next();
       const int right=factor(d+1);
       require_integer(left); require_integer(right);
-      left=add(multiply?Kind::Mul:Kind::Div,0,{}, {left,right});
+      left=add(Kind::Mul,0,{}, {left,right});
     }
     return left;
   }
@@ -2148,14 +2149,16 @@ class Parser {
         if(binding!=payload_bindings_.rend() || int_locals_.contains(name) ||
            (local_source_>=0 && name==local_name_) ||
            std::find(current_->parameters.begin(),current_->parameters.end(),name)!=current_->parameters.end())
-          fail("Integer remainder intrinsic is shadowed");
-        const bool modulus=take("mod");
-        if(!modulus) expect("rem");
+          fail("Integer intrinsic is shadowed");
+        Kind op=Kind::Remainder;
+        if(take("mod")) op=Kind::Modulus;
+        else if(take("div_trunc")) op=Kind::Div;
+        else expect("rem");
         expect("(");
         const int lhs=expr(d+1); expect(",");
         const int rhs=expr(d+1); expect(")");
         require_integer(lhs); require_integer(rhs);
-        return add(modulus?Kind::Modulus:Kind::Remainder,0,{}, {lhs,rhs});
+        return add(op,0,{}, {lhs,rhs});
       }
       if (!take("(")) {
         if(binding!=payload_bindings_.rend()) {
@@ -3175,7 +3178,7 @@ void verify(const Module& m) {
           throw std::runtime_error("Boolean Xor intrinsic is shadowed by a source declaration");
       } else if(n.kind==Kind::Equal||n.kind==Kind::NotEqual) {
         if(child_bool(0)!=child_bool(1)) throw std::runtime_error("comparison operand type mismatch");
-      } else if(n.kind==Kind::Remainder||n.kind==Kind::Modulus) {
+      } else if(n.kind==Kind::Remainder||n.kind==Kind::Modulus||n.kind==Kind::Div) {
         if(n.value!=0 || child_bool(0)||child_bool(1) ||
            option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind) ||
            option_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
@@ -3183,11 +3186,11 @@ void verify(const Module& m) {
            result_kind(fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind) ||
            fn.nodes.at(static_cast<std::size_t>(n.children[0])).kind==Kind::BindResult ||
            fn.nodes.at(static_cast<std::size_t>(n.children[1])).kind==Kind::BindResult)
-          throw std::runtime_error(n.kind==Kind::Modulus?"Integer.mod requires two int operands":"Integer.rem requires two int operands");
+          throw std::runtime_error(n.kind==Kind::Div?"Integer.div_trunc requires two int operands":n.kind==Kind::Modulus?"Integer.mod requires two int operands":"Integer.rem requires two int operands");
         if(std::any_of(m.functions.begin(),m.functions.end(),
                        [](const Function& f){return f.name=="Integer";}) ||
            std::find(fn.parameters.begin(),fn.parameters.end(),"Integer")!=fn.parameters.end())
-          throw std::runtime_error("Integer remainder intrinsic is shadowed");
+          throw std::runtime_error("Integer intrinsic is shadowed");
       } else if(n.kind==Kind::ShiftLeft||n.kind==Kind::ShiftLogicalRight||n.kind==Kind::ShiftArithmeticRight) {
         if(n.value!=0 || child_bool(0)||child_bool(1))
           throw std::runtime_error("shift requires two int operands");
@@ -3196,7 +3199,7 @@ void verify(const Module& m) {
           if(option_kind(kind)||result_kind(kind)||kind==Kind::BindResult)
             throw std::runtime_error("shift requires scalar integer operands");
         }
-      } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||n.kind==Kind::Div||
+      } else if(n.kind==Kind::IntegerXor||n.kind==Kind::IntegerAnd||n.kind==Kind::Add||n.kind==Kind::Sub||n.kind==Kind::Mul||
                 n.kind==Kind::Less||n.kind==Kind::LessEqual||n.kind==Kind::Greater||
                 n.kind==Kind::GreaterEqual) {
         if(child_bool(0)||child_bool(1)) throw std::runtime_error("Boolean is not an int");

@@ -236,6 +236,25 @@ foreach(idx RANGE 1 10)
   endif()
 endforeach()
 
+# '/' on two integers gives a double, so no quotient may be emitted for it.
+# This emitter has no whole-number division and refuses it by name.
+foreach(case "85 / 2|E_INT_DIVISION" "1 / 0|E_INT_DIVISION"
+             "Integer.div_trunc(85, 2)|E_INT_DIV_TRUNC_UNSUPPORTED")
+  string(REPLACE "|" ";" case "${case}")
+  list(GET case 0 expr)
+  list(GET case 1 expected)
+  set(source "${OUT_DIR}/int-division.atto")
+  set(output "${OUT_DIR}/int-division.cpp")
+  file(WRITE "${source}" "pub fnc main(): int { return ${expr}; }\n")
+  file(REMOVE "${output}")
+  execute_process(COMMAND "${FORGE}" "${source}" -o "${output}"
+    RESULT_VARIABLE rc OUTPUT_VARIABLE out ERROR_VARIABLE err)
+  string(FIND "${err}" "${expected}:" found)
+  if(NOT "${rc}" STREQUAL "2" OR found EQUAL -1 OR EXISTS "${output}" OR NOT "${out}" STREQUAL "")
+    message(FATAL_ERROR "integer division ${expr}: rc=${rc}; diagnostic=[${err}]")
+  endif()
+endforeach()
+
 # The signed 64-bit minimum requires special parsing and C++ emission;
 # its positive magnitude must remain a rejected literal.
 set(boundary_source "${OUT_DIR}/i64-min.atto")

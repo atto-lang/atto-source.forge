@@ -1,6 +1,7 @@
 #pragma once
 #include "measure_prelude.hpp"
 // Restricted native Atto scalar parser: one main() with a scalar return.
+#include "atto/int_division.hpp"
 #include "atto/scalar_lexer.hpp"
 #include "atto/primitive_spelling.hpp"
 #include "atto/reusable_slot.hpp"
@@ -49,7 +50,8 @@ enum class ParseError {
   protocol_reply_mismatch,
   protocol_illegal_message_state,
   protocol_runtime_unsupported,
-  implicit_widening
+  implicit_widening,
+  int_division
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -122,8 +124,13 @@ enum class ParseError {
     case ParseError::refinement_cast: return "E_REFINEMENT_CAST";
     case ParseError::i32_range: return "E_I32_RANGE";
     case ParseError::implicit_widening: return "E_IMPLICIT_WIDENING";
+    case ParseError::int_division: return "E_INT_DIVISION";
   }
   return "E_PARSE_UNKNOWN";
+}
+// Fixed advice for codes whose name alone does not tell the author what to write.
+[[nodiscard]] constexpr std::string_view parse_error_advice(ParseError error) noexcept {
+  return error == ParseError::int_division ? std::string_view(int_division_reason) : std::string_view{};
 }
 
 // BorrowedLocal is NOT an owning Pointer.alloc<T> region or a raw Atto
@@ -397,6 +404,13 @@ inline constexpr std::size_t max_trace_depth = 16;
 [[nodiscard]] inline std::optional<i64> parse_source_decimal(std::string_view text) {
   const auto digits=source_decimal_digits(text);
   return digits?parse_decimal_i64(*digits):std::nullopt;
+}
+// The four tokens `Integer . div_trunc (`.
+[[nodiscard]] inline bool div_trunc_call(std::string_view src,const std::vector<Token>& ts,std::size_t i) {
+  const auto word=[&](std::size_t k,std::string_view w){
+    return ts[k].kind==Kind::name&&src.substr(ts[k].offset,ts[k].length)==w;
+  };
+  return i+3<ts.size()&&word(i,"Integer")&&ts[i+1].kind==Kind::dot&&word(i+2,"div_trunc")&&ts[i+3].kind==Kind::lparen;
 }
 class Parser {
   std::string_view source_;
@@ -997,13 +1011,35 @@ class Parser {
       Op op = Op::mul;
       if (current().kind == Kind::slash) op = Op::div;
       if (current().kind == Kind::percent) op = Op::rem;
+      const auto at = current().offset;
       ++pos_;
       auto rhs = unary(depth);
       if (!rhs) return std::nullopt;
+      // Two plain integers give a double. Quantities keep their own rules.
+      if (op == Op::div && dimensionless(*lhs) && dimensionless(*rhs)) {
+        if (out_.error == ParseError::none) {
+          out_.error = ParseError::int_division;
+          out_.error_offset = at;
+        }
+        return std::nullopt;
+      }
       lhs = append(Node{op, *lhs, *rhs, 0});
       if (!lhs) return std::nullopt;
     }
     return lhs;
+  }
+  // Integer.div_trunc(a, b) is the checked truncating quotient. Both operands
+  // are integers of one type; append() rejects mixed widths.
+  [[nodiscard]] std::optional<std::size_t> integer_div_trunc(int depth) {
+    pos_+=4;
+    auto lhs=expr(depth+1);
+    if(!lhs)return std::nullopt;
+    if(!take(Kind::comma)){fail(ParseError::syntax);return std::nullopt;}
+    auto rhs=expr(depth+1);
+    if(!rhs)return std::nullopt;
+    if(!dimensionless(*lhs)||!dimensionless(*rhs)){fail(ParseError::unit_erasure);return std::nullopt;}
+    if(!take(Kind::rparen)){fail(ParseError::syntax);return std::nullopt;}
+    return postfix(append(Node{Op::div,*lhs,*rhs,0}));
   }
   // Only static-key, immediately projected scalar Pair factories. This parser
   // does not allocate or expose an owned product or execute runtime keys.
@@ -1436,6 +1472,8 @@ class Parser {
         return postfix(append(Node{Op::copy,b.second,0,0}));
       }
     }
+    // Any helper or binding called Integer was matched above, so this name is free.
+    if(div_trunc_call(source_,tokens_,pos_))return integer_div_trunc(depth);
     if(current().kind==Kind::name&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::lparen&&!refinements_.empty()){fail(ParseError::refinement_call);return std::nullopt;}
     if(current().kind==Kind::name&&binding_name(text())&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind!=Kind::lparen){
       if(out_.error==ParseError::none)out_.unresolved_identifier_length=current().length;
@@ -2823,10 +2861,19 @@ class Parser {
     // Admit only pure integer arithmetic, declared names and parentheses.
     // The real expression parser still validates grammar and checked operations.
     const auto pure=[&](std::size_t first,std::size_t last,const Names& permitted){
+      // One entry per open parenthesis: true when it holds div_trunc operands.
+      std::vector<bool> open;
       for(auto i=first;i<last;++i){
+        if(div_trunc_call(source_,tokens_,i)&&i+3<last&&
+           std::find(permitted.begin(),permitted.end(),"Integer")==permitted.end()){
+          i+=3;open.push_back(true);continue;
+        }
         const auto& t=tokens_[i];
         switch(t.kind){
-          case Kind::integer:case Kind::lparen:case Kind::rparen:
+          case Kind::lparen:open.push_back(false);break;
+          case Kind::rparen:if(open.empty())return false;open.pop_back();break;
+          case Kind::comma:if(open.empty()||!open.back())return false;break;
+          case Kind::integer:
           case Kind::plus:case Kind::minus:case Kind::star:case Kind::slash:case Kind::percent:break;
           case Kind::name:{
             const auto n=source_.substr(t.offset,t.length);
@@ -3832,6 +3879,7 @@ struct ScalarCallableSchedule {
     // Single return expression only. The actual scalar parser still validates
     // the expression, identifiers, arity, types and all resource bounds.
     while(!is(p,Kind::semicolon)){
+      if(div_trunc_call(src,ts,p)){p+=4;continue;}
       if(p>=ts.size()||is(p,Kind::end)||is(p,Kind::lbrace)||is(p,Kind::rbrace)||
          is(p,Kind::quoted)||is(p,Kind::dot)||is(p,Kind::colon)||
          is(p,Kind::double_colon)||is(p,Kind::colon_assign)||is(p,Kind::equals)||
@@ -3856,7 +3904,7 @@ struct ScalarCallableSchedule {
   std::vector<std::vector<std::size_t>> deps(decls.size());
   for(std::size_t i=0;i<decls.size();++i){
     for(std::size_t j=decls[i].body;j+1<decls[i].end;++j){
-      if(!is(j,Kind::name)||!is(j+1,Kind::lparen))continue;
+      if(!is(j,Kind::name)||!is(j+1,Kind::lparen)||is(j-1,Kind::dot))continue;
       auto word=src.substr(ts[j].offset,ts[j].length);
       for(std::size_t k=0;k<decls.size();++k)if(decls[k].name==word){
         // main is an entry ABI, never a helper.

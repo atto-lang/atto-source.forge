@@ -23,7 +23,7 @@ def main():
         for label,source,cases in [
             ("all64",root(desc,"p -> 42, _ -> 17"),[(v,42,0) for v in values]+[(-1,17,0),(62,17,0),(4294967296,17,0)]),
             ("indexed",root("const Pattern[] ps = [on 1,match |x| -> x eq 7 || x eq 4294967303];","ps[0] -> 17, ps[1] -> 42, _ -> 0"),[(1,17,0),(7,42,0),(4294967303,42,0),(9,0,0)]),
-            ("lazy",root("const Pattern p = match |x| -> x eq 7;","p -> 42, _ -> 1/(v-6)","v+1"),[(6,42,0),(7,1,0),(hi,0,65537)]),
+            ("lazy",root("const Pattern p = match |x| -> x eq 7;","p -> 42, _ -> Integer.div_trunc(1,v-6)","v+1"),[(6,42,0),(7,1,0),(hi,0,65537)]),
         ]:
             file,exe,asm=build(compiler,cc,folder,label,source,1)
             require(execute([compiler,"emit-call-asm","x86_64",str(file)],folder).stdout==asm.encode("ascii"),"assembly drift")

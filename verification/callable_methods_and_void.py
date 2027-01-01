@@ -47,13 +47,13 @@ ACCEPTED = [
      + main("return f(false);"), 42),
     # The call must really run: its fault is the only thing it can show.
     ("void-fault-escapes", f"fnc hi(int a): void {{ val n = a + 1; }}\n" + main(f"hi({MAX}); return 42;"), None),
-    ("dropped-fault-escapes", "fnc f(int a): int { return 1 / a; }\n" + main("f(0); return 42;"), None),
-    ("argument-fault-escapes", "fnc hi(int a): void {}\n" + main("hi(1 / 0); return 42;"), None),
-    ("branch-not-taken", "fnc f(int a): int { return 1 / a; }\nfnc g(bool b): int { if b { f(0); } return 42; }\n"
+    ("dropped-fault-escapes", "fnc f(int a): int { return Integer.div_trunc(1, a); }\n" + main("f(0); return 42;"), None),
+    ("argument-fault-escapes", "fnc hi(int a): void {}\n" + main("hi(Integer.div_trunc(1, 0)); return 42;"), None),
+    ("branch-not-taken", "fnc f(int a): int { return Integer.div_trunc(1, a); }\nfnc g(bool b): int { if b { f(0); } return 42; }\n"
      + main("return g(false);"), 42),
-    ("return-skips-rest", "fnc f(int a): int { return 1 / a; }\nfnc g(bool b): void { if b { return; } f(0); }\n"
+    ("return-skips-rest", "fnc f(int a): int { return Integer.div_trunc(1, a); }\nfnc g(bool b): void { if b { return; } f(0); }\n"
      + main("g(true); return 42;"), 42),
-    ("return-not-taken", "fnc f(int a): int { return 1 / a; }\nfnc g(bool b): void { if b { return; } f(0); }\n"
+    ("return-not-taken", "fnc f(int a): int { return Integer.div_trunc(1, a); }\nfnc g(bool b): void { if b { return; } f(0); }\n"
      + main("g(false); return 42;"), None),
     ("routine", "routine pick(a: int, int b) -> int { return a - b; }\n" + main("return pick(50, 8);"), 42),
     ("pub-routine-main", "pub routine main() -> int { return 42; }\n", 42),

@@ -153,6 +153,13 @@ Build CMake and invoke `build/forge_scalar fixtures/scalar-v1/arithmetic.atto -o
 then compile generated native C++ with `c++ -std=c++20 -I include /tmp/atto-scalar.cpp -o /tmp/atto-scalar`.
 The actual guest binary prints `34`. Signed overflow emits `E_OVERFLOW` and exits 70;
 division by zero emits `E_DIVZERO` and exits 71.
+
+Whole-number division is `Integer.div_trunc(a, b)`. `/` on two integers gives a
+`double`, which Forge cannot return yet, so every Forge frontend refuses it with
+`E_INT_DIVISION` instead of truncating. Quantities with units still accept `/`.
+`forge_functional` and the stage-0 `oresforge` scalar frontend have no
+whole-number division and refuse `Integer.div_trunc` with
+`E_INT_DIV_TRUNC_UNSUPPORTED`.
 The C++ frontend and test harness contain no Python. The CMake integration test
 compiles and executes four source fixtures on GCC and Clang and denies malformed
 or over-budget sources without modifying existing user-selected output files or creating new artifacts.

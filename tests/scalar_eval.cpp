@@ -10,22 +10,22 @@ static std::string program(const std::string& expr) {
 int main() {
   // Nonterminal nested branches must converge on the same lazy continuation.
   for(const auto* source:{
-    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return 1/0; fi fi return 42;}",
-    "pub fnc main():int {if 1 == 0 then if 1/0 == 0 then return 0; fi fi return 42;}",
-    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return 1/0; fi return 1/0;}",
-    "pub fnc main():int {if 1 == 0 then return 1/0; else if 0 == 1 then return 1/0; fi fi return 42;}"
+    "pub fnc main():int {if 1 == 1 then if 0 == 1 then return Integer.div_trunc(1,0); fi fi return 42;}",
+    "pub fnc main():int {if 1 == 0 then if Integer.div_trunc(1,0) == 0 then return 0; fi fi return 42;}",
+    "pub fnc main():int {if 1 == 1 then if 1 == 1 then return 42; fi else return Integer.div_trunc(1,0); fi return Integer.div_trunc(1,0);}",
+    "pub fnc main():int {if 1 == 0 then return Integer.div_trunc(1,0); else if 0 == 1 then return Integer.div_trunc(1,0); fi fi return 42;}"
   }){const auto r=evaluate_source(source);if(!r.ok()||r.value!=42)return 1;}
-  if(evaluate_source("pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return 1/0;}").error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source("pub fnc main():int {if 1 == 1 then if 0 == 1 then return 0; fi fi return Integer.div_trunc(1,0);}").error!=EvalError::divide_by_zero)return 1;
   for(const auto* source:{
-    "pub fnc main():int {if 1 == 1 then return 42; fi return 1/0;}",
-    "pub fnc main():int {if 1 == 0 then return 1/0; fi return 42;}",
-    "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return 1/0;}",
+    "pub fnc main():int {if 1 == 1 then return 42; fi return Integer.div_trunc(1,0);}",
+    "pub fnc main():int {if 1 == 0 then return Integer.div_trunc(1,0); fi return 42;}",
+    "pub fnc main():int {if 1 == 0 then return 0; fi if 2 == 2 then return 42; fi return Integer.div_trunc(1,0);}",
     "pub fnc pick(int x):int {if x == 1 then if x > 0 then return 42; fi return 0; fi return 3;} pub fnc main():int{return pick(1);}"
   }){
     const auto r=evaluate_source(source);
     if(!r.ok()||r.value!=42)return 1;
   }
-  const auto reached=evaluate_source("pub fnc main():int {if 1 == 0 then return 42; fi return 1/0;}");
+  const auto reached=evaluate_source("pub fnc main():int {if 1 == 0 then return 42; fi return Integer.div_trunc(1,0);}");
   if(reached.error!=EvalError::divide_by_zero)return 1;
   // On-demand evaluation agrees with eager evaluation on every operator.
   for(const auto* e:{"a % b","a & b","a | b","a ^^ b","~a","b <<< 2","a ashr 1","a >>> 60",
@@ -45,8 +45,8 @@ int main() {
     const auto value=evaluate_source(program(e));
     if(!value.ok()||value.value!=42)return 1;
   }
-  if(evaluate_source(program("seq! (1/0,9223372036854775807+1,42)")).error!=EvalError::divide_by_zero)return 1;
-  if(evaluate_source(program("(> 9223372036854775807+1,1/0,42)")).error!=EvalError::overflow)return 1;
+  if(evaluate_source(program("seq! (Integer.div_trunc(1,0),9223372036854775807+1,42)")).error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source(program("(> 9223372036854775807+1,Integer.div_trunc(1,0),42)")).error!=EvalError::overflow)return 1;
   for(const auto* call:{"seq(4,2)","seq (4,2)","seq! (seq(4,2),42)"}){
     const auto value=evaluate_source(std::string("fnc seq(int a,int b):int{return a*10+b;} fnc main():int{return ")+call+";}");
     if(!value.ok()||value.value!=42)return 1;
@@ -65,7 +65,7 @@ int main() {
       "let int x=1;set! x=42;return x;","set x=42;return x;"}){
     if(parse_source(program(std::string("sync task {")+body+"}")).ok())return 1;
   }
-  if(evaluate_source(program("sync task {let int x=0;set x=1/0;set x=9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source(program("sync task {let int x=0;set x=Integer.div_trunc(1,0);set x=9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
   if(evaluate_source(program("sync task {let int x=0;set x=9223372036854775807+1;set x=42;return x;}")).error!=EvalError::overflow)return 1;
 
   // Ordinary fixed locals execute through the checked scalar graph.
@@ -103,7 +103,7 @@ int main() {
   struct Case { const char* expr; i64 expected; };
   for (const auto c : {
     Case{"42",42}, {"4 + 5 * 6",34}, {"(4 + 5) * 6",54},
-    {"10 - 2 * 3",4}, {"-10 + +3",-7}, {"-7 / 3",-2},
+    {"10 - 2 * 3",4}, {"-10 + +3",-7}, {"Integer.div_trunc(-7, 3)",-2},
     {"-7 % 3",-1}, {"7 % -3",1}, {"-7 % -3",-1},
     // The signed remainder is representable even when the quotient is not.
     {"-9223372036854775808 % -1",0},
@@ -111,7 +111,7 @@ int main() {
     {"-0009223372036854775808",std::numeric_limits<i64>::min()},
     {"9223372036854775807",std::numeric_limits<i64>::max()},
     {"-9223372036854775808 + 1",std::numeric_limits<i64>::min() + 1},
-    {"8/2*3+1",13},
+    {"Integer.div_trunc(8,2)*3+1",13},
     {"1 <<< 63",std::numeric_limits<i64>::min()},
     {"-1 >>> 1",std::numeric_limits<i64>::max()},
     {"-8 ashr 2",-2}, {"(1 <<< 63) >>> 63",1},
@@ -126,12 +126,25 @@ int main() {
     "9223372036854775807 + 1",
     "-9223372036854775808 - 1",
     "-0009223372036854775808 - 1",
-    "-9223372036854775808 / -1",
+    "Integer.div_trunc(-9223372036854775808, -1)",
     "-(-9223372036854775808)",
     "9223372036854775807 * 2"
   }) assert(evaluate_source(program(expr)).error == EvalError::overflow);
-  for (const char* expr : {"1 / 0", "2 % 0", "1 / (7 - 7)"})
+  for (const char* expr : {"Integer.div_trunc(1, 0)", "2 % 0", "Integer.div_trunc(1, 7 - 7)"})
     assert(evaluate_source(program(expr)).error == EvalError::divide_by_zero);
+  // '/' on two integers gives a double, so the i64 subset refuses it at the
+  // slash instead of truncating; only Integer.div_trunc is whole-number.
+  for (const char* expr : {"85 / 2", "84 / 2", "1 / 0", "1 + 7 / 3", "(1 + 7) / 3"}) {
+    const auto source = program(expr);
+    const auto parsed = parse_source(source);
+    assert(!parsed.ok() && parsed.error == ParseError::int_division);
+    assert(source[parsed.error_offset] == '/');
+  }
+  assert(!parse_source("fnc h(int x): int { return x / 2; } pub fnc main(): int { return 42; }").ok());
+  assert(evaluate_source("pub fnc main(): int { return h(85); } fnc h(int x): int { return Integer.div_trunc(x, 2); }").value == 42);
+  for (const char* expr : {"Integer.div_trunc(1)", "Integer.div_trunc(1, 2, 3)", "Integer.div_trunc()",
+      "Integer.div_trunc", "Integer.div(1, 2)", "Integer(1, 2)"})
+    assert(!parse_source(program(expr)).ok());
   for (const char* expr : {"1 <<< 64", "1 <<< -1", "1 >>> 64",
       "1 ashr -1", "1 <<< (32 + 32)"})
     assert(evaluate_source(program(expr)).error == EvalError::shift_distance);
@@ -166,11 +179,11 @@ int main() {
   assert(evaluate_source("type R = int where self > 0; fnc main(): int { return 0::<R>; }").error == EvalError::refinement_violation);
   const std::string contract_header="type R = int where self >= 1 and self <= 42; fnc f(int x) -> int requires x >= 1 requires x <= 42";
   const std::string contract_tail=" pub fnc main() -> int { return f(2); }";
-  for(const char* body:{" { return 84/x; }","\nbegin return 84/x; end"," :: return 84/x; end","\n:: return 84/x; end"}){
+  for(const char* body:{" { return Integer.div_trunc(84,x); }","\nbegin return Integer.div_trunc(84,x); end"," :: return Integer.div_trunc(84,x); end","\n:: return Integer.div_trunc(84,x); end"}){
     const auto parsed=parse_verified_strict_i64(contract_header+body+contract_tail);
     assert(parsed.ok()&&evaluate(parsed).value==42);
   }
-  for(const char* body:{" begin return 84/x; end"," :: return 84/x; }"," :: return 84/x;"," :: begin return 84/x; end"})
+  for(const char* body:{" begin return Integer.div_trunc(84,x); end"," :: return Integer.div_trunc(84,x); }"," :: return Integer.div_trunc(84,x);"," :: begin return Integer.div_trunc(84,x); end"})
     assert(!parse_verified_strict_i64(contract_header+body+contract_tail).ok());
   // Host-model controls only: native C++ guest execution is a separate gate.
   // NOT lowers only in the verified predicate lane. The true/false
@@ -189,13 +202,13 @@ int main() {
       "pub fnc main(): int { val bool b = true; if b¬ then return 42; else return 0; fi }"})assert(!parse_source(source).ok());
   assert(evaluate_source("fnc 合計(int Φ, int φ, int 数量, int 𠮷): int { return Φ + φ + 数量 + 𠮷; } pub fnc main(): int { return 合計(10,20,30,40); }").value==100);
   // An unused parameter still evaluates exactly once and traps before the result.
-  assert(evaluate_source("fnc f(int x): int { return 42; } pub fnc main(): int { return f(1/0); }").error==EvalError::divide_by_zero);
+  assert(evaluate_source("fnc f(int x): int { return 42; } pub fnc main(): int { return f(Integer.div_trunc(1,0)); }").error==EvalError::divide_by_zero);
   assert(!parse_source("fnc f(int x): int { return f(x); } pub fnc main(): int { return f(1); }").ok());
   assert(!parse_source("fnc f(int x): int { return missing; } pub fnc main(): int { return 42; }").ok());
   assert(evaluate_source("fnc f(): int { val bool b = true; return b ? 42 : 0; } pub fnc main(): int { val x = 1; return f()+x; }").value==43);
   const std::string unicode_prefix = "type R = int where self >= 1 and self <= 42; ";
   for (const auto* body : {
-      "fnc f(int x) -> int { if ¬(x == 0) { return 42/x; } return 42; } pub fnc main() -> int { return f(1); }",
+      "fnc f(int x) -> int { if ¬(x == 0) { return Integer.div_trunc(42,x); } return 42; } pub fnc main() -> int { return f(1); }",
       "fnc f(int x) -> int { if ¬¬(x == 0) { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
       "fnc f(int x) -> int { if ¬false && ¬(x != 0) { return 42; } return 0; } pub fnc main() -> int { return f(0); }"}) {
     const auto parsed = parse_verified_strict_i64(unicode_prefix + body);
@@ -204,10 +217,10 @@ int main() {
   for (const auto* body : {
       "fnc f(int x) -> int { if ¬x { return 42; } return 0; } pub fnc main() -> int { return f(1); }",
       "fnc f(int x) -> int { if ¬x == 0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
-      "fnc f(int x) -> int { if ¬(x == 0) { return 42; } return 42/x; } pub fnc main() -> int { return f(1); }"})
+      "fnc f(int x) -> int { if ¬(x == 0) { return 42; } return Integer.div_trunc(42,x); } pub fnc main() -> int { return f(1); }"})
     assert(!parse_verified_strict_i64(unicode_prefix + body).ok());
   const std::string guard = "type R = int where self >= 1 and self <= 42; "
-      "fnc f(int x) -> int { if x != 0 && 42 / x > 0 { return 1; } return 42; } "
+      "fnc f(int x) -> int { if x != 0 && Integer.div_trunc(42, x) > 0 { return 1; } return 42; } "
       "pub fnc main() -> int { return f(0); }";
   auto lazy = parse_verified_strict_i64(guard);
   assert(lazy.ok() && evaluate(lazy).value == 42);
@@ -215,16 +228,16 @@ int main() {
   const std::string helper_prefix = "type R = int where self >= 1 and self <= 42; "
       "fnc good(int x) -> int { val y=x; return y; } ";
   for (const auto* body : {
-      "fnc f(int x) -> int { if x != 0 && good(42/x)>0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
-      "fnc f(int x) -> int { if x == 0 || good(42/x)>0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
-      "fnc f(int x) -> int { if x != 0 { return good(42/x); } return 0; } pub fnc main() -> int { return f(1); }",
-      "fnc outer(int x) -> int { return good(x); } fnc f(int x) -> int { if x != 0 { return outer(42/x); } return 0; } pub fnc main() -> int { return f(1); }"}) {
+      "fnc f(int x) -> int { if x != 0 && good(Integer.div_trunc(42,x))>0 { return 1; } return 42; } pub fnc main() -> int { return f(0); }",
+      "fnc f(int x) -> int { if x == 0 || good(Integer.div_trunc(42,x))>0 { return 42; } return 0; } pub fnc main() -> int { return f(0); }",
+      "fnc f(int x) -> int { if x != 0 { return good(Integer.div_trunc(42,x)); } return 0; } pub fnc main() -> int { return f(1); }",
+      "fnc outer(int x) -> int { return good(x); } fnc f(int x) -> int { if x != 0 { return outer(Integer.div_trunc(42,x)); } return 0; } pub fnc main() -> int { return f(1); }"}) {
     const auto parsed = parse_verified_strict_i64(helper_prefix + body);
     assert(parsed.ok() && validate_ast(parsed) && evaluate(parsed).value == 42);
   }
   for (const auto* body : {
-      "fnc f(int x) -> int { if x == 0 { return good(42/x); } return 42; } pub fnc main() -> int { return f(1); }",
-      "fnc f(int x, int y) -> int { if x != 0 { return good(42/y); } return 42; } pub fnc main() -> int { return f(1,1); }"})
+      "fnc f(int x) -> int { if x == 0 { return good(Integer.div_trunc(42,x)); } return 42; } pub fnc main() -> int { return f(1); }",
+      "fnc f(int x, int y) -> int { if x != 0 { return good(Integer.div_trunc(42,y)); } return 42; } pub fnc main() -> int { return f(1,1); }"})
     assert(!parse_verified_strict_i64(helper_prefix + body).ok());
   auto forged_choice = lazy;
   for(auto& n:forged_choice.nodes)if(n.op==Op::choose){n.value=-1;break;}
