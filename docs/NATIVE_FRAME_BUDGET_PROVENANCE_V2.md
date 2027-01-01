@@ -21,3 +21,9 @@ The whole diff is four lines, all in the parser: one include, the primitive spel
 Previous compiler blob: a2d762aa80d8b37be2ffe9055c493bd89168f5f9. Current: f7126e8390f5732f1cd9881ae55f57df92882002.
 
 The whole diff is nine added lines and one changed line, all in the parser: an include of `compiler/module_names.hpp`, a member holding the name edits that `module_names::flatten` computes from the source, its initialization in the `Parser` constructor, and a lookup in `next()` that substitutes or skips a token at an edited position. The frame emitter, outgoing allocation and release, binding span, slot offsets, tail emitter, guarded builder and public API, and the constants listed above, are unchanged. No model or expected result changes. This audit covers the frame budget claim only; it does not review module name resolution itself.
+
+## Renewal 2027-01-01: void, statement calls, routine and mtd
+
+Previous compiler blob: f7126e8390f5732f1cd9881ae55f57df92882002. Current: a0248041e4b1089f0c3e9757fe27500b5629b558.
+
+The diff changes the parser and the verifier. The parser lowers a method to an ordinary function, a receiver local to nothing, and a statement call to the existing `BindInt` node with value 1. The verifier accepts that value only on a call whose result nothing reads, and adds the rules for void functions. Three later entry checks also refuse void functions: the identity-wrapper pass, the direct profile and the qualified consumer. Everything from the interpreter through the emitter, up to the start of `verify`, is byte-identical to the previous blob. That covers the frame emitter, outgoing allocation and release, binding span, slot offsets and tail emitter. The guarded builder and the constants listed above are unchanged. No model or expected result changes. This audit covers the frame budget claim only.
