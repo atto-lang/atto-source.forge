@@ -54,7 +54,7 @@ guest overwritten_overflow 'return sync task {let int x=0;set x=9223372036854775
 reject immutable_write 'return sync task {val int x=1;set x=42;return x;};' E_TASK_UNSUPPORTED
 reject nested_outer_write 'return sync task {let int x=1;return sync task {set x=42;return x;};};' E_TASK_UNSUPPORTED
 reject unknown_write 'return sync task {set x=42;return x;};' E_TASK_UNSUPPORTED
-guest first_divzero 'return sync task {let int x=0;set x=1/0;set x=9223372036854775807+1;return x;};' E_DIVZERO 71
+guest first_divzero 'return sync task {let int x=0;set x=Integer.div_trunc(1,0);set x=9223372036854775807+1;return x;};' E_DIVZERO 71
 reject bare_rebind 'return sync task {let int x=1;x=42;return x;};' E_TASK_UNSUPPORTED
 reject forced_rebind 'return sync task {let int x=1;set! x=42;return x;};' E_TASK_UNSUPPORTED
 reject set_keyword_binding 'return sync task {let int set=42;return set;};' E_TASK_UNSUPPORTED

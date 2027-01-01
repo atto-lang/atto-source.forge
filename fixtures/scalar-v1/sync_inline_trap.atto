@@ -1,1 +1,1 @@
-pub fnc main(): int { return sync task<int> { return 1 / 0; }; }
+pub fnc main(): int { return sync task<int> { return Integer.div_trunc(1, 0); }; }

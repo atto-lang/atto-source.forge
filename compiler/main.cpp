@@ -15,6 +15,7 @@
 #include "compiler/source_input.hpp"
 #include "compiler/machine_cli_v1.hpp"
 #include "compiler/machine_lower_v1.hpp"
+#include "compiler/select_arms_v1.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
 #include "compiler/alloc_experiment.hpp"
@@ -179,6 +180,19 @@ int main(int argc,char** argv) {
           model, optimization.escape == "safe");
       std::cout.flush();
       return 0;
+    }
+    // Check portable static select arms, then run or compile the lowered scalar
+    // program with the callable profile.
+    if (argc>=3 && std::string_view(argv[1])=="--select-arms-v1") {
+      const bool run=argc==4 && std::string_view(argv[2])=="run";
+      if (!run && !(argc==5 && std::string_view(argv[2])=="emit-asm"))
+        throw std::runtime_error("usage: oresforge --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto>");
+      const auto program=oresforge::calls::parse(atto::select_arms_v1::lower(
+        read_regular_source(argv[argc-1],65536,"select arms source exceeds limit")));
+      if (run) std::cout<<oresforge::calls::interpret(program,{})<<'\n';
+      else std::cout<<oresforge::calls::emit_asm(program,oresforge::parse_arch(argv[3]));
+      std::cout.flush();
+      return std::cout ? 0 : 1;
     }
     if (argc==3 && std::string(argv[1])=="--counted-ready-v1") {
       auto code=oreslang::counted_ready::compile(read_regular_source(argv[2],65536,"counted source exceeds limit"));
@@ -394,7 +408,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';

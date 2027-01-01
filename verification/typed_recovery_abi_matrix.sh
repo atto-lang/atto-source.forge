@@ -8,7 +8,16 @@ test "$(git -C "$fixture" rev-parse HEAD^{tree})" = 8aa11452d3605f98fa9153cb2023
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 cd "$work"
-"$compiler" --typed-overflow-recovery-v1 "$fixture/nested.atto" > guest.s
+# The pinned corpus predates the int-division decision (2026-12-31) and spells
+# its one whole-number division `(inner(a,b)+c)/d`. Keep the corpus exact and
+# translate that single line into a private copy; any other shape fails here.
+adapt() {
+    test "$(grep -Fc 'return (inner(a,b)+c)/d;' "$1")" -eq 1
+    sed 's|return (inner(a,b)+c)/d;|return Integer.div_trunc(inner(a,b)+c,d);|' "$1" > "$2"
+    test "$(diff "$1" "$2" | grep -c '^>')" -eq 1
+}
+adapt "$fixture/nested.atto" nested.atto
+"$compiler" --typed-overflow-recovery-v1 nested.atto > guest.s
 # A test-only variant asserts the SysV entry alignment at every helper.
 # The unmodified assembly is also executed independently.
 python3 - <<'PY'

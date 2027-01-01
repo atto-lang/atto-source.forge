@@ -158,7 +158,8 @@ FUNCTION_REJECTIONS = (
      "fnc main():int{return 1\u00a0;}", "invalid character"),
 )
 REJECTIONS = (
-    ("division", "3/2", "FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED"),
+    ("division", "3/2", "E_INT_DIVISION"),
+    ("div_trunc", "Integer.div_trunc(3,2)", "E_INT_DIV_TRUNC_UNSUPPORTED"),
     ("overflow_add", "9223372036854775807+1", "i64 add overflow"),
     ("overflow_sub", "-9223372036854775808-1", "i64 sub overflow"),
     ("overflow_mul", "3037000500*3037000500", "i64 mul overflow"),

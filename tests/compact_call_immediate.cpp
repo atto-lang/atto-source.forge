@@ -17,7 +17,7 @@ int main(int argc,char** argv){
  const std::vector<std::string> cases={
  "fnc f(int x,int y):int{return x*10+y;} fnc main():int{return f(4,2);}",
  "fnc f(int a,int b,int c,int d,int e,int f):int{return a+b+c+d+e+f;} fnc main():int{return f(1,2,3,4,5,6);}",
- "fnc f(int x,int y):int{return x+y;} fnc main():int{return f(1/0,2);}",
+ "fnc f(int x,int y):int{return x+y;} fnc main():int{return f(Integer.div_trunc(1,0),2);}",
  "fnc f(int x,int y):int{return x+y;} fnc main():int{return f(9223372036854775807,1);}",
  "fnc f(int x,int y):int{return x+y;} fnc main():int{const a=20; return f(a+20,2);}",
  "fnc f(int x,int y):bool{return x==y;} fnc main():int{if f(1,1) then return 42; fi return 0;}",

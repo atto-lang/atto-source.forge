@@ -422,8 +422,8 @@ int main() {
     // parser's typed rejection for both equivalent serial spellings and 3x4.
     for (const char* program : {
       "define serial http actor Endpoint as end",
-      "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
-      "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+      "define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end",
+      "define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end",
       "pub define serial http actor Endpoint as end",
       "define pub http actor Endpoint as end"
     }) {
@@ -441,11 +441,11 @@ int main() {
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"explicit-1x1.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 1;\n  int messageConcurrency = 1;\n"
+       "  int request_concurrency = 1;\n  int message_concurrency = 1;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"unsupported-3x4.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 3;\n  int messageConcurrency = 4;\n"
+       "  int request_concurrency = 3;\n  int message_concurrency = 4;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"}
     }}) {
       std::ifstream input(std::string("http-actor-v1/")+name,std::ios::binary);
@@ -716,7 +716,7 @@ int main() {
     auto bad_xor=calls::parse("fnc main():int{return Xor(true,false) ? 42 : 7;}");
     bad_xor.functions[0].nodes[1].kind=calls::Kind::Constant;
     reject_diagnostic([&] { calls::verify(bad_xor); },"Boolean Xor requires two bool operands");
-    auto result_bind=calls::parse("fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?;return trap! (q+q);}");
+    auto result_bind=calls::parse("fnc divide(a:int,b:int):Result<int,Error>{return trap! (Integer.div_trunc(a,b));} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?;return trap! (q+q);}");
     const auto rb_ok=calls::interpret_result(result_bind,std::array<std::int64_t,2>{6,3});
     const auto rb_err=calls::interpret_result(result_bind,std::array<std::int64_t,2>{1,0});
     ensure(rb_ok.value==4 && rb_ok.status==calls::ArithmeticStatus::Ok,"Result local success");
@@ -746,7 +746,7 @@ int main() {
     ensure(calls::interpret(result_match,{})==42,"scalar Result match consumes successful payload");
     auto flat_ok=calls::parse("fnc main():int{return match<int> trap! Ok(42) over on Ok(n):int -> n, on Err(_):int -> 0, end;}");
     ensure(calls::interpret(flat_ok,{})==42,"trap Ok stays flat");
-    auto flat_fault=calls::parse("fnc main():int{return match<int> trap! Ok(1/0) over on Ok(n):int -> n, on Err(_):int -> 42, end;}");
+    auto flat_fault=calls::parse("fnc main():int{return match<int> trap! Ok(Integer.div_trunc(1,0)) over on Ok(n):int -> n, on Err(_):int -> 42, end;}");
     ensure(calls::interpret(flat_fault,{})==42,"trap Ok captures ordinary payload effect");
     auto forged_result_match=result_match;
     auto& match_node=forged_result_match.functions[0].nodes.back();
@@ -1053,7 +1053,8 @@ int main() {
     ensure(interpret(parse_source(arithmetic76))==76,
            "shared arithmetic-76 source execution");
     for (const auto& expression : {"3/2", "4/2", "5/0", "-9223372036854775808/-1"})
-      reject_diagnostic([&] { source(expression); }, "FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED");
+      reject_diagnostic([&] { source(expression); }, "E_INT_DIVISION");
+    reject_diagnostic([&] { source("Integer.div_trunc(3,2)"); }, "E_INT_DIV_TRUNC_UNSUPPORTED");
     for (const auto& expression : {"0.125", "1e10", "1E-10", "123.456d", "123d"})
       reject_diagnostic([&] { source(expression); }, "typed numeric lowering");
     // Internal checked-i64 IR division is distinct from the source / operator.
