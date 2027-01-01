@@ -59,7 +59,7 @@ same_artifact(scalar "pub fnc main(): int { val @T@ a = true; return 42; }" bool
 foreach(mode "ir-runtime" "emit-call-asm x86_64")
   same_artifact("${mode}" "fnc add(@T@ a, @T@ b): @T@ { return a + b; } pub fnc main(): @T@ { return add(40, 2); }" int i64 int64)
 endforeach()
-same_artifact("emit-call-asm x86_64" "fnc pick(@T@ a): int { return if a then 1 else 2; } pub fnc main(): int { return pick(true); }" bool boolean)
+same_artifact("emit-call-asm x86_64" "fnc pick(@T@ a): int { return if a then 1 else 2 fi; } pub fnc main(): int { return pick(true); }" bool boolean)
 same_artifact("emit-checked-i32-asm-v1 x86_64" "pub fnc main(@T@ x): @T@ { const @T@ y = x; return y; }" i32 int32)
 
 # int32 keeps its 32-bit range; primitives take no type arguments; case matters.

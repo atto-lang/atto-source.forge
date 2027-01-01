@@ -249,27 +249,27 @@ POSITIVE = (
     ("division-lazy", "fnc main(a:int):int{return a eq 0 ? 42 : 84/a;}", ((0,42),(2,42),(-2,-42))),
     ("division-third-argument", "fnc q(a:int,b:int,c:int):int{return a/b+c;} fnc main(a:int,b:int,c:int):int{return q(a,b,c);}",
      ((84,2,7,49),(-5,2,42,40))),
-    ("factorial", "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1);}"
+    ("factorial", "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1) fi;}"
      " fnc main(n:int):int{return fact(n);}",
      ((0,1),(1,1),(5,120),(10,3628800),(20,2432902008176640000))),
-    ("fibonacci", "fnc fib(n:int)->int{return if n<=1 then n else fib(n-1)+fib(n-2);}"
+    ("fibonacci", "fnc fib(n:int)->int{return if n<=1 then n else fib(n-1)+fib(n-2) fi;}"
      " fnc main(n:int):int{return fib(n);}",
      ((0,0),(1,1),(6,8),(12,144))),
-    ("mutual", "fnc even(n:int):int{return if n==0 then 1 else odd(n-1);}"
-     " fnc odd(n:int):int{return if n==0 then 0 else even(n-1);}"
+    ("mutual", "fnc even(n:int):int{return if n==0 then 1 else odd(n-1) fi;}"
+     " fnc odd(n:int):int{return if n==0 then 0 else even(n-1) fi;}"
      " fnc main(n:int):int{return even(n);}",
      ((0,1),(1,0),(6,1),(11,0))),
     ("nested", "fnc scale(x:int,y:int):int{return x*y;}"
      " fnc add(x:int,y:int):int{return x+y;}"
      " fnc main(a:int,b:int):int{return add(scale(a,2),scale(b,3));}",
      ((7,5,29),(-9,8,6),(0,0,0))),
-    ("lazy", "fnc main(x:int):int{return if x>0 then 100+x else if x<0 then -100+x else 0;}",
+    ("lazy", "fnc main(x:int):int{return if x>0 then 100+x else if x<0 then -100+x else 0 fi fi;}",
      ((-5,-105),(0,0),(5,105))),
-    ("signed-comparisons", "fnc main(a:int,b:int):int{return if a<b then 1 else if a>=b then 2 else 3;}",
+    ("signed-comparisons", "fnc main(a:int,b:int):int{return if a<b then 1 else if a>=b then 2 else 3 fi fi;}",
      ((-9223372036854775808,9223372036854775807,1),(2,2,2),(10,2,2))),
     ("typed-equality", "fnc main(a:int,b:int):int{^ a eq b ? 42 : 7;}",
      ((0,0,42),(1,2,7),(-9223372036854775808,-9223372036854775808,42))),
-    ("typed-neq", "fnc main(a:int,b:int):int{return if a neq b then 42 else 7;}",
+    ("typed-neq", "fnc main(a:int,b:int):int{return if a neq b then 42 else 7 fi;}",
      ((1,2,42),(2,2,7))),
     ("typed-bang-eq", "fnc main(a:int,b:int):int{return a !eq b ? 42 : 7;}",
      ((1,2,42),(2,2,7))),
@@ -476,7 +476,7 @@ INVALID = (
     ("closed-match-single-expression", "fnc main():int{return match true over on true -> 42 end;}", "nonexhaustive Boolean match"),
     ("closed-match-default-type", "fnc main():int{return match true over on true -> 42, on _ -> false end;}", "Boolean is not an int"),
     ("closed-match-duplicate", "pub fnc main(): int { return match true over on true -> { return 42; } on true -> { return 7; } end; }", "duplicate Boolean match arm"),
-    ("integer-condition", "fnc main():int{return if 1 then 2 else 3;}", "condition_not_bool"),
+    ("integer-condition", "fnc main():int{return if 1 then 2 else 3 fi;}", "condition_not_bool"),
     ("empty-arm", "fnc main():int{return true ? {} : 7;}", "E_VALUE_ARM"),
     ("bare-record-arm", "fnc main():int{return true ? {status:42} : 7;}", "E_VALUE_ARM"),
     ("implicit-arm-tail", "fnc main():int{return true ? {42} : 7;}", "E_VALUE_ARM"),
@@ -491,6 +491,8 @@ INVALID = (
     ("bool-arg", "fnc f(n:int):int{return n;} fnc main():int{return f(true);}", "Boolean is not an int"),
     ("bool-arm", "fnc main():int{return true ? false : 3;}", "Boolean is not an int"),
     ("negated-missing-fi", "fnc main():int{return unless true then 2 else 3;}", "expected callable expression"),
+    ("missing-fi", "fnc main():int{return if true then 2 else 3;}", "expected callable expression"),
+    ("nested-missing-fi", "fnc main():int{return if true then 2 else if false then 3 else 4 fi;}", "expected callable expression"),
     ("neq-boundary", "fnc main():int{return 1 !equation 2 ? 3 : 4;}", "invalid character"),
     ("unreachable-type-error", "fnc hidden():int{return true;} fnc main():int{return 42;}", "Boolean is not an int"),
     ("wrong-arity", "fnc f(n:int):int{return n;} fnc main():int{return f(1,2);}", "function arity mismatch"),
