@@ -15,9 +15,9 @@ int main(int argc,char** argv){
  std::string dir=argv[1];
  std::vector<std::string> cases={
  "fnc main():int{const a=1; const b=a+2; const c=b+3; return a+b+c;}",
- "fnc main():int{const a=9223372036854775807+1; const b=1/0; return a+b;}",
- "fnc main():int{const a=1; const b=1/0; const c=9223372036854775807+1; return c;}",
- "fnc main():int{if true then return 42; fi const a=1/0; const b=a+1; return b;}",
+ "fnc main():int{const a=9223372036854775807+1; const b=Integer.div_trunc(1,0); return a+b;}",
+ "fnc main():int{const a=1; const b=Integer.div_trunc(1,0); const c=9223372036854775807+1; return c;}",
+ "fnc main():int{if true then return 42; fi const a=Integer.div_trunc(1,0); const b=a+1; return b;}",
  "fnc f(int x):int{return x+1;} fnc main():int{const a=f(1); const b=f(a); const c=f(b); return c;}",
  "fnc main():int{const a=1; const b=a+2; if b==3 then return a; fi const c=b+2; const d=c+3; return d;}"
  };

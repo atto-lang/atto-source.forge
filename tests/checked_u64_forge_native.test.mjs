@@ -46,6 +46,9 @@ try {
     for(const source of [guest('18446744073709551616'),guest('-1'),guest('1%2'),guest('x'),guest('main()'),guest('f(1)')+'fnc f():u64{return 1;}',guest('1')+'fnc f(int n):u64{return 1;}',guest('1')+'fnc f(u64 n,u64 n):u64{return n;}',guest('1')+guest('2'),guest('1')+'fnc f():u64{return g();} fnc g():u64{return f();}',guest('1'+'+1'.repeat(100)),guest('('.repeat(40)+'1'+')'.repeat(40)),guest('01'),guest('1')+'\u202e',guest('1')+' // comment',guest('1')+' '.repeat(17000)]) {
       const r=run(compiler,['--emit=cpp'],source); assert.ifError(r.error); assert.equal(r.status,2); assert.equal(r.stdout,''); assert.match(r.stderr,/E_U64_PROFILE/);
     }
+    for(const body of ['7/2','1/0']) {
+      const r=run(compiler,['--emit=cpp'],guest(body)); assert.equal(r.status,2); assert.equal(r.stdout,''); assert.match(r.stderr,/E_INT_DIVISION/);
+    }
     let s=guest('f15()')+'fnc f0():u64{return 1;}';
     for(let i=1;i<=15;i++) s+=`fnc f${i}():u64{return f${i-1}()+f${i-1}();}`;
     const r=run(compiler,['--emit=cpp'],s); assert.equal(r.status,2); assert.equal(r.stdout,''); assert.match(r.stderr,/work budget/);

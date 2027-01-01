@@ -27,3 +27,9 @@ The whole diff is nine added lines and one changed line, all in the parser: an i
 Previous compiler blob: f7126e8390f5732f1cd9881ae55f57df92882002. Current: a0248041e4b1089f0c3e9757fe27500b5629b558.
 
 The diff changes the parser and the verifier. The parser lowers a method to an ordinary function, a receiver local to nothing, and a statement call to the existing `BindInt` node with value 1. The verifier accepts that value only on a call whose result nothing reads, and adds the rules for void functions. Three later entry checks also refuse void functions: the identity-wrapper pass, the direct profile and the qualified consumer. Everything from the interpreter through the emitter, up to the start of `verify`, is byte-identical to the previous blob. That covers the frame emitter, outgoing allocation and release, binding span, slot offsets and tail emitter. The guarded builder and the constants listed above are unchanged. No model or expected result changes. This audit covers the frame budget claim only.
+
+## Renewal 2027-01-01: integer division spelling
+
+Previous compiler blob: a0248041e4b1089f0c3e9757fe27500b5629b558. Current: 4064f235aa8832b794d704a2e847b757a0e146a2.
+
+The diff changes the parser, the verifier and one include. The parser refuses `/` on two integers with `E_INT_DIVISION` and lowers `Integer.div_trunc(a, b)` to the existing checked `Div` node that `/` used to produce. The verifier checks that node with the other `Integer` intrinsics instead of with the arithmetic operators. Everything from the interpreter through the emitter, up to the start of `verify`, is byte-identical to the previous blob. That covers the frame emitter, outgoing allocation and release, binding span, slot offsets and tail emitter. The guarded builder and the constants listed above are unchanged. No model or expected result changes. This audit covers the frame budget claim only.
