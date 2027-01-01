@@ -798,6 +798,43 @@ int main() {
     for(auto& node:wrong_bool_call.functions[1].nodes)
       if(node.kind==calls::Kind::BoolCall) node.kind=calls::Kind::Call;
     reject_diagnostic([&] { calls::verify(wrong_bool_call); },"Boolean target type mismatch");
+    // Statement calls and void: the verifier must not depend on the parser.
+    const auto statement=calls::parse(
+      "fnc hi(int a):void{} fnc f(int a):int{return a;}"
+      " fnc main():int{hi(1); f(2); val x=f(42); return x;}");
+    ensure(calls::interpret(statement,std::array<std::int64_t,0>{})==42,
+           "statement calls keep the later result");
+    const auto& statement_nodes=statement.functions[2].nodes;
+    const auto binding_of=[&](const char* callee,std::int64_t mark) {
+      for(std::size_t i=0;i<statement_nodes.size();++i) {
+        const auto& n=statement_nodes[i];
+        if(n.kind==calls::Kind::BindInt && n.value==mark &&
+           statement_nodes[static_cast<std::size_t>(n.children[0])].name==callee) return i;
+      }
+      throw std::runtime_error("statement call fixture changed");
+    };
+    auto read_void=statement;
+    read_void.functions[2].nodes[binding_of("hi",1)].value=0;
+    reject_diagnostic([&] { calls::verify(read_void); },"void call has no value");
+    auto read_dropped=statement;
+    read_dropped.functions[2].nodes[binding_of("f",0)].value=1;
+    reject_diagnostic([&] { calls::verify(read_dropped); },"immutable int local outside binding continuation");
+    auto unknown_mark=statement;
+    unknown_mark.functions[2].nodes[binding_of("f",1)].value=2;
+    reject_diagnostic([&] { calls::verify(unknown_mark); },"invalid immutable scalar int binding");
+    auto dropped_literal=calls::parse("fnc main():int{val x=1; return 42;}");
+    for(auto& n:dropped_literal.functions[0].nodes)
+      if(n.kind==calls::Kind::BindInt) n.value=1;
+    reject_diagnostic([&] { calls::verify(dropped_literal); },"statement call requires a call");
+    auto leaking_void=statement;
+    leaking_void.functions[0].nodes.at(0).value=5;
+    reject_diagnostic([&] { calls::verify(leaking_void); },"void callable returns a value");
+    auto void_and_bool=statement;
+    void_and_bool.functions[0].returns_bool=true;
+    reject_diagnostic([&] { calls::verify(void_and_bool); },"conflicting scalar return types");
+    auto void_entry=calls::parse("fnc main():int{return 0;}");
+    void_entry.functions[0].returns_void=true;
+    reject_diagnostic([&] { calls::verify(void_entry); },"void entry is unsupported");
     auto wrong_bool_target=bool_helper;
     for(auto& node:wrong_bool_target.functions[1].nodes)
       if(node.kind==calls::Kind::BoolCall) {node.callee=1;node.name="main";}

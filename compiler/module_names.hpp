@@ -44,7 +44,7 @@ class Flattener {
       if (word(i).starts_with(kPrefix)) fail("E_RESERVED: reserved module symbol", begin(i));
     declare();
     for (std::size_t i = 0; i < tokens_.size();) {
-      const auto end = is(i, "fnc") && !word(i + 1).empty() ? body_end(i + 1) : std::nullopt;
+      const auto end = function(i) && !word(i + 1).empty() ? body_end(i + 1) : std::nullopt;
       if (!end) { ++i; continue; }
       resolve(i, *end);
       i = *end;
@@ -120,6 +120,8 @@ class Flattener {
     for (std::size_t k = 1; k < count; ++k) name.append(".").append(word(i + 2 * k));
     return name;
   }
+  /// `routine` and `fnc` declare the same kind of function here.
+  bool function(std::size_t i) const { return is(i, "fnc") || is(i, "routine"); }
   /// The index after the braced body of the function whose name is at `i`.
   std::optional<std::size_t> body_end(std::size_t i) const {
     while (i < tokens_.size() && !punct(i, '{') && !punct(i, '}')) ++i;
@@ -175,7 +177,7 @@ class Flattener {
       while (!(braced ? punct(i, '}') : is(i, "end"))) {
         const bool is_public = is(i, "pub");
         if (is_public) { edit(i, i); ++i; }
-        const auto end = is(i, "fnc") && !word(i + 1).empty() && punct(i + 2, '(') ? body_end(i + 1) : std::nullopt;
+        const auto end = function(i) && !word(i + 1).empty() && punct(i + 2, '(') ? body_end(i + 1) : std::nullopt;
         if (!end) fail("E_SYNTAX: expected a module function or the end of module '" + name + "'", begin(i));
         const auto symbol = prefix + std::to_string(module.members.size());
         if (!module.members.emplace(word(i + 1), Member{symbol, is_public}).second)
