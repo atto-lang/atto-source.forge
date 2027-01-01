@@ -82,7 +82,7 @@ int main() {
     accept_all("fnc android(): int { return 5; } pub fnc main(): int { return android()+2; }",7);
     accept_all("fnc candy(): int { return 5; } pub fnc main(): int { return candy()+2; }",7);
     accept_all("fnc origin(): int { return 5; } pub fnc main(): int { return origin()+2; }",7);
-    accept_all("fnc xorValue(): int { return 5; } pub fnc main(): int { return xorValue()+2; }",7);
+    accept_all("fnc xor_value(): int { return 5; } pub fnc main(): int { return xor_value()+2; }",7);
     accept_all("fnc AND(): int { return 5; } pub fnc main(): int { return AND()+2; }",7);
     accept_all("pub fnc main(): int { // and or xor appear only in comments\n return 7; }",7);
     int count=0;
