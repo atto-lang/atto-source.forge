@@ -625,7 +625,7 @@ int main() {
     // Opt-in callable program has its own fully verified representation.
     // Unlike the scalar profile, these helpers compile to real native calls.
     auto fact=calls::parse(
-      "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1);}"
+      "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1) fi;}"
       " fnc main(n:int):int{return fact(n);}");
     ensure(calls::interpret(fact,std::array<std::int64_t,1>{5})==120,
            "bounded direct recursion and lazy branch");
@@ -634,8 +634,8 @@ int main() {
     ensure(calls::emit_asm(fact,Arch::X86_64).find("  call .Lores_fn_")!=std::string::npos,
            "real native call emitted");
     auto mutually_recursive=calls::parse(
-      "fnc even(n:int):int{return if n==0 then 1 else odd(n-1);}"
-      " fnc odd(n:int):int{return if n==0 then 0 else even(n-1);}"
+      "fnc even(n:int):int{return if n==0 then 1 else odd(n-1) fi;}"
+      " fnc odd(n:int):int{return if n==0 then 0 else even(n-1) fi;}"
       " fnc main(n:int):int{return even(n);}");
     ensure(calls::interpret(mutually_recursive,std::array<std::int64_t,1>{7})==0,
            "mutual recursion supported");

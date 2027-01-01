@@ -33,3 +33,9 @@ The diff changes the parser and the verifier. The parser lowers a method to an o
 Previous compiler blob: a0248041e4b1089f0c3e9757fe27500b5629b558. Current: 4064f235aa8832b794d704a2e847b757a0e146a2.
 
 The diff changes the parser, the verifier and one include. The parser refuses `/` on two integers with `E_INT_DIVISION` and lowers `Integer.div_trunc(a, b)` to the existing checked `Div` node that `/` used to produce. The verifier checks that node with the other `Integer` intrinsics instead of with the arithmetic operators. Everything from the interpreter through the emitter, up to the start of `verify`, is byte-identical to the previous blob. That covers the frame emitter, outgoing allocation and release, binding span, slot offsets and tail emitter. The guarded builder and the constants listed above are unchanged. No model or expected result changes. This audit covers the frame budget claim only.
+
+## Renewal 2027-01-01: `fi` ends every value `if`
+
+Previous compiler blob: 4064f235aa8832b794d704a2e847b757a0e146a2. Current: d713b6b45a5f6ebb7398ef8d3e266c8dea4f65b7.
+
+The whole diff is in two parser functions, `value_arm` and `expr`. A two-arm value `if` could leave out `fi`; it is now required, as for the other forms. Everything after `expr` up to the end of the file is byte-identical to the previous blob, which covers the frame emitter, outgoing allocation and release, binding span, slot offsets, tail emitter and guarded builder. The constants listed above are unchanged. No model or expected result changes. This audit covers the frame budget claim only.

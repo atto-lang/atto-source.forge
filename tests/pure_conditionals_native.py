@@ -51,7 +51,7 @@ with TemporaryDirectory() as tmp:
             +marker+" return 3; fi}",[-1,0,1],[1,2,3])
     run("fnc twice(int x):int{return x*2;} pub fnc main(int x):int{"
         "return if x eq 0 then 42 else const int a = twice(x); twice(a) fi;}",[0,2],[42,8])
-    run("pub fnc main(int x):int{return if true then x else 0;}",[7],[7])
+    run("pub fnc main(int x):int{return if true then x else 0 fi;}",[7],[7])
     helpers = ("fnc change(int x):int{let int y=x;set y=y+1;return y;}"
                "fnc indirect(int x):int{return change(x);}")
     run(helpers+"pub fnc main(int x):int{if true do return indirect(x); else do return 0; fi}",[2],[3])
