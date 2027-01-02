@@ -12,11 +12,12 @@ enum class Kind {
   plus, minus, star, slash, percent, logical_and, logical_or, not_equal, equal_equal, bit_and, bit_or, caret, bit_xor, tilde, shl, lshr, arrow, left_arrow, bang, unicode_not, bullet, at, end
 };
 struct Token { Kind kind; std::size_t offset; std::size_t length; };
-enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace };
+enum class LexError { none, source_too_large, token_limit, unsupported_byte, unterminated_comment, comment_nesting_limit, ownership_bang_unsupported, suspension_unsupported, source_bidi, unsafe_unsupported, removed_rt_fail, lifetime_context, bang_keyword_whitespace };
 struct Lexed {
   std::vector<Token> tokens;
   LexError error = LexError::none;
   std::size_t error_offset = 0;
+  std::size_t error_length = 0; // Bytes, zero for a point diagnostic.
   [[nodiscard]] bool ok() const noexcept { return error == LexError::none; }
 };
 inline constexpr std::size_t max_source_bytes = 16 * 1024;
@@ -245,6 +246,19 @@ inline constexpr std::size_t max_strict_tokens = 256;
           out.error = LexError::unsupported_byte;
           out.error_offset = start;
           return out;
+      }
+    }
+    // Comments and whitespace may separate a binder from '(', but the
+    // keyword and '!' must be contiguous. Highlight just that prefix.
+    if (kind == Kind::lparen && out.tokens.size() >= 2 && out.tokens.back().kind == Kind::bang) {
+      const auto& name = out.tokens[out.tokens.size() - 2];
+      const auto word = src.substr(name.offset, name.length);
+      if (name.kind == Kind::name && name.offset + name.length == out.tokens.back().offset &&
+          (word == "lt" || word == "lifetime")) {
+        out.error = LexError::lifetime_context;
+        out.error_offset = name.offset;
+        out.error_length = name.length + 1;
+        return out;
       }
     }
     out.tokens.push_back(Token{kind, start, i - start});

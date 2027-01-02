@@ -324,6 +324,24 @@ int main() {
     assert(rejected.error == ParseError::ownership_bang_unsupported);
     assert(parse_error_name(rejected.error) == "E_OWNERSHIP_BANG_UNSUPPORTED");
   }
+  for (const auto* keyword : {"lt!", "lifetime!"}) {
+    const std::string prefix = "fnc main(): int { /* lt!(x) */ ";
+    for (const auto* gap : {"", " ", "\n", "// line\r\n", " /* nested /* ( */ */\t"}) {
+      const auto source = prefix + keyword + gap + "(x, result); return 42; }";
+      const auto bad = parse_source(source);
+      assert(bad.error == ParseError::lifetime_context);
+      assert(parse_error_name(bad.error) == "E_LIFETIME_CONTEXT");
+      assert(bad.error_offset == prefix.size());
+      assert(source.substr(bad.error_offset, bad.error_length) == keyword);
+    }
+    assert(tokenize(std::string("fnc first<") + keyword + " a>(int x)").ok());
+    assert(tokenize(std::string(keyword) + " /* ( */ a").ok());
+    assert(tokenize(std::string(keyword) + " /* (").error == LexError::unterminated_comment);
+  }
+  assert(tokenize("lt ! (x)").ok());
+  assert(tokenize("lt != (x)").ok());
+  assert(tokenize("alt!(x)").ok());
+  assert(parse_source("fnc main(): int { /* lt!(x) */ return 42; }").ok());
   const auto unspaced = parse_source("fnc main(): int {return copy!42;}");
   assert(unspaced.error == ParseError::bang_keyword_whitespace);
   assert(parse_error_name(unspaced.error) == "E_BANG_KEYWORD_WHITESPACE");
