@@ -25,15 +25,15 @@ build(){
   c++ -std=c++20 -O2 -x assembler "$work/guest.s" -x c++ "$work/driver.cpp" -o "$work/guest"
 }
 check(){ test "$(timeout 10 "$work/guest" "$1")" = "$2"; }
-build 'if n eq 0 then return None; fi if n < 0 then return Some(42); fi return Some(42 / n);'
+build 'if n eq 0 then return None; fi if n < 0 then return Some(42); fi return Some(Integer.div_trunc(42, n));'
 check 0 '0 0 0'
 check -1 '42 1 0'
 check 1 '42 1 0'
 check 2 '21 1 0'
-build 'if n eq 0 then return Some(42); fi return Some(1 / (n - 1));'
+build 'if n eq 0 then return Some(42); fi return Some(Integer.div_trunc(1, n - 1));'
 check 0 '42 1 0'
 check 2 '1 1 0'
-build 'return if n eq 0 then None else Some(42 / n) fi;'
+build 'return if n eq 0 then None else Some(Integer.div_trunc(42, n)) fi;'
 check 0 '0 0 0'
 check 1 '42 1 0'
 negative=0

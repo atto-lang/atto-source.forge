@@ -1,6 +1,6 @@
 # Forge backend-owned std/path, std/sync, std/telemetry pure policy v1
 
-This draft adds **three backend-local native Atto source modules** in `stdlib/std/`: `path.atto`, `sync.atto`, `telemetry.atto`. They expose 8 lexical path, 11 synchronization admission, and 9 telemetry policy functions. Their sources remain local to this backend; only the behavioral vectors are shared with [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance).
+`stdlib/std/` holds three Atto source modules: `path.atto`, `sync.atto` and `telemetry.atto`. They expose 8 lexical path, 11 synchronization admission, and 9 telemetry policy functions. `sync.atto` is a pinned copy of `stdlib/core/policy/sync.atto` in [atto-common-source](https://github.com/atto-lang/atto-common-source), which has one more function, `waiter_cancel_admissible`. The other two are local to this backend. The behavioral vectors are shared with [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance).
 
 The reviewed vector contract is `contracts/atto-std-pure-policy-parity-v1.json`. It contains 134 expected results and 28 typed public API declarations for 11 Atto backends. The copy is Git-blob pinned in `tests/atto-std-pure-policy-source.test.mjs`; drift must be an explicit contract-version change, not a silent API divergence.
 

@@ -30,7 +30,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           test -z "$(git status --porcelain)"
           git rev-parse HEAD 'HEAD^{tree}'
-          test "$(git hash-object core/perf_policy.atto)" = 5d7bc963d56e599a4376f9cdd7099e3eb05603ec
+          test "$(git hash-object core/perf_policy.atto)" = 1f2aa4f1a34ab6f36dcdbc4d22b476f5f5184731
           git hash-object verification/formal/perf-policy-arithmetic-contract.smt2
       - name: Install solver
         run: |

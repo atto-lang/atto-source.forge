@@ -21,7 +21,8 @@ with tempfile.TemporaryDirectory() as td:
         p=run([compiler,"run-calls",str(src),str(a),str(b)])
         require(p.returncode==0 and p.stdout.strip()==str(want),"oracle",p.stdout,p.stderr)
     for program,arch,diagnostic in [
-        ("fnc main(a:int):int{return a/2;}","x86_64","unsupported opcode"),
+        ("fnc main(a:int):int{return Integer.div_trunc(a,2);}","x86_64","unsupported opcode"),
+        ("fnc main(a:int):int{return a/2;}","x86_64","E_INT_DIVISION"),
         ("fnc main():int{return 42;}","arm64","requires x86_64"),
         ("fnc main():int{return f();} fnc f():int{return 42;}","x86_64","one scalar function"),
     ]:

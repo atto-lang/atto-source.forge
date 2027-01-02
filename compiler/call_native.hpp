@@ -83,6 +83,9 @@ struct Function {
   std::map<int,IndexLocalKind> index_local_kinds{};
   // Source visibility retained for explicit closed-world optimization.
   bool source_public = false;
+  // No value: every path yields the literal 0 and only a statement call
+  // (BindInt with value 1) may target this function.
+  bool returns_void = false;
 };
 struct Module {
   std::vector<Function> functions;

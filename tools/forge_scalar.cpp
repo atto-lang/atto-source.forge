@@ -17,6 +17,20 @@ namespace fs = std::filesystem;
 using atto::forge::scalar::max_source_bytes;
 using atto::forge::scalar::emit_cpp_source;
 static int deny(const char* msg) { std::cerr << msg << '\n'; return 2; }
+static int deny_parse(const atto::forge::scalar::Parsed& parsed) {
+  std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
+            << " byte=" << parsed.error_offset;
+  const auto advice = atto::forge::scalar::parse_error_advice(parsed.error);
+  if (!advice.empty()) std::cerr << ": " << advice;
+  std::cerr << '\n';
+  return 2;
+}
+static int deny_named_stage(const atto::forge::recursive::Admission& named) {
+  if (!named.int_division) return deny("E_NAMED_STAGE_PROFILE");
+  std::cerr << "E_INT_DIVISION byte=" << named.offset << ": "
+            << atto::forge::int_division_reason << '\n';
+  return 2;
+}
 static void binding_warnings(const atto::forge::scalar::Parsed& parsed) {
   for(const auto offset:parsed.redundant_mut_offsets)
     std::cerr<<"warning[redundant_mut] byte="<<offset<<": 'val' already implies mutable contents\n";
@@ -139,16 +153,12 @@ int main(int argc, char** argv) {
     const auto named=atto::forge::recursive::admit(text);
     if(named.selected){
       if(!named.stage||!atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings))
-        return deny("E_NAMED_STAGE_PROFILE");
+        return deny_named_stage(named);
       return 0;
     }
     const auto parsed = atto::forge::scalar::parse_source(text);
     binding_warnings(parsed);
-    if (!parsed.ok()) {
-      std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
-                << " byte=" << parsed.error_offset << '\n';
-      return 2;
-    }
+    if (!parsed.ok()) return deny_parse(parsed);
     if (!atto::forge::scalar::validate_ast(parsed))
       return deny("E_AST: scalar AST rejected");
     return 0;
@@ -240,6 +250,9 @@ int main(int argc, char** argv) {
   } else if (durable) {
     try {
       generated=scalar_codec?std::optional<std::string>(atto::forge::scalar::emit_durable_scalar_v1_cpp(source)):atto::forge::scalar::emit_durable_counter_v1(source);
+    } catch(const atto::forge::scalar::durable_state_sealed& sealed) {
+      ec.clear(); fs::remove(output, ec);
+      return deny(sealed.what());
     } catch(const std::invalid_argument&) {
       ec.clear(); fs::remove(output, ec);
       return deny("E_DURABLE_SCALAR_SCHEMA_V1");
@@ -256,17 +269,13 @@ int main(int argc, char** argv) {
   } else {
     const auto named=atto::forge::recursive::admit(source);
     if(named.selected){
-      if(strict||!named.stage)return deny("E_NAMED_STAGE_PROFILE");
+      if(strict||!named.stage)return deny_named_stage(named);
       generated=atto::forge::recursive::emit_pipeline(named.stage->upstream,named.stage->stages,named.stage->bindings);
       if(!generated)return deny("E_NAMED_STAGE_PROFILE");
     }else{
     const auto parsed = strict ? atto::forge::scalar::parse_verified_strict_i64(source) : atto::forge::scalar::parse_source(source);
     binding_warnings(parsed);
-    if (!parsed.ok()) {
-      std::cerr << atto::forge::scalar::parse_error_name(parsed.error)
-                << " byte=" << parsed.error_offset << '\n';
-      return 2;
-    }
+    if (!parsed.ok()) return deny_parse(parsed);
     if (!strict && !disable_frame && parsed.leading_scalar_closure)
       generated = atto::forge::scalar::emit_verified_frame(parsed);
     if (!generated) generated = atto::forge::scalar::emit_cpp(parsed);

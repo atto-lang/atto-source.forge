@@ -26,13 +26,13 @@ positive = [
     ("max", stage(9223372036854775807,"return v;"), 0, "9223372036854775807\n", ""),
     ("min", stage(-9223372036854775808,"return v;"), 0, "-9223372036854775808\n", ""),
     ("overflow", stage(9223372036854775807,"return v+1;"), 70, "", "E_OVERFLOW\n"),
-    ("divzero", stage(1,"return v/0;"), 71, "", "E_DIVZERO\n"),
+    ("divzero", stage(1,"return Integer.div_trunc(v,0);"), 71, "", "E_DIVZERO\n"),
     ("precedence", stage(2,"return v+3*4;"), 0, "14\n", ""),
     ("unicode", stage(42,"^ 值",params="int 值",name="递归"), 0, "42\n", ""),
     ("computed", stage("(2+3)*2",fib), 0, "55\n", ""),
     ("chain", "pub fnc main(): int {return 2*3 |> fnc f(int v): int {return v+1;} |> fnc f(int v): int {return v*6;};}", 0, "42\n", ""),
-    ("upstream_first", stage("1/0","return 9223372036854775807+1;"), 71, "", "E_DIVZERO\n"),
-    ("stage_first", "pub fnc main(): int {return 1 |> fnc f(int v): int {return 9223372036854775807+v;} |> fnc g(int v): int {return v/0;};}", 70, "", "E_OVERFLOW\n"),
+    ("upstream_first", stage("Integer.div_trunc(1,0)","return 9223372036854775807+1;"), 71, "", "E_DIVZERO\n"),
+    ("stage_first", "pub fnc main(): int {return 1 |> fnc f(int v): int {return 9223372036854775807+v;} |> fnc g(int v): int {return Integer.div_trunc(v,0);};}", 70, "", "E_OVERFLOW\n"),
     ("depth_reset", "pub fnc main(): int {return 1024 |> fnc fib(int v): int {"+count+"} |> fnc fib(int v): int {"+count+"};}", 0, "1024\n", ""),
 ]
 negative = [
@@ -56,8 +56,8 @@ def local(bindings, expr, body="return v;", name="f"):
 positive += [
     ("local",local("val int x=6;","x*7"),0,"42\n",""),
     ("local_chain",local("val int x=6; val int y=x+1;","x*y"),0,"42\n",""),
-    ("local_unused_error",local("val int bad=1/0;","42"),71,"","E_DIVZERO\n"),
-    ("local_order",local("val int bad=9223372036854775807+1; val int later=1/0;","42"),70,"","E_OVERFLOW\n"),
+    ("local_unused_error",local("val int bad=Integer.div_trunc(1,0);","42"),71,"","E_DIVZERO\n"),
+    ("local_order",local("val int bad=9223372036854775807+1; val int later=Integer.div_trunc(1,0);","42"),70,"","E_OVERFLOW\n"),
     ("local_name_shadow",local("val int f=42;","f"),0,"42\n",""),
     ("local_param_shadow",local("val int v=42;","v-1","return v+1;"),0,"42\n",""),
     ("local_16",local("".join(f"val int x{i}={i};" for i in range(16)),"x15"),0,"15\n",""),
@@ -98,6 +98,14 @@ with tempfile.TemporaryDirectory() as directory:
             for args in [[cli,"--check",str(inp)],[cli,str(inp),"-o",str(out)]]:
                 p=run(args)
                 assert (p.returncode,p.stdout,p.stderr)==(2,"","E_NAMED_STAGE_PROFILE\n"),(i,p)
+            assert not out.exists() and not out.is_symlink()
+    # '/' on two integers gives a double; the named stage refuses it by name.
+    if cli:
+        for i,source in enumerate([local("val int x=85;","x","return v/2;"),local("val int x=85;","x/2")]):
+            inp,out=tmp/f"int-division{i}.atto",tmp/f"int-division{i}.cpp"
+            inp.write_text(source)
+            p=run([cli,str(inp),"-o",str(out)])
+            assert p.returncode==2 and not p.stdout and p.stderr.startswith("E_INT_DIVISION"),p
             assert not out.exists() and not out.is_symlink()
     print(f"PASS {len(negative)} source rejection cases",flush=True)
     for ident, source, status, stdout, stderr in positive+[("exact55",exact,None,None,None)]:

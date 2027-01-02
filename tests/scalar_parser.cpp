@@ -344,7 +344,7 @@ int main() {
   assert(parse_source(overdeep_comment).error == ParseError::lexical);
   auto commented = parse_source(
       "/* module header */ fnc main(): int { // body\n"
-      " return 8 / /* denominator */ 2; /* tail */ }");
+      " return Integer.div_trunc(8, /* denominator */ 2); /* tail */ }");
   assert(commented.ok());
   // Constructor admission, not a lock implementation.
   auto bare_mutex = parse_source("pub fnc main(): int {return Mutex<int>(0); }");

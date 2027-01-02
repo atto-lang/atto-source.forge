@@ -46,7 +46,8 @@ struct OwnerJoin {
   std::vector<std::pair<std::size_t,std::size_t>> inputs;
 };
 struct TypedProgram {
-  std::optional<OwnerJoin> join;
+  std::optional<OwnerJoin> join; // First join for v1 consumers.
+  std::vector<OwnerJoin> joins; // Source order, indexed against final leaves.
   std::vector<Decision> decisions;
   Machine graph;
   std::vector<Name> parameters, parameter_types;
@@ -66,7 +67,11 @@ class ProgramParser {
   enum class Mode { Tail, Value, Statement };
   bool exits_callable = false;
   std::optional<Name> join_target;
-  bool return_marker() { return p.take("return") || p.take("^"); }
+  bool return_marker() {
+    bool present=false;
+    while (p.take("return") || p.take("^")) present=true;
+    return present;
+  }
   bool conditional_binding() const {
     Parser look=p;
     if (!look.take("const")) return false;
@@ -312,6 +317,17 @@ class ProgramParser {
     ir.owners.push_back(std::move(next));
   }
 public:
+  static bool starts_machine(std::string_view source) {
+    // Limit lookahead without imposing machine limits on ordinary files.
+    Parser look(source.substr(0,65536));
+    while (look.take("define")) {
+      if (look.token=="state_machine") return true;
+      const auto end=look.token=="distinct" ? ";" : "end";
+      if (look.token!="distinct" && look.token!="enum") return false;
+      while (!look.token.empty() && !look.take(end)) look.next();
+    }
+    return false;
+  }
   explicit ProgramParser(std::string_view source) : p(source) {}
   TypedProgram parse() {
     while (p.token == "define") {
@@ -380,13 +396,7 @@ public:
     p.expect("{");
     bindings_until_exit(true);
     if (guarded_binding()) {
-      p.expect("const");
-      const auto type=annotation(p);
-      const auto result=p.identifier();
-      if (arguments.contains(result.text) || bindings.contains(result.text))
-        reject("DUPLICATE_BINDING",result.offset);
-      p.expect("=");
-      transition_match(result,type);
+      guarded_result();
       p.expect("}");
       if (!p.token.empty()) reject("TRAILING",p.start);
       return std::move(ir);
@@ -438,39 +448,109 @@ public:
     return std::move(ir);
   }
 private:
-  bool resolve_join(const std::map<std::string,std::size_t>& scope, Name dest) {
-    bool scalar=false;
-    for (std::size_t i=0;i<ir.decisions.size();++i) {
-      auto& node=ir.decisions[i];
-      if (node.condition!=no_owner || node.exits) continue;
-      if (node.result!=no_owner) { scalar=true; continue; }
-      const auto state=node.owners.back().state;
-      if (!ir.join) ir.join=OwnerJoin{dest,state,{}};
-      if (state!=ir.join->state) reject("JOIN_STATE",dest.offset);
-      ir.join->inputs.emplace_back(i,node.owners.size()-1);
+  bool resolve_join(std::map<std::string,std::size_t> scope, Name& dest) {
+    // Keep history outside parser forks. Each path records which owners
+    // reached earlier joins, even when it returns during a later arm.
+    std::vector<OwnerJoin> history;
+    using Path = std::vector<std::size_t>;
+    std::vector<Path> paths(ir.decisions.size());
+    bool settled=false;
+    while (true) {
+      bool scalar=false;
+      std::optional<std::size_t> state;
+      for (const auto& node:ir.decisions) {
+        if (node.condition!=no_owner || node.exits) continue;
+        if (node.result!=no_owner) { scalar=true; continue; }
+        const auto incoming=node.owners.back().state;
+        if (state && incoming!=*state) reject("JOIN_STATE",dest.offset);
+        state=incoming;
+      }
+      if (!state) break; // The caller handles a final scalar binding.
+      if (scalar) reject("JOIN_KIND",dest.offset);
+      history.push_back({dest,*state,{}});
+      const auto start=p;
+      auto previous=std::move(ir.decisions);
+      std::vector<Decision> tree;
+      std::vector<Path> expanded;
+      std::vector<std::size_t> roots;
+      std::optional<Name> next;
+      decltype(bindings) next_scope;
+      std::vector<unsigned> depth(previous.size());
+      for (auto i=previous.size();i-- > 0;) {
+        const auto& node=previous[i];
+        if (node.condition!=no_owner)
+          depth[node.zero]=depth[node.nonzero]=depth[i]+1;
+      }
+      for (std::size_t i=0;i<previous.size();++i) {
+        auto& node=previous[i];
+        auto& path=paths[i];
+        if (node.condition!=no_owner) {
+          node.zero=roots.at(node.zero);
+          node.nonzero=roots.at(node.nonzero);
+          append(tree,std::move(node),dest.offset);
+        } else if (node.exits) {
+          append(tree,std::move(node),dest.offset);
+        } else {
+          p=start;
+          bindings=scope;
+          for (auto& entry:bindings) entry.second=no_owner;
+          live=node.owners.size()-1;
+          path.push_back(live);
+          bindings.emplace(dest.text,live);
+          ir.owners=std::move(node.owners);
+          ir.owners.at(live).binding=dest;
+          ir.result_parameter=no_owner;
+          exits_callable=success_exit=false;
+          join_target.reset();
+          bindings_until_exit(true);
+          if (conditional_binding()) {
+            p.expect("const");
+            next=p.identifier();
+            if (bindings.contains(next->text) || arguments.contains(next->text))
+              reject("DUPLICATE_BINDING",next->offset);
+            p.expect("="); p.expect("if");
+            join_target=next;
+            next_scope=bindings;
+            conditional(tree,depth[i]+1,true,false);
+            p.expect(";");
+          } else {
+            const auto at=p.start;
+            const bool bound=guarded_binding();
+            if (!bound) return_marker();
+            if (bound || p.take("match")) {
+              if (depth[i]>=8) reject("LIMIT",at);
+              if (bound) guarded_result();
+              else transition_match();
+              append_match(tree,true,at);
+            } else {
+              finish_path(Mode::Tail);
+              node.result=ir.result_parameter;
+              node.owners=std::move(ir.owners);
+              append(tree,std::move(node),dest.offset);
+            }
+          }
+          ir.condition=ir.result_parameter=ir.else_result=no_owner;
+          ir.owners.clear(); ir.else_owners.clear();
+          ir.transition.reset(); ir.failure.reset();
+        }
+        roots.push_back(tree.size()-1);
+        expanded.resize(tree.size(),path);
+      }
+      ir.decisions=std::move(tree);
+      paths=std::move(expanded);
+      if (!next) { settled=true; break; }
+      dest=*next;
+      scope=std::move(next_scope);
     }
-    if (!ir.join) return false;
-    if (scalar) reject("JOIN_KIND",dest.offset);
-    // Specialize the straight-line suffix per incoming path. This keeps
-    // retained slots and predecessor indices local even for unequal depths.
-    const auto start=p;
-    for (const auto& [index,input]:ir.join->inputs) {
-      auto& node=ir.decisions[index];
-      p=start;
-      bindings=scope;
-      for (auto& entry:bindings) entry.second=no_owner;
-      bindings.emplace(dest.text,input);
-      live=input;
-      ir.owners=std::move(node.owners);
-      bindings_until_exit();
-      return_marker();
-      finish_path(Mode::Tail);
-      node.result=ir.result_parameter;
-      node.owners=std::move(ir.owners);
+    for (std::size_t i=0;i<paths.size();++i) {
+      if (ir.decisions[i].condition!=no_owner) continue;
+      for (std::size_t j=0;j<paths[i].size();++j)
+        history[j].inputs.emplace_back(i,paths[i][j]);
     }
-    ir.owners.clear();
+    if (!history.empty()) ir.join=history.front();
+    ir.joins=std::move(history);
     ir.result_parameter=no_owner;
-    return true;
+    return settled;
   }
   static std::size_t append(std::vector<Decision>& tree, Decision node, std::size_t at) {
     if (tree.size()>=127) reject("LIMIT",at);
@@ -499,6 +579,15 @@ private:
     p.expect("fi");
     return append(tree,std::move(test),guard.offset);
   }
+  std::size_t append_match(std::vector<Decision>& tree, bool exit, std::size_t at) {
+    Decision test;
+    test.condition=ir.condition;
+    test.zero=append(tree,{no_owner,no_owner,no_owner,ir.result_parameter,
+                           exit || exits_callable,std::move(ir.owners),ir.transition},at);
+    test.nonzero=append(tree,{no_owner,no_owner,no_owner,ir.else_result,
+                              exit || success_exit,std::move(ir.else_owners),ir.transition},at);
+    return append(tree,std::move(test),at);
+  }
   std::size_t branch(std::vector<Decision>& tree, unsigned depth, Mode mode, bool exits) {
     bindings_until_exit();
     const auto saved=p;
@@ -517,13 +606,7 @@ private:
       if (mode==Mode::Statement && !marker) reject("RETURN_REQUIRED",saved.start);
       // An exit in either match arm would bypass an outer continuation.
       transition_match();
-      Decision test;
-      test.condition=ir.condition;
-      test.zero=append(tree,{no_owner,no_owner,no_owner,ir.result_parameter,
-                             exits || marker || exits_callable,std::move(ir.owners),ir.transition},saved.start);
-      test.nonzero=append(tree,{no_owner,no_owner,no_owner,ir.else_result,
-                                exits || marker || success_exit,std::move(ir.else_owners),ir.transition},saved.start);
-      return append(tree,std::move(test),saved.start);
+      return append_match(tree,exits || marker,saved.start);
     }
     if (join_target && !marker && !exits && mode==Mode::Value) {
       Parser look=p;
@@ -571,6 +654,15 @@ private:
     bindings_until_exit();
     finish_path(Mode::Value);
     p.expect("}");
+  }
+  void guarded_result() {
+    p.expect("const");
+    const auto type=annotation(p);
+    const auto result=p.identifier();
+    if (arguments.contains(result.text) || bindings.contains(result.text))
+      reject("DUPLICATE_BINDING",result.offset);
+    p.expect("=");
+    transition_match(result,type);
   }
   void transition_match(std::optional<Name> result=std::nullopt,
                         std::optional<ResultType> type=std::nullopt) {

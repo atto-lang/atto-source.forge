@@ -85,10 +85,17 @@ inline constexpr std::size_t max_emitted_bytes = 64 * 1024;
           case Op::add:call="checked_add(a,b)";break;
           case Op::sub:call="checked_sub(a,b)";break;
           case Op::mul:call="checked_mul(a,b)";break;
-          case Op::div:
+          case Op::div: case Op::rem:
             body+="    if (b == 0) { std::fputs(\"E_DIVZERO\\n\", stderr); std::exit(71); }\n";
-            call="checked_div(a,b)";break;
-          default:return std::nullopt; // strict conditional profile only
+            call=n.op==Op::div?"checked_div(a,b)":"checked_rem(a,b)";break;
+          case Op::shl: case Op::lshr: case Op::ashr:
+            body+="    if (b < 0 || b > 63) { std::fputs(\"E_SHIFT_DISTANCE\\n\", stderr); std::exit(72); }\n";
+            call=n.op==Op::shl?"shl_i64(a,b)":n.op==Op::lshr?"lshr_i64(a,b)":"ashr_i64(a,b)";break;
+          case Op::bnot:call="bit_not(a)";break;
+          case Op::band:call="bit_and(a,b)";break;
+          case Op::bor:call="bit_or(a,b)";break;
+          case Op::bxor:call="bit_xor(a,b)";break;
+          default:return std::nullopt;
         }
         body+="    c"+v+" = atto::forge::"+call+";\n    if (!c"+v+") { std::fputs(\"E_OVERFLOW\\n\", stderr); std::exit(70); }\n";
       }

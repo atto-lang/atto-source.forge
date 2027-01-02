@@ -18,11 +18,11 @@ for case in fixture["cases"]:
         cases.append((source, str(expected)))
 assert len(cases) == 396
 for body, result in [
-    ("if false do return 0; elif true do return 42; else do return 1/0; fi", 42),
-    ("if false do elif false do else return 42; fi return 1/0;", 42),
-    ("if true do else do return 1/0; fi return 42;", 42),
-    ("return if true then 1; 42; else 1/0 fi;", 42),
-    ("return if false then 1/0 elif true then 2, 42 else 3 fi;", 42),
+    ("if false do return 0; elif true do return 42; else do return Integer.div_trunc(1,0); fi", 42),
+    ("if false do elif false do else return 42; fi return Integer.div_trunc(1,0);", 42),
+    ("if true do else do return Integer.div_trunc(1,0); fi return 42;", 42),
+    ("return if true then 1; 42; else Integer.div_trunc(1,0) fi;", 42),
+    ("return if false then Integer.div_trunc(1,0) elif true then 2, 42 else 3 fi;", 42),
     ("return if true then const int a = 9223372036854775807 + 1; 42 else 0 fi;", "checked_overflow"),
 ]:
     cases.append(("pub fnc main(): int { "+body+" }", str(result)))

@@ -13,14 +13,14 @@ import subprocess
 import tempfile
 
 CASES = (
-    ("int", 0, "fnc div(a:int,b:int):int{return a/b;} fnc main(a:int,b:int):int{return div(a,b);}"),
-    ("option", 1, "fnc div(a:int,b:int):Option<int>{return Some(a/b);} fnc main(a:int,b:int):Option<int>{return if a eq 0 then None else div(a,b) fi;}"),
-    ("captured", 2, "fnc div(a:int,b:int):int{return a/b;} fnc main(a:int,b:int):Result<int,Error>{return trap! div(a,b);}"),
-    ("escaping", 3, "fnc div(a:int,b:int):Result<int,Error>{return Ok(a/b);} fnc main(a:int,b:int):Result<int,Error>{return div(a,b);}"),
+    ("int", 0, "fnc div(a:int,b:int):int{return Integer.div_trunc(a,b);} fnc main(a:int,b:int):int{return div(a,b);}"),
+    ("option", 1, "fnc div(a:int,b:int):Option<int>{return Some(Integer.div_trunc(a,b));} fnc main(a:int,b:int):Option<int>{return if a eq 0 then None else div(a,b) fi;}"),
+    ("captured", 2, "fnc div(a:int,b:int):int{return Integer.div_trunc(a,b);} fnc main(a:int,b:int):Result<int,Error>{return trap! div(a,b);}"),
+    ("escaping", 3, "fnc div(a:int,b:int):Result<int,Error>{return Ok(Integer.div_trunc(a,b));} fnc main(a:int,b:int):Result<int,Error>{return div(a,b);}"),
 )
 # Recursive helpers preserve the same outcomes, but exercise multiple physical
 # native call frames and both normal and exceptional returns.
-RECURSIVE = "fnc walk(n:int,a:int,b:int):int{return if n eq 0 then a/b else walk(n-1,a,b) fi;} "
+RECURSIVE = "fnc walk(n:int,a:int,b:int):int{return if n eq 0 then Integer.div_trunc(a,b) else walk(n-1,a,b) fi;} "
 CASES += (
     ("recursive-int", 0, RECURSIVE + "fnc main(a:int,b:int):int{return walk(32,a,b);}"),
     ("recursive-option", 1, RECURSIVE + "fnc main(a:int,b:int):Option<int>{return if a eq 0 then None else Some(walk(32,a,b)) fi;}"),

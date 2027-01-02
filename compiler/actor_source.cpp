@@ -1,8 +1,9 @@
 #include "compiler/actor_source.hpp"
-#include <charconv>
+#include "compiler/actor_source_tokens.hpp"
 #include <algorithm>
 #include <set>
 #include <vector>
+#include <utility>
 #include <cstdint>
 #include <limits>
 #include <sstream>
@@ -13,97 +14,10 @@
 namespace oresforge::actor_source {
 namespace {
 constexpr std::size_t kMaxSourceBytes = 8192;
-bool letter(char c) noexcept { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; }
-bool digit(char c) noexcept { return c >= '0' && c <= '9'; }
-bool white(char c) noexcept { return c == ' ' || c == '\n' || c == '\t' || c == '\r'; }
-class Parser final {
-    std::string_view source_;
-    std::size_t next_byte_ = 0, token_at_ = 0;
-    std::string_view token_;
-    void advance() {
-        while (next_byte_ < source_.size()) {
-            const auto c = source_[next_byte_];
-            if (white(c)) { ++next_byte_; continue; }
-            if (c == '/' && next_byte_ + 1 < source_.size() && source_[next_byte_+1] == '/') {
-                next_byte_ += 2;
-                while (next_byte_ < source_.size() && source_[next_byte_] != '\n' && source_[next_byte_] != '\r') {
-                    const auto b = static_cast<unsigned char>(source_[next_byte_++]);
-                    if ((b < 32 && b != 9 && b != 13) || b > 126)
-                            fail("non-ASCII source byte");
-                }
-                continue;
-            }
-            break;
-        }
-        token_at_ = next_byte_;
-        if (next_byte_ == source_.size()) { token_ = {}; return; }
-        const auto c = static_cast<unsigned char>(source_[next_byte_]);
-        if (c < 33 || c > 126) fail("non-ASCII source byte");
-        ++next_byte_;
-        if (letter(static_cast<char>(c))) {
-            while (next_byte_ < source_.size() &&
-                   (letter(source_[next_byte_]) || digit(source_[next_byte_]))) ++next_byte_;
-        } else if (digit(static_cast<char>(c))) {
-            while (next_byte_ < source_.size() && digit(source_[next_byte_])) ++next_byte_;
-        } else if (c == '-' && next_byte_ < source_.size() && source_[next_byte_] == '>') {
-            ++next_byte_;
-        } else if (c == ':' && next_byte_ < source_.size() && source_[next_byte_] == ':') {
-            ++next_byte_;
-        } else if (std::string_view(":(),;=+-{}|.<>").find(static_cast<char>(c)) == std::string_view::npos) {
-            fail("unsupported actor syntax");
-        }
-        token_ = source_.substr(token_at_, next_byte_ - token_at_);
-    }
-    [[noreturn]] void fail(const char* reason) const {
-        throw std::runtime_error(std::string("actor source: ") + reason + " at byte " + std::to_string(token_at_));
-    }
-    void expect(std::string_view value) {
-        if (token_ != value) fail("unexpected token");
-        advance();
-    }
-    std::string ident() {
-        if (token_.empty() || !letter(token_[0])) fail("expected identifier");
-        const std::string name(token_);
-        advance();
-        // Fail closed on language keywords, not merely the words in the
-        // stage-0 grammar. A keyword admitted as a field or message could
-        // acquire different meaning when this profile grows.
-        static constexpr std::string_view reserved[] = {
-            "actor", "and", "as", "async", "await", "borrow", "break",
-            "case", "catch", "class", "const", "continue", "copy",
-            "critical", "define", "defer", "dyn", "else", "end",
-            "enum", "false", "fnc", "for", "guard", "if", "import",
-            "in", "int", "let", "match", "mut", "null", "or", "pub",
-            "receive", "recover", "return", "routine", "rt", "select",
-            "self", "share", "state", "state_ro", "state_w", "handle_state",
-            "handle_state_ro", "handle_state_w", "struct", "suspends", "take",
-            "then", "trait", "true", "type", "void", "while", "xor",
-            "panic", "raise", "throw", "trap"
-        };
-        for (const auto keyword : reserved)
-            if (name == keyword) fail("reserved actor identifier");
-        return name;
-    }
-    std::int64_t literal() {
-        const bool negative = token_ == "-";
-        if (negative) advance();
-        if (token_.empty() || !digit(token_[0])) fail("expected scalar initializer");
-        std::uint64_t value = 0;
-        const auto parsed = std::from_chars(token_.data(), token_.data()+token_.size(), value);
-        if (parsed.ec != std::errc{} || parsed.ptr != token_.data()+token_.size()) fail("invalid scalar initializer");
-        const auto limit = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-        if (value > limit + (negative ? 1u : 0u)) fail("scalar initializer overflow");
-        advance();
-        if (negative && value == limit + 1u) return std::numeric_limits<std::int64_t>::min();
-        const auto signed_value = static_cast<std::int64_t>(value);
-        return negative ? -signed_value : signed_value;
-    }
+class Parser final : private detail::ActorSourceTokens {
 public:
-    explicit Parser(std::string_view source, std::size_t limit = kMaxSourceBytes) : source_(source) {
-        if (source.empty() || source.size() > limit)
-            throw std::runtime_error("actor source: invalid bounded source length");
-        advance();
-    }
+    explicit Parser(std::string_view source, std::size_t limit = kMaxSourceBytes)
+        : ActorSourceTokens(source, limit) {}
     // A counter owns a single actor across turns. The one-shot form may
     // instead issue a second request to an independent sibling. No spelling
     // from guest source is interpolated into C++.
@@ -116,7 +30,7 @@ public:
         auto name = [&]() {
             auto n = ident();
             if (n[0] == '_' || n == "cpu" || n == "gpu" || n == "quantum" ||
-                n == "task" || n == "main" || n == "ActorMail" || n == "stop" || n == "workers" || n == "serial" || n == "spawn" ||
+                n == "task" || n == "main" || n == "ActorMail" || n == "workers" || n == "serial" || n == "spawn" ||
                 n == "with" || n == "under" || n == "val" || n == "stdio" || n == "supervisor")
                 fail("reserved binding");
             return n;
@@ -216,7 +130,7 @@ public:
                 receive(first);
                 write();
             } while (token_ == first);
-            expect("stop"); expect(first); expect(";");
+            expect("stop!"); expect(first); expect(";");
         } else {
             send(first); plan.input = literal(); receive(first);
             if (siblings) { send(second); read_reply(); receive(second); }
@@ -232,7 +146,7 @@ public:
         if (!token_.empty()) fail("trailing supervised source");
         return plan;
     }
-    enum class Scope { legacy, read, write };
+    enum class Scope { read, write };
     struct Plan {
         std::int64_t initial;
         bool subtract;
@@ -240,29 +154,75 @@ public:
         std::size_t inputs = 0;
         std::vector<std::pair<bool, std::size_t>> projections{};
     };
+
+    // Startup and receive share the protected state syntax and binder checks.
+    std::pair<bool, std::string> state_guard(const std::string& actor, const std::string& field,
+                                             const std::string& local) {
+        // Only the lexical self receiver can qualify a sealed intrinsic.
+        if (token_ == "self") { advance(); expect("."); }
+        bool read = false;
+        if (token_ == "state_ro" || token_ == "handle_state_ro") {
+            read = true; advance(); expect("(");
+        } else if (token_ == "state_w" || token_ == "handle_state_w") {
+            advance(); expect("(");
+        } else {
+            expect("handle_state"); expect("(");
+            const auto critical_at = token_at_;
+            expect("critical");
+            if (token_ == "-") {
+                if (token_at_ != critical_at + 8) fail("critical mode must be adjacent");
+                advance();
+                if (token_at_ != critical_at + 9) fail("critical mode must be adjacent");
+                if (token_ == "read") { read = true; advance(); }
+                else expect("write");
+            }
+        }
+        expect("|"); const auto binder = ident(); expect("|");
+        if (binder == "_" || binder == actor || binder == field || binder == local)
+            fail("state binder collides with nominal actor, field or local");
+        expect("->");
+        return {read, binder};
+    }
+
     Plan parse() {
         expect("define"); expect("actor");
         const auto actor = ident();
         expect("as");
+        std::vector<std::string> keys;
         if (token_ == "init") {
             advance(); expect("{");
-            std::vector<std::string> keys;
             while (token_ != "}") {
                 expect("int");
                 const auto key = ident();
+                if (key == "_") fail("E_INIT_SCHEMA");
                 if (std::find(keys.begin(), keys.end(), key) != keys.end()) fail("E_INIT_DUPLICATE");
                 if (keys.size() == 256) fail("E_INIT_LIMIT");
                 keys.push_back(key); expect(";");
             }
             if (keys.empty()) fail("E_INIT_SCHEMA");
-            advance(); expect("let"); expect("int"); const auto field = ident(); expect(";");
+            advance();
+        }
+        if (token_ == "let" || token_ == "val" || token_ == "var")
+            fail("E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+        expect("state"); expect("{"); expect("let"); expect("int");
+        const auto field = ident();
+        Plan plan{0, false, Scope::write};
+        if (keys.empty()) {
+            if (token_ == "=") advance(); else expect(":");
+            plan.initial = literal();
+        }
+        if (token_ == ";") advance();
+        expect("}");
+        if (!keys.empty()) {
+            plan.inputs = keys.size();
             expect("on_start"); expect("("); expect(")"); expect(":"); expect("void"); expect("{");
             if (token_ != "const" && token_ != "val") fail("E_INIT_TAKE");
             advance(); const auto data = ident();
+            if (data == "_" || data == actor || data == field) fail("E_INIT_TAKE");
             expect("="); expect("self"); expect("."); expect("take_init"); expect("("); expect(")"); expect(";");
-            expect("self"); expect("."); expect(field); expect("=");
-            Plan plan{0, false, Scope::legacy};
-            plan.inputs = keys.size();
+            const auto [read, binder] = state_guard(actor, field, data);
+            if (read) fail("E_INIT_STATE: initialization requires a write guard");
+            expect("{"); expect(binder); expect("."); expect(field); expect("=");
             bool minus = false;
             for (;;) {
                 expect(data); expect(".");
@@ -276,77 +236,31 @@ public:
                 if (!minus && token_ != "+") fail("E_INIT_TYPE");
                 advance();
             }
-            advance(); expect("return"); expect(";"); expect("}");
-            expect("receive"); expect("("); expect("int"); const auto msg = ident();
-            if (field == msg || msg == "_" || field == "_" || actor == "_") fail("invalid binding");
-            expect(")"); expect("->"); expect("int"); expect("::");
-            expect(field); expect("="); expect(field);
-            plan.subtract = token_ == "-";
-            if (plan.subtract) advance(); else expect("+");
-            expect(msg); expect(";"); expect("return"); expect(field); expect(";");
-            expect("end"); expect("end");
-            if (!token_.empty()) fail("trailing actor source");
-            return plan;
+            advance(); expect("}"); expect(")"); expect(";");
+            expect("return"); expect(";"); expect("}");
         }
-        const bool sealed = token_ == "state";
-        if (sealed) { advance(); expect("{"); }
-        expect("let"); expect("int");
-        const auto field = ident();
-        expect(":");
-        const auto initial = literal();
-        if (sealed) { if (token_ == ";") advance(); expect("}"); }
-        expect("receive"); expect("("); expect("int");
+        expect("receive"); expect("(");
+        if (token_ != "ActorMail") fail("receive parameter must be ActorMail<T>");
+        advance(); expect("<"); expect("int"); expect(">");
         const auto message = ident();
         if (field == "_" || message == "_" || actor == "_" || message == field)
             fail("invalid actor, field or message binding");
         expect(")"); expect("->"); expect("int"); expect("::");
-        if (sealed) {
-            expect("return");
-            // Only the lexical self receiver can qualify a sealed intrinsic.
-            if (token_ == "self") { advance(); expect("."); }
-            bool read = false;
-            if (token_ == "state_ro" || token_ == "handle_state_ro") {
-                read = true; advance(); expect("(");
-            } else if (token_ == "state_w" || token_ == "handle_state_w") {
-                advance(); expect("(");
-            } else {
-                expect("handle_state"); expect("(");
-                const auto critical_at = token_at_;
-                expect("critical");
-                if (token_ == "-") {
-                    if (token_at_ != critical_at + 8) fail("critical mode must be adjacent");
-                    advance();
-                    if (token_at_ != critical_at + 9) fail("critical mode must be adjacent");
-                    if (token_ == "read") { read = true; advance(); }
-                    else expect("write");
-                }
-            }
-            expect("|"); const auto binder = ident(); expect("|");
-            if (binder == "_" || binder == actor || binder == field || binder == message)
-                fail("state binder collides with nominal actor, field or message");
-            expect("->");
-            bool subtract = false;
-            const auto projection = [&] { expect(binder); expect("."); expect(field); };
-            if (read) { projection(); }
-            else {
-                expect("{"); projection(); expect("="); projection();
-                subtract = token_ == "-"; if (subtract) advance(); else expect("+");
-                expect(message); expect(";"); expect("return"); projection(); expect(";"); expect("}");
-            }
-            expect(")"); if (token_ == ";") advance();
-            expect("end"); expect("end"); if (!token_.empty()) fail("trailing actor source");
-            return {initial, subtract, read ? Scope::read : Scope::write};
+        expect("return");
+        const auto [read, binder] = state_guard(actor, field, message);
+        bool subtract = false;
+        const auto projection = [&] { expect(binder); expect("."); expect(field); };
+        if (read) { projection(); }
+        else {
+            expect("{"); projection(); expect("="); projection();
+            subtract = token_ == "-"; if (subtract) advance(); else expect("+");
+            expect(message); expect("."); expect("value"); expect(";"); expect("return"); projection(); expect(";"); expect("}");
         }
-        expect(field); expect("="); expect(field);
-        const bool subtract = token_ == "-";
-        if (!subtract) expect("+"); else advance();
-        expect(message);
-        if (token_ == ";") advance();
-        expect("return"); expect(field);
-        if (token_ == ";") advance();
-        expect("end"); expect("end");
-        if (!token_.empty()) fail("trailing actor source");
-        return {initial, subtract, Scope::legacy};
+        expect(")"); if (token_ == ";") advance();
+        expect("end"); expect("end"); if (!token_.empty()) fail("trailing actor source");
+        plan.subtract = subtract;
+        plan.scope = read ? Scope::read : Scope::write;
+        return plan;
     }
 };
 } // namespace
@@ -357,9 +271,9 @@ static std::string emit_plan(Parser::Plan plan) {
               "#include \"runtime/arena/ActorOwnedI64Heap.h\"\n"
               "#include \"runtime/actor_frames.hpp\"\n"
               "#include <array>\n#include <cstdint>\n#include <cstring>\n"
-              "#include <limits>\n#include <stdexcept>\n"
-              "#include <vector>\n"
-              "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames";
+              "#include <limits>\n#include <stdexcept>\n";
+    if (plan.inputs) output << "#include <vector>\n";
+    output << "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames";
     if (plan.inputs) output << ", const std::vector<std::int64_t>& inputs";
     output << ") {\n  frames.admit_bounded_callback(frames.current_turn());\n  ";
     if (plan.inputs) {
@@ -371,8 +285,7 @@ static std::string emit_plan(Parser::Plan plan) {
                    << slot << "], &initial)) throw std::overflow_error(\"E_INIT_OVERFLOW\");\n";
         }
     }
-    output << (plan.scope == Parser::Scope::legacy
-        ? "ores_actor_i64_heap_field_init_mutable" : "ores_actor_i64_heap_field_init_protected")
+    output << "ores_actor_i64_heap_field_init_protected"
            << "(h, d, e, 0, ";
     if (plan.inputs) output << "initial";
     else if (plan.initial == std::numeric_limits<std::int64_t>::min())
@@ -391,63 +304,36 @@ static std::string emit_plan(Parser::Plan plan) {
               "    std::int64_t argument = 0;\n"
               "    std::memcpy(&argument, bytes.data(), sizeof(argument));\n"
               ;
-    if (plan.scope != Parser::Scope::legacy) {
-        // The scope guard drains the native heap loan on normal and exceptional
-        // exit, before the frame is popped and before the actor result escapes.
-        output << "    const auto result = [&]() -> std::int64_t {\n"
-                  "      const OresActorTurn turn{d, e};\n"
-                  "      struct Guard { OresActorI64Heap* heap; OresActorLoan loan;\n"
-                  "        ~Guard() noexcept { ores_actor_i64_heap_release(heap, loan); } };\n"
-                  "      const Guard guard{h, ";
-        output << (plan.scope == Parser::Scope::read ? "ores_actor_i64_heap_field_borrow" : "ores_actor_i64_heap_field_borrow_mut");
-        output << "(h, turn, 0)};\n"
-                  "      const auto old = ores_actor_i64_heap_loan_read(h, turn, guard.loan);\n";
-        if (plan.scope == Parser::Scope::read) {
-            output << "      (void)argument; return old;\n";
-        } else {
-            output << "      const auto max = std::numeric_limits<std::int64_t>::max();\n"
-                      "      const auto min = std::numeric_limits<std::int64_t>::min();\n";
-            if (plan.subtract) {
-                output << "      if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
-                          "        throw std::overflow_error(\"actor-local protected subtract overflow\");\n"
-                          "      const auto next = static_cast<std::int64_t>(old - argument);\n";
-            } else {
-                output << "      if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
-                          "        throw std::overflow_error(\"actor-local protected add overflow\");\n"
-                          "      const auto next = static_cast<std::int64_t>(old + argument);\n";
-            }
-            output << "      ores_actor_i64_heap_loan_write(h, turn, guard.loan, next);\n"
-                      "      return next;\n";
-        }
-        output << "    }();\n"
-                  "    frames.pop(token, frame);\n"
-                  "    return result;\n"
-                  "  } catch (...) {\n"
-                  "    if (!frames.poisoned()) frames.pop(token, frame);\n"
-                  "    throw;\n"
-                  "  }\n}\n";
-        return output.str();
-    }
-    output << "    const auto before = ores_actor_i64_heap_field_read(h, d, e, 0);\n"
-              "    std::memcpy(bytes.data(), &before, sizeof(before));\n"
-              "    frames.write(token, frame, 8, bytes);\n"
-              "    frames.read(token, frame, 8, bytes);\n"
-              "    std::int64_t old = 0;\n"
-              "    std::memcpy(&old, bytes.data(), sizeof(old));\n"
-              "    const auto max = std::numeric_limits<std::int64_t>::max();\n"
-              "    const auto min = std::numeric_limits<std::int64_t>::min();\n";
-    if (plan.subtract) {
-        output << "    if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
-                  "      throw std::overflow_error(\"actor-local i64 subtract overflow\");\n"
-                  "    const auto next = static_cast<std::int64_t>(old - argument);\n";
+    // The scope guard drains the native heap loan on normal and exceptional
+    // exit, before the frame is popped and before the actor result escapes.
+    output << "    const auto result = [&]() -> std::int64_t {\n"
+              "      const OresActorTurn turn{d, e};\n"
+              "      struct Guard { OresActorI64Heap* heap; OresActorLoan loan;\n"
+              "        ~Guard() noexcept { ores_actor_i64_heap_release(heap, loan); } };\n"
+              "      const Guard guard{h, ";
+    output << (plan.scope == Parser::Scope::read ? "ores_actor_i64_heap_field_borrow" : "ores_actor_i64_heap_field_borrow_mut");
+    output << "(h, turn, 0)};\n"
+              "      const auto old = ores_actor_i64_heap_loan_read(h, turn, guard.loan);\n";
+    if (plan.scope == Parser::Scope::read) {
+        output << "      (void)argument; return old;\n";
     } else {
-        output << "    if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
-                  "      throw std::overflow_error(\"actor-local i64 add overflow\");\n"
-                  "    const auto next = static_cast<std::int64_t>(old + argument);\n";
+        output << "      const auto max = std::numeric_limits<std::int64_t>::max();\n"
+                  "      const auto min = std::numeric_limits<std::int64_t>::min();\n";
+        if (plan.subtract) {
+            output << "      if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
+                      "        throw std::overflow_error(\"actor-local protected subtract overflow\");\n"
+                      "      const auto next = static_cast<std::int64_t>(old - argument);\n";
+        } else {
+            output << "      if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
+                      "        throw std::overflow_error(\"actor-local protected add overflow\");\n"
+                      "      const auto next = static_cast<std::int64_t>(old + argument);\n";
+        }
+        output << "      ores_actor_i64_heap_loan_write(h, turn, guard.loan, next);\n"
+                  "      return next;\n";
     }
-    output << "    ores_actor_i64_heap_field_write(h, d, e, 0, next);\n"
+    output << "    }();\n"
               "    frames.pop(token, frame);\n"
-              "    return next;\n"
+              "    return result;\n"
               "  } catch (...) {\n"
               "    if (!frames.poisoned()) frames.pop(token, frame);\n"
               "    throw;\n"

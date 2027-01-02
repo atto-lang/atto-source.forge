@@ -44,7 +44,7 @@ grep -Fq 'frame[1]' "$work/angle-new.cpp"
 old_count=$(grep -cE ' (v[0-9]+)(\{| =)' "$work/angle-old.cpp")
 new_count=$(sed -nE 's/.*i64 frame\[([0-9]+)\].*/\1/p' "$work/angle-new.cpp")
 test "$new_count" -lt "$old_count"
-printf 'pub fnc main(): int { return 42 / 2; }\n' > "$work/unsupported.atto"
+printf 'pub fnc main(): int { return Integer.div_trunc(42, 2); }\n' > "$work/unsupported.atto"
 if "$compiler" --verified-frame-v1 "$work/unsupported.atto" -o "$work/unsupported.cpp"; then exit 1; fi
 test ! -e "$work/unsupported.cpp"
 "$compiler" "$work/unsupported.atto" -o "$work/default-fallback.cpp"

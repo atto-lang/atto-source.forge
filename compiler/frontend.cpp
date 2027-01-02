@@ -2,11 +2,14 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
+#include "compiler/module_names.hpp"
 #include "compiler/quoted_source_syntax.hpp"
 #include "compiler/raw_fence_v1.hpp"
 #include "compiler/pipe_template_segments_v1.hpp"
 #include "include/atto/portable_unicode_identifier.hpp"
 #include "include/atto/decimal_i64.hpp"
+#include "include/atto/primitive_spelling.hpp"
+#include "include/atto/int_division.hpp"
 #include <algorithm>
 #include <charconv>
 #include <memory>
@@ -59,7 +62,7 @@ struct Function {
 
 class Parser {
  public:
-  explicit Parser(std::string_view text,bool runtime_entry=false): source_(text),runtime_entry_(runtime_entry) { next(); }
+  explicit Parser(std::string_view text,bool runtime_entry=false): source_(text),edits_(module_names::flatten(text)),runtime_entry_(runtime_entry) { next(); }
   // Closed scalar replacement: a fresh, nonescaping instance, no identity
   // observation, no constructor effects and one checked public getter.
   Program grouped_getter(bool value) {
@@ -97,19 +100,29 @@ class Parser {
     const auto reduced = "pub fnc main(): int { return " + std::to_string(scalar) + "; }";
     return Parser(reduced).parse();
   }
+#include "compiler/struct_values.inc"
+
   Program parse() {
     if (!runtime_entry_ && tok_.text=="declare") {
       next(true);
       return grouped_getter(false);
     }
-    if (!runtime_entry_ && tok_.text=="define") {
+    if (tok_.text=="constructor") return StructValues(*this).parse();
+    if (tok_.text=="define") {
       Parser probe(source_);
       probe.next();
+      const bool exported=probe.take("pub");
+      if (probe.tok_.text=="constructor" || probe.tok_.text=="mtd")
+        return StructValues(*this).parse();
       // A struct header alone is insufficient. Preserve ordinary diagnostics
       // for ungrouped declarations, including unsupported serde contracts.
       if (probe.take("struct") && probe.tok_.kind==Kind::Word) {
         probe.next();
-        if (probe.take("as") && probe.take("pub") && probe.tok_.kind==Kind::Word) {
+        if (probe.tok_.text=="{" || probe.tok_.text=="<") return StructValues(*this).parse();
+        const bool keyword=probe.take("as");
+        if (keyword && (probe.tok_.text=="end" || probe.tok_.text=="int" || probe.tok_.text=="bool"))
+          return StructValues(*this).parse();
+        if (keyword && !runtime_entry_ && !exported && probe.take("pub") && probe.tok_.kind==Kind::Word) {
           probe.next();
           if (probe.take(":") && probe.take("int") && probe.take(";") &&
               probe.take("end") && probe.tok_.text=="impl") {
@@ -166,6 +179,7 @@ class Parser {
   }
  private:
   std::string_view source_;
+  module_names::Edits edits_;
   bool runtime_entry_ = false;
   bool static_bool_ = false;
   std::unordered_map<std::string,std::int64_t> literal_int_locals_;
@@ -199,7 +213,7 @@ class Parser {
   [[noreturn]] void error(const char* s) const {
     throw std::runtime_error(std::string(s)+" at byte "+std::to_string(tok_.offset));
   }
-  void next(bool class_header=false) {
+  void next(bool class_header=false, bool after_shape=false) {
     const auto previousToken = tok_.text;
     while (at_<source_.size()) {
       const auto c=static_cast<unsigned char>(source_[at_]);
@@ -235,6 +249,12 @@ class Parser {
     }
     const auto start=at_;
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
+    if (const auto edit=edits_.find(start); edit!=edits_.end()) {
+      at_=edit->second.end;
+      if (edit->second.name.empty()) return next(class_header,after_shape);
+      tok_={Kind::Word,edit->second.name,start};
+      return;
+    }
     auto c=static_cast<unsigned char>(source_[at_]);
     // Admit raw fences only in narrow value-start contexts. Stage-0 cannot
     // lower String values, so never reinterpret an admitted raw fence as operators.
@@ -282,8 +302,9 @@ class Parser {
           source_.substr(at_,3)!="\xE2\x80\xA2" &&
           !(static_bool_ && source_.substr(at_,2)=="¬"))
         error(source_.substr(at_,2)=="¬" ? "unexpected token: invalid character" : "invalid character");
-      tok_={Kind::Word,source_.substr(start,at_-start),start};
-      if (tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
+      tok_={Kind::Word,atto::forge::resolve_type_word(source_.substr(start,at_-start),
+            tok_.kind==Kind::Punct && tok_.text=="."),start};
+      if (!after_shape && tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
         error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering");
       if (tok_.text=="and" || tok_.text=="or" || tok_.text=="xor")
         error("reserved logical word; use typed symbolic operators");
@@ -458,6 +479,8 @@ class Parser {
       error("typed bool lowering unavailable; no implicit bool-to-int conversion");
     if (tok_.text=="guard")
       error("GUARD_BACKEND_UNSUPPORTED: guard is reserved until checked CFG and ownership lowering");
+    if (tok_.text=="bool" || atto::forge::sized_primitive_name(tok_.text))
+      error("reserved primitive type name");
     std::string name(tok_.text);
     next(); return name;
   }
@@ -852,12 +875,12 @@ class Parser {
     while (tok_.text=="set" || (tok_.kind==Kind::Word &&
            std::find(fn.parameters.begin(),fn.parameters.end(),tok_.text)!=fn.parameters.end())) {
       if (!take("set") || tok_.text=="=")
-        error("E_EXPLICIT_REBIND: use set name = value");
+        error("E_EXPLICIT_REBIND: use set name <- value");
       const auto parameter=identifier();
       if (!fn.rebindable.contains(parameter))
         error("E_IMMUTABLE_REBIND: fixed or unknown parameter");
       if (fn.assignments.size()>=64) error("parameter assignment budget exceeded");
-      expect("=");
+      if (!take("<-")) expect("=");
       auto rhs=expression(0);
       expect(";");
       fn.assignments.emplace_back(parameter,std::move(rhs));
@@ -947,7 +970,7 @@ class Parser {
     auto a=factor(depth+1);
     while (tok_.text=="*" || tok_.text=="/") {
       if (tok_.text=="/")
-        error("FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED: signed i64 quotient requires typed arithmetic error lowering");
+        error(atto::forge::int_division_error);
       next();
       a=binary(Expr::Tag::Mul,std::move(a),factor(depth+1));
     }
@@ -1064,6 +1087,12 @@ class Parser {
         return tuple_literal_projection(depth+1);
       }
       if (tok_.text==".") {
+        if (name=="Integer") {
+          next();
+          if (tok_.text=="div_trunc")
+            error("E_INT_DIV_TRUNC_UNSUPPORTED: Integer.div_trunc requires typed arithmetic error lowering in this scalar subset");
+          error("unsupported Integer operation in this scalar subset");
+        }
         for (std::string_view collection: {"Map","Entry","Pair","Array","List","Vector","Record","Set"})
           if (name==collection)
             error("E_AGGREGATE_FACTORY_UNSUPPORTED: typed ownership and collection IR required");

@@ -88,7 +88,7 @@ make_counter() {
         printf 'worker.send(1); val r%s = (await worker.outputs.next()).value.unwrap(); stdio.stdout.write(r%s.value);\n' "$i" "$i"
         i=$((i + 1))
     done
-    sed -n '/stop worker;/,$p' "$counter"
+    sed -n '/stop! worker;/,$p' "$counter"
 }
 make_counter 64 > "$build/max.atto"
 "$adapter" "$build/max.atto" > "$build/out" 2> "$build/events" || { cat "$build/events" >&2; exit 1; }
@@ -103,5 +103,28 @@ reject 's/critical-write/critical-read/' 'unexpected token'
 reject 's/critical-write/critical - write/' E_CRITICAL_MODE
 reject 's/define serial/define/' E_SERIAL_REQUIRED
 reject 's/send(35)/send(-1)/' E_LITERAL
-reject 's/stop worker/stop other/' 'unexpected token'
+reject 's/stop! worker/stop! other/' 'unexpected token'
 echo 'PASS supervised counter 64 turns, 65th denial, sealed state and overflow guards'
+
+# Reuse compiled programs to distinguish launch policy from compiler behavior.
+reject_launch() {
+    rc=0
+    ATTO_WORKERS_MAX_CHILDREN="$1" "$2" >"$build/out" 2>"$build/events" || rc=$?
+    test "$rc" = 1
+    test ! -s "$build/out"
+    printf '%s\n' "$3" | cmp - "$build/events"
+}
+compile "$build/two.cpp" "$build/heap.o" "$build/actor.o" "$build/host.o" -o "$build/pair"
+reject_launch 1 "$build/pair" E_SPAWN_QUOTA
+reject_launch 8 "$build/denied" E_SPAWN_QUOTA
+for invalid in '' 0 9 01 '+1' ' 1' '1 '; do
+    reject_launch "$invalid" "$build/pair" E_SPAWN_POLICY
+done
+ATTO_WORKERS_MAX_CHILDREN=2 "$build/pair" >"$build/out" 2>"$build/events"
+printf '%s' -18 | cmp - "$build/out"
+echo 'PASS hosted policy and compiled capacity intersection'
+reject 's/stop! worker/stop worker/' 'unexpected token'
+reject 's/stop! worker/stop!worker/' 'expected whitespace'
+sed 's/val worker /val stop /;s/worker[.]/stop./g;s/stop! worker/stop! stop/' "$counter" >"$build/named.atto"
+"$adapter" "$build/named.atto" >"$build/out" 2>"$build/events"
+printf 742 | cmp - "$build/out"

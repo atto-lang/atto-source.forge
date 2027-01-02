@@ -16,7 +16,7 @@ and no byte-for-byte source identity with other compilers is mandated.
 All public function names are snake_case. Signed byte counts must be nonnegative.
 For invalid inputs, predicate functions fail closed, `bytes_left` returns -1,
 and `next_capacity` returns -1. Max budgets are inclusive. Growth uses a
-backend-local initial capacity floor of 2 items; this value may vary
+backend-local initial capacity floor of 8 items; this value may vary
 across compilers without changing safe ownership or streaming contracts.
 
 ## Verification state

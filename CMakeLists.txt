@@ -158,6 +158,8 @@ if(BUILD_TESTING)
   set_tests_properties(forge_index_declarations_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   add_test(NAME forge_index_cfg_call_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/index_cfg_call_v1.py" "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_index_cfg_call_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
+  add_test(NAME forge_callable_methods_and_void COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/callable_methods_and_void.py" "$<TARGET_FILE:oresforge>")
+  set_tests_properties(forge_callable_methods_and_void PROPERTIES TIMEOUT 180 LABELS "compiler-native")
   add_test(NAME forge_index_declarations_adapter_v1 COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/test_index_declarations_v1.py" --compiler "$<TARGET_FILE:oresforge>")
   set_tests_properties(forge_index_declarations_adapter_v1 PROPERTIES TIMEOUT 120 LABELS "host-only;compiler-native")
   # Independent native logical-unit refinement, including malformed byte input.
@@ -240,6 +242,11 @@ if(BUILD_TESTING AND ORESFORGE_EXPERIMENTAL_STAGE0_NATIVE_TESTS)
       sh "${CMAKE_CURRENT_SOURCE_DIR}/verification/supervised_scalar_test.sh")
   set_tests_properties(forge_supervised_scalar_v1 PROPERTIES
     TIMEOUT 300 LABELS "experimental;compiled-guest;supervised")
+  add_test(NAME forge_actor_api_v1
+    COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+      sh "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_api_v1_test.sh")
+  set_tests_properties(forge_actor_api_v1 PROPERTIES
+    TIMEOUT 300 LABELS "experimental;compiled-guest;request-reply")
   add_test(NAME forge_stage0_compiled_native_actor
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_actor_stage0_native.py"
       --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
@@ -525,6 +532,10 @@ if(BUILD_TESTING)
   target_include_directories(oresforge_raw_fence_v1 PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
   add_test(NAME oresforge_raw_fence_v1 COMMAND oresforge_raw_fence_v1)
   set_tests_properties(oresforge_raw_fence_v1 PROPERTIES TIMEOUT 30)
+  add_executable(oresforge_struct_values tests/struct_values.cpp)
+  target_link_libraries(oresforge_struct_values PRIVATE oresforge_core)
+  add_test(NAME oresforge_struct_values COMMAND oresforge_struct_values)
+  set_tests_properties(oresforge_struct_values PROPERTIES TIMEOUT 15)
   add_executable(oresforge_typed_serde_admission verification/typed_serde_admission.cpp)
   target_link_libraries(oresforge_typed_serde_admission PRIVATE oresforge_core)
   add_test(NAME oresforge_typed_serde_admission COMMAND oresforge_typed_serde_admission)
@@ -1239,6 +1250,11 @@ add_executable(native_call_slot_plan_test tests/native_call_slot_plan.cpp)
 target_link_libraries(native_call_slot_plan_test PRIVATE oresforge_core)
 target_compile_features(native_call_slot_plan_test PRIVATE cxx_std_20)
 add_test(NAME native_call_slot_plan_test COMMAND native_call_slot_plan_test)
+
+add_executable(module_names_test tests/module_names.cpp)
+target_link_libraries(module_names_test PRIVATE oresforge_core)
+target_compile_features(module_names_test PRIVATE cxx_std_20)
+add_test(NAME module_names_test COMMAND module_names_test)
 add_executable(callable_identity_lowering_test tests/callable_identity_lowering.cpp)
 target_link_libraries(callable_identity_lowering_test PRIVATE oresforge_core)
 target_compile_features(callable_identity_lowering_test PRIVATE cxx_std_20)
@@ -1486,6 +1502,25 @@ add_test(NAME scalar_guest_pipeline
     "-DFORGE=$<TARGET_FILE:forge_scalar>"
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-guests"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_guest.cmake")
+
+add_test(NAME primitive_spellings
+  COMMAND "${CMAKE_COMMAND}"
+    "-DFORGE=$<TARGET_FILE:oresforge>"
+    "-DSCALAR=$<TARGET_FILE:forge_scalar>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/primitive-spellings"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/primitive_spellings.cmake")
+add_test(NAME int_width_conversion COMMAND "${CMAKE_COMMAND}"
+    "-DSCALAR=$<TARGET_FILE:forge_scalar>"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/int-width-conversion"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/int_width_conversion.cmake")
+add_test(NAME lazy_scalar_operators COMMAND "${CMAKE_COMMAND}"
+    "-DSCALAR=$<TARGET_FILE:forge_scalar>"
+    "-DCXX=${CMAKE_CXX_COMPILER}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/lazy-scalar-operators"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/lazy_scalar_operators.cmake")
 
 # Executed generated-native-guest conformance corpus under GCC and Clang.
 add_test(NAME scalar_guest_conformance
@@ -1858,6 +1893,17 @@ if(BUILD_TESTING AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
     COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/verification/test-counted-ready-shared-native.sh"
       "$<TARGET_FILE:oresforge>" "${CMAKE_CURRENT_SOURCE_DIR}/contracts/counted-ready-v1")
   set_tests_properties(oresforge_shared_counted_ready_native PROPERTIES TIMEOUT 240)
+endif()
+
+# The shared select-arms corpus runs on the Forge IR interpreter on every host.
+if(BUILD_TESTING)
+  find_program(ATTO_SELECT_ARMS_NODE node)
+  if(ATTO_SELECT_ARMS_NODE)
+    add_test(NAME oresforge_select_arms_v1_corpus
+      COMMAND "${ATTO_SELECT_ARMS_NODE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/select_arms_v1/check-corpus.mjs"
+        "$<TARGET_FILE:oresforge>" --select-arms-v1 run)
+    set_tests_properties(oresforge_select_arms_v1_corpus PROPERTIES TIMEOUT 120)
+  endif()
 endif()
 
 # Closed allocation optimization profile; not a general guest heap proof.

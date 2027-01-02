@@ -1,0 +1,8 @@
+pub fnc main(): int64 {
+  val boolean enabled = true;
+  val int64 wide = 42;
+  val i64 same_value = wide;
+  val int32 small = 7;
+  val i32 same_small = small;
+  return same_value;
+}

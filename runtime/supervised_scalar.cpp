@@ -1,5 +1,6 @@
 #include "runtime/supervised_scalar.hpp"
 #include "runtime/actor_spawn_quota_gate.hpp"
+#include <cstdlib>
 #include <iostream>
 #include <sstream>
 #include <stdexcept>
@@ -13,6 +14,21 @@ using Actor = ScalarActor;
 // Host allocator metadata and the carrier's own stack are not charged here.
 constexpr Gate::Charge charge{sizeof(std::int64_t), ActorFrameStack::max_bytes,
                               sizeof(std::int64_t), 1};
+
+// Check before issuing a permit. Host policy cannot raise compiled capacity.
+bool admit(unsigned count) {
+    const char* raw = std::getenv("ATTO_WORKERS_MAX_CHILDREN");
+    if (!raw) return true;
+    if (raw[0] < '1' || raw[0] > '8' || raw[1] != '\0') {
+        std::cerr << "E_SPAWN_POLICY\n";
+        return false;
+    }
+    if (count > static_cast<unsigned>(raw[0] - '0')) {
+        std::cerr << "E_SPAWN_QUOTA\n";
+        return false;
+    }
+    return true;
+}
 
 struct Child {
     Gate& gate;
@@ -66,6 +82,7 @@ void balanced(const Gate& gate) {
 int run_supervised_counter(Actor::FramedInitializer init, Actor::FramedHandler handle,
                            std::initializer_list<std::int64_t> inputs) {
     if (!inputs.size() || inputs.size() > 64) return 2;
+    if (!admit(1)) return 1;
     Gate workers(charge);
     try {
         Child child(workers);
@@ -92,6 +109,7 @@ int run_supervised_counter(Actor::FramedInitializer init, Actor::FramedHandler h
 int run_supervised_scalar(Actor::FramedInitializer init, Actor::FramedHandler handle,
                           std::int64_t input, bool serial, unsigned count, unsigned capacity) {
     if (!count || count > 2 || !capacity || capacity > 2) return 2;
+    if (!admit(count)) return 1;
     auto limit = charge;
     for (auto& n : limit) n *= capacity;
     Gate workers(limit);

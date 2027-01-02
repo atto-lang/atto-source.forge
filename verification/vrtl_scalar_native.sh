@@ -11,8 +11,8 @@ extern "C" std::int64_t oresforge_entry();
 int main() { std::cout << oresforge_entry() << '\n'; }
 CPP
 test "$(git hash-object fixtures/vrtl-scalars/compute.atto)" = "41d2d2996afd7da02b57ddccb6c80ab5baf4b462"
-test "$(git hash-object fixtures/vrtl-scalars/dsp.atto)" = "db4f9b451b28dfe5bfb3383febd05d37999dc0db"
-test "$(git hash-object fixtures/vrtl-scalars/dsp_const_set.atto)" = "82383c52ee509a95df805c33d498d3dc2f4b6a7c"
+test "$(git hash-object fixtures/vrtl-scalars/dsp.atto)" = "37e9eee288527be38f750eae26ee46d1224131bd"
+test "$(git hash-object fixtures/vrtl-scalars/dsp_const_set.atto)" = "3a4c34e49784e5105dc9f712a5fd7aa3d5153da1"
 for name in compute dsp dsp_const_set; do
   cat "fixtures/vrtl-scalars/$name.atto" > "$work/$name.atto"
   entry="$name"
