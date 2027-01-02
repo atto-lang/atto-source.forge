@@ -1,3 +1,4 @@
+#include "atto/hosted_serial_actor_v1.hpp"
 #include "atto/scalar_emit.hpp"
 #include "atto/verified_scalar_frame.hpp"
 #include "atto/hosted_static_stdio_v1.hpp"
@@ -166,15 +167,16 @@ int main(int argc, char** argv) {
   }
   const bool disable_frame = argc == 5 && std::string(argv[1]) == "--no-verified-frame-v1";
   const bool verified_frame = argc == 5 && std::string(argv[1]) == "--verified-frame-v1";
+  const bool hosted_actor = argc == 5 && std::string(argv[1]) == "--hosted-serial-actor-v1";
   const bool strict = argc == 5 && std::string(argv[1]) == "--verify=strict";
   const bool scalar_codec = argc == 5 && std::string(argv[1]) == "--durable-scalar-codec-v1";
   const bool durable = scalar_codec || (argc == 5 && std::string(argv[1]) == "--durable-counter-actor-v1");
   const bool list_profile = argc == 5 && std::string(argv[1]) == "--list-pattern-v1";
   const bool hosted_stdio = argc == 5 && std::string(argv[1]) == "--hosted-static-stdio-v1";
   const bool expression_stdio = argc == 5 && std::string(argv[1]) == "--hosted-expression-stdio-v1";
-  const int offset = (strict || verified_frame || disable_frame || durable || list_profile || hosted_stdio || expression_stdio) ? 1 : 0;
+  const int offset = (hosted_actor || strict || verified_frame || disable_frame || durable || list_profile || hosted_stdio || expression_stdio) ? 1 : 0;
   if (argc != 4 + offset || std::string(argv[2+offset]) != "-o")
-    return deny("E_USAGE: forge_scalar [--verified-frame-v1|--no-verified-frame-v1|--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1|--hosted-expression-stdio-v1] input.atto -o output.cpp");
+    return deny("E_USAGE: forge_scalar [--hosted-serial-actor-v1|--verified-frame-v1|--no-verified-frame-v1|--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1|--hosted-expression-stdio-v1] input.atto -o output.cpp");
   const fs::path input(argv[1+offset]), output(argv[3+offset]);
   if (input.extension() != ".atto" || output.extension() != ".cpp")
     return deny("E_PATH: expected .atto and .cpp");
@@ -275,6 +277,13 @@ int main(int argc, char** argv) {
     binding_warnings(parsed);
     generated=atto::forge::scalar::emit_verified_frame(parsed);
     if(!generated)return deny("E_VERIFIED_FRAME_PROFILE");
+  } else if (hosted_actor) {
+    try {
+      generated = atto::forge::hosted_serial_actor::compile(source);
+    } catch (const atto::forge::hosted_serial_actor::Rejection& e) {
+      std::cerr << e.diagnostic << " byte=" << e.offset << '\n';
+      return 2;
+    }
   } else {
     const auto named=atto::forge::recursive::admit(source);
     if(named.selected){

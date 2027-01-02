@@ -1489,6 +1489,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_link_options(forge_scalar PRIVATE -fsanitize=address,undefined)
   endif()
 endif()
+if(UNIX)
+  add_test(NAME hosted_serial_actor_v1
+    COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/hosted-serial-actor-v1.sh"
+      "$<TARGET_FILE:forge_scalar>" "${CMAKE_CXX_COMPILER}" "$<TARGET_FILE:oresforge_scalar_actor>")
+endif()
 add_test(NAME scalar_guest_pipeline
   COMMAND "${CMAKE_COMMAND}"
     "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
