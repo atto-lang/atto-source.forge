@@ -1,6 +1,6 @@
 #pragma once
-// Stage-B source root substrate. The Forge parser still rejects imports;
-// successful resolution does NOT imply module graph or executable import parity.
+// The explicit scalar project profile uses this resolver. Standalone files
+// retain their original import rejection and gain no filesystem authority.
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -164,8 +164,8 @@ inline fs::path configured_project_root_text(const fs::path& manifest_dir,
          (root_text.front() == '/' || root_text.back() == '/' ||
           root_text.find("//") != std::string::npos)))
         throw std::invalid_argument("invalid project.root path");
-    for (unsigned char byte : root_text)
-        if (byte < 32 || byte == 127)
+    for (char byte : root_text)
+        if (static_cast<unsigned char>(byte) < 32 || byte == 127)
             throw std::invalid_argument("control byte in project.root");
     const fs::path relative(root_text);
     if (relative.is_absolute())
@@ -216,29 +216,7 @@ inline bool guest_source(const fs::path& path) {
     return path.extension() == ".atto" || path.extension() == ".ores";
 }
 
-inline fs::path project_root_source(const fs::path& manifest_dir,
-                                    std::string_view specifier,
-                                    SourceDialect dialect) {
-    if (specifier.size() < 3 || specifier.substr(0, 2) != "+/")
-        throw std::invalid_argument("expected canonical +/ source import");
-    if (specifier.size() > 4096)
-        throw std::invalid_argument("rooted import exceeds 4096 bytes");
-    const auto suffix = specifier.substr(2);
-    if (suffix.empty())
-        throw std::invalid_argument("empty rooted import");
-    for (unsigned char c : suffix)
-        if (c < 32 || c == 127 || c == '\\' || c == ':')
-            throw std::invalid_argument("invalid rooted import byte or separator");
-    std::size_t start = 0;
-    while (true) {
-        const auto slash = suffix.find('/', start);
-        const auto part = suffix.substr(start, slash == std::string_view::npos
-            ? suffix.size() - start : slash - start);
-        if (part.empty() || part == "." || part == "..")
-            throw std::invalid_argument("noncanonical rooted import component");
-        if (slash == std::string_view::npos) break;
-        start = slash + 1;
-    }
+inline fs::path verified_root(const fs::path& manifest_dir) {
     const auto root = fs::canonical(manifest_dir);
     const auto manifest = root / ".ores.pkg.toml";
     // A symlink marker can inherit different package-root authority even
@@ -252,7 +230,33 @@ inline fs::path project_root_source(const fs::path& manifest_dir,
     // root selection to create a mismatched authority view.
     const auto snapshot = read_bounded_manifest_text(manifest);
     require_v1_manifest_text(snapshot);
-    const auto selected_root = configured_project_root_text(root, snapshot);
+    return configured_project_root_text(root, snapshot);
+}
+
+// Reuse the same verified manifest snapshot for both units.
+inline fs::path rooted_source(const fs::path& selected_root,
+                              std::string_view specifier,
+                              SourceDialect dialect) {
+    if (specifier.size() < 3 || specifier.substr(0, 2) != "+/")
+        throw std::invalid_argument("expected canonical +/ source import");
+    if (specifier.size() > 4096)
+        throw std::invalid_argument("rooted import exceeds 4096 bytes");
+    const auto suffix = specifier.substr(2);
+    if (suffix.empty())
+        throw std::invalid_argument("empty rooted import");
+    for (char c : suffix)
+        if (static_cast<unsigned char>(c) < 32 || c == 127 || c == '\\' || c == ':')
+            throw std::invalid_argument("invalid rooted import byte or separator");
+    std::size_t start = 0;
+    while (true) {
+        const auto slash = suffix.find('/', start);
+        const auto part = suffix.substr(start, slash == std::string_view::npos
+            ? suffix.size() - start : slash - start);
+        if (part.empty() || part == "." || part == "..")
+            throw std::invalid_argument("noncanonical rooted import component");
+        if (slash == std::string_view::npos) break;
+        start = slash + 1;
+    }
     auto candidate = selected_root / fs::path(std::string(suffix));
     if (candidate.extension().empty())
         candidate += (dialect == SourceDialect::atto ? ".atto" : ".ores");
@@ -269,14 +273,19 @@ inline fs::path project_root_source(const fs::path& manifest_dir,
     require_no_nested_manifest(selected_root, physical);
     return physical;
 }
+inline fs::path project_root_source(const fs::path& manifest_dir,
+                                    std::string_view specifier,
+                                    SourceDialect dialect) {
+    return rooted_source(verified_root(manifest_dir), specifier, dialect);
+}
+
 // The original entry point has no importer context. Keep its legacy default.
 inline fs::path project_root_source(const fs::path& manifest_dir,
                                     std::string_view specifier) {
     return project_root_source(manifest_dir, specifier, SourceDialect::legacy_ores);
 }
 
-// Host-only explicit relative resolution: this does not wire any import
-// into Forge's parser/IR. The caller must supply the already-authorized
+// The caller must supply the already-authorized
 // physical package source root. Do not infer authority from process CWD.
 inline fs::path relative_source(const fs::path& importer,
                                std::string_view specifier,
@@ -284,8 +293,8 @@ inline fs::path relative_source(const fs::path& importer,
     if (!(specifier.starts_with("./") || specifier.starts_with("../")) ||
         specifier.size() > 4096)
         throw std::invalid_argument("expected explicit ./ or ../ source import");
-    for (unsigned char c : specifier)
-        if (c < 32 || c == 127 || c == '\\' || c == ':')
+    for (char c : specifier)
+        if (static_cast<unsigned char>(c) < 32 || c == 127 || c == '\\' || c == ':')
             throw std::invalid_argument("invalid relative source separator");
     if (specifier.find("//") != std::string_view::npos ||
         specifier.back() == '/')

@@ -2,6 +2,8 @@
 #include "compiler/with_source_gate.hpp"
 #include "compiler/topic_publish_source_gate.hpp"
 #include "compiler/frontend.hpp"
+#include "compiler/project_root_resolver.hpp"
+#include "compiler/source_input.hpp"
 #include "compiler/module_names.hpp"
 #include "compiler/quoted_source_syntax.hpp"
 #include "compiler/raw_fence_v1.hpp"
@@ -60,9 +62,54 @@ struct Function {
   std::string generic_parameter; // nonempty only for the checked identity slice
 };
 
+std::string project_unit(const std::filesystem::path& path) {
+  if (std::filesystem::hard_link_count(path)!=1)
+    throw std::runtime_error("project source must have one physical identity");
+  const auto text=read_regular_source(path.string().c_str(),1024u*1024u,
+                                      "source exceeds 1 MiB bootstrap limit");
+  source::validate_utf8(text);
+  source::reject_unlowered_topic_publish(text);
+  return text;
+}
+
 class Parser {
  public:
   explicit Parser(std::string_view text,bool runtime_entry=false): source_(text),edits_(module_names::flatten(text)),runtime_entry_(runtime_entry) { next(); }
+  // Only this constructor admits an import, and only as the first token.
+  // Never concatenate the texts. Bind the validated function's AST directly.
+  Parser(std::string_view text, const std::filesystem::path& root,
+         const std::filesystem::path& entry)
+      : source_(text), edits_(module_names::flatten(text)) {
+    next(false,false,true);
+    expect("import");
+    expect("fnc");
+    const auto name=identifier();
+    if (name=="main") error("cannot import the entry point");
+    expect("from");
+    if (tok_.kind!=Kind::Quoted || tok_.text.size()<3 || tok_.text.front()=='`')
+      error("expected a quoted local import path");
+    const auto path=tok_.text.substr(1,tok_.text.size()-2);
+    next();
+    expect(";");
+    if (tok_.text!="pub" && tok_.text!="fnc")
+      error("expected scalar entry declarations after import");
+    const auto dialect=entry.extension()==".atto" ? imports::SourceDialect::atto
+                                                  : imports::SourceDialect::legacy_ores;
+    const auto selected=path.starts_with("+/") ? imports::rooted_source(root,path,dialect)
+                                               : imports::relative_source(entry,path,root);
+    if (selected==entry) error("entry cannot import itself");
+    const auto dependency=project_unit(selected);
+    Parser imported(dependency);
+    if (imported.tok_.text!="pub") error("import requires a public scalar function");
+    imported.definition();
+    if (imported.tok_.kind!=Kind::End || !imported.functions_.contains(name))
+      error("expected exactly one matching exported scalar function");
+    // No reverse calls into the entry or accidental name capture.
+    std::vector<std::string> active;
+    std::unordered_set<std::string> complete;
+    imported.validate_calls(name,active,complete);
+    functions_=std::move(imported.functions_);
+  }
   // Closed scalar replacement: a fresh, nonescaping instance, no identity
   // observation, no constructor effects and one checked public getter.
   Program grouped_getter(bool value) {
@@ -212,7 +259,7 @@ class Parser {
   [[noreturn]] void error(const char* s) const {
     throw std::runtime_error(std::string(s)+" at byte "+std::to_string(tok_.offset));
   }
-  void next(bool class_header=false, bool after_shape=false) {
+  void next(bool class_header=false, bool after_shape=false, bool import_header=false) {
     const auto previousToken = tok_.text;
     while (at_<source_.size()) {
       const auto c=static_cast<unsigned char>(source_[at_]);
@@ -344,7 +391,7 @@ class Parser {
       // The bootstrap parser cannot resolve any Java/Graal import forms.
       // Reject with a stable diagnostic rather than emitting an unrelated
       // scalar result from a source that depends on external modules.
-      if (tok_.text=="import") error("source imports require verified module graph lowering");
+      if (!import_header && tok_.text=="import") error("source imports require verified module graph lowering");
       if (tok_.text=="operator") error("user-defined operator overloading is forbidden");
       // Scalar bootstrap lacks nominal enum declarations and compiler-owned
       // prebound virtual method slots. Never attempt arity-only fallback.
@@ -1289,6 +1336,14 @@ Program parse_source(std::string_view source) {
   oresforge::source::validate_utf8(source);
   oresforge::source::reject_unlowered_topic_publish(source);
   return Parser(source).parse();
+}
+Program parse_project_source(const char* manifest_dir, std::string_view entry) {
+  if (!entry.ends_with(".atto") && !entry.ends_with(".ores"))
+    throw std::invalid_argument("expected explicit .atto or legacy .ores entry");
+  const auto root=imports::verified_root(manifest_dir);
+  const auto owner=imports::rooted_source(root,entry,imports::SourceDialect::atto);
+  const auto text=project_unit(owner);
+  return Parser(text,root,owner).parse();
 }
 Program parse_runtime_source(std::string_view source) {
   if (source.size() > 1024 * 1024)
