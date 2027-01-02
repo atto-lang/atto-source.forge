@@ -39,3 +39,27 @@ reject 's/critical-write/critical-read/' E_INIT_STATE
 reject 's/|s|/|data|/' 'state binder collides'
 reject 's/s.count = data/self.count = data/' 'unexpected token'
 reject 's/ActorMail<int> msg/int msg/' 'receive parameter must be ActorMail'
+cat >>"$out/worker.atto" <<'ATTO'
+pub async routine main(): void {
+  let int seed = 40;
+  val a = spawn Worker() with { supervisor = workers; init { delta = 2; seed = seed + 2; } };
+  await a.get_ready();
+  set seed <- 99;
+  val b = spawn Worker() with { supervisor = workers; init { seed = seed; delta = 3; } };
+  await b.get_ready();
+  a.send(4);
+  a.send(9223372036854775807);
+  a.send(2);
+  a.send(3);
+  a.send(1);
+  b.send(1);
+  return;
+}
+ATTO
+"$out/emit" "$out/worker.atto" >"$out/caller.cpp"
+clang++ -std=c++20 -I. -pthread -Wall -Wextra -Werror "$out/caller.cpp" "$out/heap.o" runtime/scalar_actor.cpp -o "$out/caller"
+test "$("$out/caller")" = $'44\n46\n49\n50\n97'
+reject 's/delta = 2;//' E_INIT_MISSING
+reject 's/delta = 2;/seed = 2;/' E_SPAWN_OPTION_DUPLICATE
+reject 's/delta = 2;/other = 2;/' E_INIT_UNKNOWN
+echo 'Caller snapshots and native replacement passed'

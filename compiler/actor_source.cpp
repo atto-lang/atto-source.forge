@@ -1,6 +1,7 @@
 #include "compiler/actor_source.hpp"
 #include "compiler/actor_source_tokens.hpp"
 #include <algorithm>
+#include <map>
 #include <set>
 #include <vector>
 #include <utility>
@@ -152,6 +153,7 @@ public:
         bool subtract;
         Scope scope;
         std::size_t inputs = 0;
+        std::string caller{};
         std::vector<std::pair<bool, std::size_t>> projections{};
     };
 
@@ -182,6 +184,83 @@ public:
             fail("state binder collides with nominal actor, field or local");
         expect("->");
         return {read, binder};
+    }
+
+    // Bind a closed caller to generated slots. All checked expressions are
+    // evaluated in source order before constructing the supervised child.
+    std::string parse_caller(const std::string& actor, const std::vector<std::string>& keys) {
+        expect("pub"); expect("async"); expect("routine"); expect("main");
+        expect("("); expect(")"); expect(":"); expect("void"); expect("{");
+        std::ostringstream out;
+        out << "#include \"runtime/scalar_actor.hpp\"\n#include <iostream>\nint main(){\n";
+        std::map<std::string,std::string> locals, children;
+        auto operand = [&]() {
+            const auto found = locals.find(std::string(token_));
+            if (found != locals.end()) { advance(); return found->second; }
+            const auto n = literal();
+            return n == std::numeric_limits<std::int64_t>::min()
+                ? std::string("std::numeric_limits<std::int64_t>::min()") : std::to_string(n) + "LL";
+        };
+        auto assign = [&](const std::string& target) {
+            out << target << " = " << operand() << ";\n";
+            while (token_ == "+" || token_ == "-") {
+                const bool minus = token_ == "-";
+                advance();
+                out << "if (__builtin_" << (minus ? "sub" : "add") << "_overflow(" << target
+                    << "," << operand() << ",&" << target << ")) throw std::overflow_error(\"E_INIT_OVERFLOW\");\n";
+            }
+            expect(";");
+        };
+        while (token_ != "return") {
+            if (token_ == "let") {
+                advance(); expect("int"); const auto name = ident(); expect("=");
+                const auto slot = "v" + std::to_string(locals.size());
+                if (children.count(name) || locals.count(name)) fail("E_DUPLICATE");
+                out << "[[maybe_unused]] std::int64_t " << slot << ";\n";
+                assign(slot);
+                locals.emplace(name,slot);
+            } else if (token_ == "set") {
+                advance(); const auto name = ident(); expect("<"); expect("-");
+                if (!locals.count(name)) fail("E_INIT_UNKNOWN");
+                assign(locals.at(name));
+            } else if (token_ == "val") {
+                advance(); const auto name = ident(); expect("="); expect("spawn"); expect(actor);
+                expect("("); expect(")"); expect("with"); expect("{");
+                expect("supervisor"); expect("="); expect("workers"); expect(";");
+                expect("init"); expect("{");
+                const auto number = children.size()+1;
+                if (number > 16) fail("E_INIT_LIMIT");
+                const auto worker = "child"+std::to_string(number);
+                if (locals.count(name) || !children.emplace(name,worker).second) fail("E_DUPLICATE");
+                out << "std::vector<std::int64_t> inputs" << number << "(" << keys.size() << ");\n";
+                std::set<std::string> seen;
+                while (token_ != "}") {
+                    const auto key = ident(); expect("=");
+                    const auto it = std::find(keys.begin(),keys.end(),key);
+                    if (it == keys.end()) fail("E_INIT_UNKNOWN");
+                    if (!seen.insert(key).second) fail("E_SPAWN_OPTION_DUPLICATE");
+                    assign("inputs"+std::to_string(number)+"["+std::to_string(it-keys.begin())+"]");
+                }
+                if (seen.size() != keys.size()) fail("E_INIT_MISSING");
+                advance(); expect("}"); expect(";");
+                expect("await"); expect(name); expect("."); expect("get_ready"); expect("("); expect(")"); expect(";");
+                out << "oresforge::runtime::SupervisedScalar " << worker << "(" << number
+                    << ",1,oresforge_actor_init,oresforge_actor_handle,inputs" << number << ",16);\n"
+                    << "inputs" << number << ".clear();\n";
+            } else {
+                const auto name = ident();
+                if (!children.count(name)) fail("E_ACTOR_REF");
+                expect("."); expect("send"); expect("(");
+                const auto value = operand();
+                expect(")"); expect(";");
+                out << "try { auto reply = " << children.at(name) << ".deliver(" << value
+                    << "); std::cout << reply << '\\n'; } catch(const std::overflow_error&) { if (!"
+                    << children.at(name) << ".ready()) throw; }\n";
+            }
+        }
+        if (children.empty()) fail("E_INIT_MISSING");
+        advance(); expect(";"); expect("}");
+        return out.str()+"return 0;\n}\n";
     }
 
     Plan parse() {
@@ -257,7 +336,9 @@ public:
             expect(message); expect("."); expect("value"); expect(";"); expect("return"); projection(); expect(";"); expect("}");
         }
         expect(")"); if (token_ == ";") advance();
-        expect("end"); expect("end"); if (!token_.empty()) fail("trailing actor source");
+        expect("end"); expect("end");
+        if (!keys.empty() && token_ == "pub") plan.caller = parse_caller(actor,keys);
+        if (!token_.empty()) fail("trailing actor source");
         plan.subtract = subtract;
         plan.scope = read ? Scope::read : Scope::write;
         return plan;
@@ -338,7 +419,7 @@ static std::string emit_plan(Parser::Plan plan) {
               "    if (!frames.poisoned()) frames.pop(token, frame);\n"
               "    throw;\n"
               "  }\n}\n";
-    return output.str();
+    return output.str()+plan.caller;
 }
 
 std::string emit_cxx(std::string_view source) {
