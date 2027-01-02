@@ -1,8 +1,8 @@
 {
   "version": 1,
   "upstream": {
-    "commit": "f52d6a5dbbf2813046fe6df86324a36fbdd7def6",
-    "tree": "4e09bffb5c4f34c558caa6e2b3be2e5cc0ace302"
+    "commit": "117434497c7410db6d7dd420029e76ea0de691b3",
+    "tree": "1dac406ac8a5f493edef3d4365802792cd8b4446"
   },
   "units": [
     {
@@ -112,6 +112,12 @@
       "output": "stdlib/core/convert.atto",
       "source_sha256": "c7f6ac8a6daa828bfc301b3d5aaf91655503b96b636403518d5a77ba487ad38e",
       "output_sha256": "c7f6ac8a6daa828bfc301b3d5aaf91655503b96b636403518d5a77ba487ad38e"
+    },
+    {
+      "source": "stdlib/core/counter_math.atto",
+      "output": "stdlib/core/counter_math.atto",
+      "source_sha256": "cc9233830cfd37233de2db34104e47cd265de8493b59a1eb7aca00aebf03fad7",
+      "output_sha256": "cc9233830cfd37233de2db34104e47cd265de8493b59a1eb7aca00aebf03fad7"
     },
     {
       "source": "stdlib/core/error.atto",
@@ -254,8 +260,8 @@
     {
       "source": "stdlib/std/env.atto",
       "output": "stdlib/env.atto",
-      "source_sha256": "6328164ac785a5e849277cd567b6f69d8b83072f464efdb2f461efa608129728",
-      "output_sha256": "6328164ac785a5e849277cd567b6f69d8b83072f464efdb2f461efa608129728"
+      "source_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf",
+      "output_sha256": "de616a32d874c92ffb2f85e1974238ffe9154373f81d63510132d15562e989bf"
     },
     {
       "source": "stdlib/std/fs_api_policy.atto",
@@ -310,6 +316,12 @@
       "output": "stdlib/std/reactive.atto",
       "source_sha256": "4d83980485906ef881d8908a9f3221f1b4ab14c0df3348242381b36ff2e1cf4e",
       "output_sha256": "4d83980485906ef881d8908a9f3221f1b4ab14c0df3348242381b36ff2e1cf4e"
+    },
+    {
+      "source": "stdlib/std/sharded_counter.atto",
+      "output": "stdlib/std/sharded_counter.atto",
+      "source_sha256": "4d421ffcb13b456e9973a148467cdf57622062c134007bfad9543451f58b96eb",
+      "output_sha256": "4d421ffcb13b456e9973a148467cdf57622062c134007bfad9543451f58b96eb"
     },
     {
       "source": "stdlib/std/test_assert.atto",

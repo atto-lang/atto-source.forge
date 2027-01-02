@@ -139,6 +139,14 @@ This establishes **native host-model behavior only**, not Forge guest IR lowerin
 are in atto-source.rs#344, atto-borrow-checker.rs#43, atto-spec#92,
 and atto-platform-conformance#76.
 
+## Native sharded counter programs
+
+On native Unix builds with Rust 1.88 or newer, `oresforge emit-counter-rust-v1`
+emits a checked counter guest as Rust source. Compile it with `rustc` and the
+build's `libforge_counter_runtime.rlib` to run it as a standalone executable.
+The [sharded counter guide](docs/SHARDED_COUNTER.md) covers the supported
+imports, build commands, worker selection and guest tests.
+
 ## Restricted native scalar compiled guest (stage 0)
 
 The `forge_scalar` AOT emitter accepts nested and fallthrough

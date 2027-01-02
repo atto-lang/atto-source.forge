@@ -31,6 +31,9 @@
 #include <stdexcept>
 #include <string>
 #include <sstream>
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+extern "C" int forge_counter_command(const char*, std::size_t, std::uint8_t);
+#endif
 namespace {
 std::string read_file(const char* path) {
   return read_regular_source(path, 1024u * 1024u,
@@ -217,15 +220,32 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    // Check the actual stage-0 scalar guest without publishing a result.
-    if (argc==3 && std::string_view(argv[1])=="check") {
-      check_source(read_file(argv[2]));
-      return 0;
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+    if (argc>1 && std::string_view(argv[1])=="emit-counter-rust-v1") {
+      if (argc!=3 || !std::string_view(argv[2]).ends_with(".atto"))
+        throw std::runtime_error("usage: oresforge emit-counter-rust-v1 <file.atto>");
+      const auto source=read_regular_source(argv[2],262144,"counter source exceeds limit");
+      const int status=forge_counter_command(source.data(),source.size(),3);
+      if (!status) throw std::runtime_error("expected a hosted counter program");
+      return status==1 ? 0 : 1;
     }
+#endif
     if ((argc>=3 && std::string_view(argv[1])=="run") ||
-        (argc==3 && std::string_view(argv[1])=="ir")) {
+        (argc==3 && (std::string_view(argv[1])=="ir" || std::string_view(argv[1])=="check"))) {
       const auto source=read_file(argv[2]);
-      const bool run=std::string_view(argv[1])=="run";
+      const auto mode=std::string_view(argv[1]);
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+      if (argc==3 && std::string_view(argv[2]).ends_with(".atto") &&
+          (source.find("counter_math")!=std::string::npos || source.find("sharded_counter")!=std::string::npos)) {
+        const int status=forge_counter_command(source.data(),source.size(),mode=="check" ? 0 : mode=="ir" ? 1 : 2);
+        if (status!=0) return status==1 ? 0 : 1;
+      }
+#endif
+      if (mode=="check") {
+        check_source(source);
+        return 0;
+      }
+      const bool run=mode=="run";
       if (run && ProgramParser::starts_machine(source)) {
         const auto module=oresforge::lower_machine_v1(source);
         std::cout<<oresforge::calls::interpret(module,call_arguments(argc,argv))<<'\n';
