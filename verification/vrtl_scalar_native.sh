@@ -28,13 +28,13 @@ printf '\n%s\n' 'pub fnc main(): int { return restart_budget_fixture(); }' >> "$
 cat > "$work/guarded_update.atto" <<'ATTO'
 fnc choose(bool enabled): int {
   let int value = 10;
-  if enabled then set value = value + 2; fi
+  if enabled then set value <- value + 2; fi
   if value eq 12 then value = value + 30; fi
   return value;
 }
 fnc lazy(int x): int {
   let int value = 42;
-  if x neq 0 then set value = 9223372036854775807 + x; fi
+  if x neq 0 then set value <- 9223372036854775807 + x; fi
   return value;
 }
 pub fnc main(): int {
@@ -69,9 +69,9 @@ for name in compute dsp dsp_const_set guarded_update clock restart; do
 done
 test "$failures" = 0
 for body in \
-  'const value = 1; if true then set value = 42; fi return value;' \
-  'let int value = 1; if true then set value = false; fi return value;' \
-  'if true then set missing = 42; fi return 42;' \
+  'const value = 1; if true then set value <- 42; fi return value;' \
+  'let int value = 1; if true then set value <- false; fi return value;' \
+  'if true then set missing <- 42; fi return 42;' \
   'let int value = 1; value = 42; return value;'; do
   printf 'pub fnc main(): int { %s }\n' "$body" > "$work/reject.atto"
   status=0

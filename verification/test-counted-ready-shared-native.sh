@@ -6,7 +6,7 @@ compiler="$(realpath "$1")"
 corpus="$(realpath "$2")"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-test "$(git hash-object shared/oreslang/backend/CountedReadyGuest.hpp)" = 5f99e184ab71eb8eb3022d16bbcc04d1843ba335
+test "$(git hash-object shared/oreslang/backend/CountedReadyGuest.hpp)" = 12a5139d8fe8f58874b629e08023caa2d5f7ae44
 test "$(git hash-object shared/oreslang/runtime/NativeCountedI64Cursor.hpp)" = 3a1b3ff4cf235b721edf9dc64c1af411a94a74ee
 test "$(git hash-object shared/oreslang/runtime/NativeSelectArbiter.hpp)" = 2d85351e66e55aae19eb5e6a08a434643c2dc4e0
 # Pin the channel and future revisions that retire captured callbacks outside
@@ -28,7 +28,7 @@ for c in cases:
     raw=(root/c['path']).read_bytes()
     assert hashlib.sha1(b'blob '+str(len(raw)).encode()+b'\0'+raw).hexdigest()==c['gitBlobSha1']
 PY
-for name in counted-three counted-zero counted-one counted-alias counted-dynamic counted-dynamic-zero counted-mixed-future-alias counted-multi-channel-fair counted-mixed-zero counted-distinct-alias-projection; do
+for name in counted-three counted-zero counted-one counted-alias counted-dynamic-zero counted-mixed-future-alias counted-multi-channel-fair counted-mixed-zero counted-distinct-alias-projection; do
   "$compiler" --counted-ready-v1 "$corpus/$name.atto" > "$work/guest.cpp"
   c++ -std=c++17 -O2 -pthread -I shared -S "$work/guest.cpp" -o "$work/guest.s"
   c++ -pthread "$work/guest.s" -o "$work/guest"
@@ -82,6 +82,21 @@ for body in \
   if "$compiler" --counted-ready-v1 "$work/bad.atto" > "$work/denial" 2> "$work/err"; then exit 1; fi
   test ! -s "$work/denial"; grep -F E_COUNTED_READY_PROFILE "$work/err"
   echo FORGE_SHARED_AFFINE_REJECT_PASS
+done
+# A variable changes with `set name <- value`; the old forms with `=` are refused.
+# The count is read when the select starts. The shared program counted-dynamic checks
+# the same, but its recorded text still has `count = 1`.
+before='suspends fnc main(): int { const Channel<int> a = Channel.new<int>(1); writech a, 20; let int more = 0; '
+after='const Future<Array<int>> pending = select<int>(more) { when readch a: int n -> { return n; } }; set more <- 22; const Array[int] values = await pending; return values[0] + more; }'
+printf '%s%s%s\n' "$before" 'set more <- 1; ' "$after" > "$work/write.atto"
+"$compiler" --counted-ready-v1 "$work/write.atto" > "$work/guest.cpp"
+c++ -std=c++17 -O2 -pthread -I shared "$work/guest.cpp" -o "$work/guest"
+test "$("$work/guest")" = 42
+echo "FORGE_SHARED_GUEST_PASS arrow-write"
+for write in 'more = 1; ' 'set more = 1; '; do
+  printf '%s%s%s\n' "$before" "$write" "$after" > "$work/write.atto"
+  if "$compiler" --counted-ready-v1 "$work/write.atto" > "$work/denial" 2> "$work/err"; then exit 1; fi
+  grep -F 'E_ASSIGN_NEEDS_ARROW: write `set more <- value`' "$work/err"
 done
 # Canonical raw Future retains concrete scalar/array types and affine ownership.
 prefix='suspends fnc main(): int { const Channel<int> a = Channel.new<int>(1); writech a, 20; '

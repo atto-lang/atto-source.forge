@@ -53,16 +53,16 @@ int main() {
   }
 
   // Explicit task-local rebinding: checked independently of NDEBUG.
-  for(const auto* body:{"let int x=1;set x=42;return x;",
-      "let int x=20;val int old=x;set x=22;return old+x;",
+  for(const auto* body:{"let int x=1;set x<-42;return x;",
+      "let int x=20;val int old=x;set x<-22;return old+x;",
       "let int x=40;set x <- sync task {let int y=x;set y <- y+1;return y;};return x+1;"}){
     const auto result=evaluate_source(program(std::string("sync task {")+body+"}"));
     if(!result.ok()||result.value!=42)return 1;
   }
   for(const auto* body:{"let int x=1;x=42;return x;",
-      "val int x=1;set x=42;return x;",
+      "val int x=1;set x<-42;return x;",
       "let int x=1;return sync task {set x <- 42;return x;};",
-      "let int x=1;set! x=42;return x;","set x=42;return x;"}){
+      "let int x=1;set! x=42;return x;","set x<-42;return x;"}){
     if(parse_source(program(std::string("sync task {")+body+"}")).ok())return 1;
   }
   if(evaluate_source(program("sync task {let int x=0;set x <- Integer.div_trunc(1,0);set x <- 9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
@@ -94,9 +94,9 @@ int main() {
   }
   for (const auto* invalid : {"const x as bool=42;", "const int x;",
       "const int x=1;const x as int=42;",
-      "val mut int x=1;x=42;",
-      "val mut mut int x=42;", "val mut int x=42;x=1;",
-      "const mut int x=1;x=42;", "int x=1;x=42;"}) {
+      "val mut int x=1;set x<-42;",
+      "val mut mut int x=42;", "val mut int x=42;set x<-1;",
+      "const mut int x=1;set x<-42;", "int x=1;set x<-42;"}) {
     const auto input=std::string("fnc main():int{")+invalid+"return x;}";
     assert(!parse_source(input).ok());
   }

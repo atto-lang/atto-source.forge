@@ -189,7 +189,7 @@ with tempfile.TemporaryDirectory() as directory:
         need(r.returncode!=0 and not r.stdout,"invalid conditional admitted")
     print("FORGE_TYPED_BRANCH_CFG_PASS cases=2 negatives=4")
     for flag in ("true","false"):
-        src=("fnc pick(bool enabled,int a,int b): int { let int x = a; if enabled then set x = b; fi return x; }\n"
+        src=("fnc pick(bool enabled,int a,int b): int { let int x = a; if enabled then set x <- b; fi return x; }\n"
              "fnc main(): int { return pick("+flag+",42,7); }\n")
         r=run(src,"src/typed_versions.atto")
         need(r.returncode==0 and not r.stderr,r.stderr)

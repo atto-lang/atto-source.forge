@@ -33,14 +33,14 @@ ACCEPTED = [
     ("void-forward", main("hi(); return 42;") + "fnc hi(): void {}\n", 42),
     ("void-named-arguments", "fnc hi(int a, bool b): void {}\n" + main("hi(b: true, a: 1); return 42;"), 42),
     ("void-trailing-local", "fnc hi(int a): void { val n = a + 1; }\n" + main("hi(1); return 42;"), 42),
-    ("void-trailing-set", "fnc hi(int a): void { let int n = a; set n = n + 1; }\n" + main("hi(1); return 42;"), 42),
+    ("void-trailing-set", "fnc hi(int a): void { let int n = a; set n <- n + 1; }\n" + main("hi(1); return 42;"), 42),
     ("void-empty-branch", "fnc hi(bool b): void { if b { } else { return; } }\n" + main("hi(true); return 42;"), 42),
     ("void-trailing-guard", "fnc hi(bool b): void { guard b else return; end }\n" + main("hi(false); return 42;"), 42),
     ("void-calls-void", "fnc a(): void {}\nfnc b(): void { a(); a(); }\n" + main("b(); return 42;"), 42),
     ("drop-int", "fnc f(int a): int { return a; }\n" + main("f(7); return 42;"), 42),
     ("drop-bool", "fnc f(int a): bool { return a == 7; }\n" + main("f(7); return 42;"), 42),
     ("between-locals", "fnc hi(int a): void {}\n" + main("val a = 40; hi(a); val b = 2; hi(b); return a + b;"), 42),
-    ("between-updates", "fnc hi(int a): void {}\n" + main("let int a = 40; hi(a); set a = a + 2; hi(a); return a;"), 42),
+    ("between-updates", "fnc hi(int a): void {}\n" + main("let int a = 40; hi(a); set a <- a + 2; hi(a); return a;"), 42),
     ("call-in-branch", "fnc hi(int a): void {}\nfnc f(bool b): int { if b { hi(1); } else { hi(2); return 7; } return 42; }\n"
      + main("return f(true);"), 42),
     ("call-in-branch-else", "fnc hi(int a): void {}\nfnc f(bool b): int { if b { hi(1); } else { hi(2); return 42; } return 7; }\n"
