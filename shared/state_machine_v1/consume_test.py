@@ -150,7 +150,65 @@ for marker in ("return","^"):
 positive.append((join.replace(card,"take! pending;").replace(cash,"take! pending;").replace(
     "const shipped", "const real = Order.pay_card(take! paid, card); const shipped").replace(
     "ship(take! paid)", "ship(take! real)"),0))
+sequential=Path(__file__).with_name("sequential.atto").read_text(encoding="utf-8")
+express="Order.express(take! paid, cash);"
+regular="Order.regular(take! paid, decision);"
+first_exit="const x = "+card+" const y = Order.express(take! x, cash); const z = Order.ship(take! y); return z.tag;"
+second_exit="const y = "+express+" const z = Order.ship(take! y); ^ z.tag;"
+receipt_slot=lambda r:r[0] if not r[1] else r[2]
+positive.extend([
+    (sequential,receipt_slot),
+    (sequential.replace("shipped.receipt","shipped.tag"),lambda r:r[2] if not r[0] else r[1]),
+    (sequential.replace(express,"const tmp = "+express+" take! tmp;"),receipt_slot),
+    (sequential.replace(card,first_exit),2),
+    (sequential.replace(express,second_exit),lambda r:r[2] if not r[0] else receipt_slot(r)),
+])
+def join_chain(count):
+    prev="paid"
+    lines=[]
+    for i in range(count):
+        lines.append(f"const j{i} = if cash eq 0 then take! {prev}; else take! {prev}; fi;")
+        prev=f"j{i}"
+    return join.replace("const shipped"," ".join(lines)+" const shipped").replace(
+        "ship(take! paid)",f"ship(take! {prev})")
+positive.append((join_chain(5),receipt_slot))
+
+def after_join(sample):
+    return sample.replace("    const attempt =", """    const ready = if cart eq 0 then
+        take! pending;
+    else
+        take! pending;
+    fi;
+    const attempt =""").replace(
+        "Order.pay(take! pending,", "Order.pay(take! ready,")
+checked_join=after_join(result)
+direct_join=checked_join.replace("const attempt = Order.pay(take! ready, receipt);\n    return match take! attempt",
+                                 "return match Order.pay(take! ready, receipt)")
+positive.extend([
+    (checked_join,lambda r:r[0] if r[1] else r[1]),
+    (direct_join,lambda r:r[0] if r[1] else r[1]),
+    (sequential.replace("return shipped","return ^ return shipped"),receipt_slot),
+    (sequential.replace("    const shipped = Order.ship(take! packed);\n    return shipped.receipt;",
+        """    const chosen = if cash eq 0 then
+        const a = Order.ship(take! packed); a.tag;
+    else
+        const b = Order.ship(take! packed); b.receipt;
+    fi;
+    return chosen;"""),lambda r:receipt_slot(r) if r[2] else (r[2] if not r[0] else r[1])),
+])
+
 def invalid_sources():
+    yield checked_join.replace("take! original","take! ready"),"MOVED"
+    yield direct_join.replace("take! ready","take! pending"),"MOVED"
+    yield join_chain(6),"LIMIT"
+    yield sequential.replace(express,"take! paid;"),"JOIN_STATE"
+    yield sequential.replace(express,second_exit.replace("^ ","")),"JOIN_KIND"
+    yield sequential.replace("take! packed","take! paid"),"MOVED"
+    yield sequential.replace(regular,regular.replace("paid","pending")),"MOVED"
+    yield sequential.replace(regular,regular.replace("take! ","")),"MISSING_TAKE"
+    yield sequential.replace("const packed","const paid"),"DUPLICATE_BINDING"
+    yield sequential.replace(express,"const tmp = "+express+" take! tmp;").replace(
+        "take! packed","take! tmp"),"UNKNOWN_OWNER"
     yield join.replace(card,"take! pending;"),"JOIN_STATE"
     yield join.replace(cash,"take! pending;"),"JOIN_STATE"
     yield join.replace(card,early.replace("return ","")),"JOIN_KIND"
@@ -394,12 +452,22 @@ def require(ok,reason):
     if not ok:
         raise RuntimeError(reason)
 
-def main(compiler,root):
+def main(compiler,root,ordinary=False):
     src = root/"test.atto"
     def call(*args):
         return subprocess.run([compiler,*args],capture_output=True,timeout=10)
-    emit = ("emit-machine-asm-v1","x86_64",src)
-    run = ("run-machine-v1",src)
+    emit = ("emit-asm" if ordinary else "emit-machine-asm-v1","x86_64",src)
+    run = ("run" if ordinary else "run-machine-v1",src)
+    if ordinary:
+        src.write_text("// define state_machine Fake as\npub fnc main(): int { return 42; }")
+        r=call("run",src)
+        require((r.returncode,r.stdout,r.stderr)==(0,b"42\n",b""),r)
+        require(call("run",src,"1").returncode!=0,"extra scalar arguments")
+        src.write_text("// header\n"+sequential)
+        require(call("--permission-check=runtime","--check",src).returncode==0,"transport")
+        for args in [("1","2"),("1","2","3x"),("1","2","9223372036854775808")]:
+            r=call(*run,*args)
+            require(r.returncode!=0 and not r.stdout,r)
     driver = root/"driver.c"
     driver.write_text("""#include <stdint.h>
 #include <stdio.h>
@@ -413,6 +481,9 @@ int main(int n,char** v){
 """)
     for source,slot in positive:
         src.write_text(source)
+        if ordinary:
+            r=call("check",src)
+            require((r.returncode,r.stdout,r.stderr)==(0,b"",b""),r)
         r=call(*emit)
         require(r.returncode==0 and not r.stderr and r.stdout,r.stderr)
         asm=root/"guest.s"
@@ -425,12 +496,15 @@ int main(int n,char** v){
                 require((result.returncode,result.stdout,result.stderr)==(0,f"{expected(values,slot)}\n".encode(),b""),result)
     for invalid,code in invalid_sources():
         src.write_text(invalid)
-        for args in (emit,(*run,"1","2","3")):
+        for args in [emit,(*run,"1","2","3")] + ([("check",src)] if ordinary else []):
             r=call(*args)
             require(r.returncode==1 and not r.stdout and
                     ("E_SM_"+code+" at byte ").encode() in r.stderr,(code,r))
-    print(f"{len(positive)*len(inputs)} interpreter/native pairs, {len(list(invalid_sources()))} semantic negatives on both paths")
+    print(run[0],len(positive)*len(inputs),"interpreter/native pairs,",
+          len(list(invalid_sources())),"semantic negatives")
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
-        main(str(Path(sys.argv[1]).resolve(strict=True)),Path(tmp))
+        compiler=str(Path(sys.argv[1]).resolve(strict=True))
+        main(compiler,Path(tmp))
+        main(compiler,Path(tmp),ordinary=True)
