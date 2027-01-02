@@ -51,6 +51,7 @@ enum class ParseError {
   protocol_illegal_message_state,
   protocol_runtime_unsupported,
   implicit_widening,
+  implicit_narrowing,
   int_division
 };
 // Stable sanitized diagnostics; never echo user source bytes.
@@ -124,12 +125,14 @@ enum class ParseError {
     case ParseError::refinement_cast: return "E_REFINEMENT_CAST";
     case ParseError::i32_range: return "E_I32_RANGE";
     case ParseError::implicit_widening: return "E_IMPLICIT_WIDENING";
+    case ParseError::implicit_narrowing: return "E_IMPLICIT_NARROWING";
     case ParseError::int_division: return "E_INT_DIVISION";
   }
   return "E_PARSE_UNKNOWN";
 }
 // Fixed advice for codes whose name alone does not tell the author what to write.
 [[nodiscard]] constexpr std::string_view parse_error_advice(ParseError error) noexcept {
+  if (error == ParseError::implicit_narrowing) return "an int becomes an i32 only where that is written, as in `value as i32`";
   return error == ParseError::int_division ? std::string_view(int_division_reason) : std::string_view{};
 }
 
@@ -733,6 +736,16 @@ class Parser {
     ranges_[n].width=Width::i64;
     return n;
   }
+  // A written conversion to i32. It is checked when it runs; a literal that
+  // does not fit is refused here.
+  [[nodiscard]] std::optional<std::size_t> i32_cast(std::size_t n) {
+    if (!dimensionless(n)) { fail(ParseError::unit_erasure); return std::nullopt; }
+    const auto& range=ranges_[n];
+    if (range.width==Width::i32) return n;
+    if (range.width==Width::literal&&!range.within(i32_lo,i32_hi)) { fail(ParseError::i32_range); return std::nullopt; }
+    if (strict_&&!range.within(i32_lo,i32_hi)) { fail(ParseError::verify_unproven); return std::nullopt; }
+    return append(Node{Op::narrow,n,0,0});
+  }
   [[nodiscard]] const Token& current() const { return tokens_[pos_]; }
   // Keep angle tokens separate in the lexer: nested type closers and
   // unit/cast delimiters retain their existing grammar. Only recognize
@@ -881,9 +894,8 @@ class Parser {
     if (!result) return std::nullopt;
     while (name("as")) {
       if(take(Kind::question)){fail(ParseError::refinement_cast);return std::nullopt;}
-      if (current().kind == Kind::name && (text() == "int" || text() == "i64")) {
-        if (!cast_target()) return std::nullopt;
-        result=int_cast(*result);
+      if (const auto width=cast_target()) {
+        result=integer_cast(*result,*width);
         if (!result) return std::nullopt;
       } else if (const auto* r=refinement_target()) {
         ++pos_;result=checked_refinement(*result,*r);
@@ -892,13 +904,15 @@ class Parser {
     }
     return result;
   }
-  // All admitted expressions are signed i64. These casts validate the
-  // carrier and preserve the existing node, including checked arithmetic.
-  // Reject every other carrier and unit; no unchecked erasure.
-  [[nodiscard]] bool cast_target() {
-    if (name("int") || name("i64")) return true;
-    fail(ParseError::syntax);
-    return false;
+  // The integer type a cast names, if it names one. Every other carrier and
+  // unit is rejected by the caller; no unchecked erasure.
+  [[nodiscard]] std::optional<Width> cast_target() {
+    if (name("int") || name("i64")) return Width::i64;
+    if (name("i32")) return Width::i32;
+    return std::nullopt;
+  }
+  [[nodiscard]] std::optional<std::size_t> integer_cast(std::size_t n, Width width) {
+    return width==Width::i32?i32_cast(n):int_cast(n);
   }
   [[nodiscard]] std::optional<std::size_t> postfix(std::optional<std::size_t> result, bool compact = false, bool conversion = false) {
     if (!result) return std::nullopt;
@@ -923,9 +937,8 @@ class Parser {
         conversion=false;compact=false;continue;
       }
       if (!take(Kind::lt)) { fail(ParseError::syntax); return std::nullopt; }
-      if (cast && current().kind == Kind::name && (text() == "int" || text() == "i64")) {
-        if (!cast_target()) return std::nullopt;
-        result=int_cast(*result);
+      if (const auto width=cast?cast_target():std::nullopt) {
+        result=integer_cast(*result,*width);
         if (!result) return std::nullopt;
       } else if (const auto* r=cast?refinement_target():nullptr) {
         ++pos_;result=checked_refinement(*result,*r);
@@ -1281,12 +1294,13 @@ class Parser {
         if (!operand) return std::nullopt;
         return checked_refinement(*operand,*r);
       }
-      if (!cast_target() || !take(Kind::gt)) {
+      const auto width = cast_target();
+      if (!width || !take(Kind::gt)) {
         fail(ParseError::syntax); return std::nullopt;
       }
       auto operand = unary(depth + 1);
       if (!operand) return std::nullopt;
-      return int_cast(*operand);
+      return integer_cast(*operand,*width);
     }
     // Restricted synchronous task expression: the same scalar DAG and
     // caller, no independent task identity, allocation or suspension.
@@ -1750,6 +1764,8 @@ class Parser {
     if(dims_[n]!=want.dim){fail(ParseError::unit_dimension);return false;}
     if(scales_[n]!=want.scale){fail(ParseError::unit_scale);return false;}
     if(want.width==Width::i64&&!not_widened(n))return false;
+    // Not even when the value is known to fit.
+    if(want.width==Width::i32&&ranges_[n].width==Width::i64){fail(ParseError::implicit_narrowing);return false;}
     if(!ranges_[n].within(want.lo,want.hi)){fail(category);return false;}
     return true;
   }
