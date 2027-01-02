@@ -141,6 +141,7 @@ struct Parsed {
   std::size_t root = 0;
   ParseError error = ParseError::none;
   std::size_t error_offset = 0;
+  std::size_t error_length = 0; // Bytes, zero for a point diagnostic.
   // Named entries open a scope. Empty entries close the innermost scope.
   // Remaining scopes close with the terminal scalar result or checked error.
   std::vector<std::optional<std::string>> trace_steps;
@@ -3579,6 +3580,7 @@ public:
                       ? ParseError::unsafe_unsupported : lexed.error == LexError::removed_rt_fail
                           ? ParseError::removed_rt_fail : ParseError::lexical;
       out_.error_offset = lexed.error_offset;
+      out_.error_length = lexed.error_length;
       return;
     }
     // The scalar lane has no host output authority or bounded stdout runtime.
