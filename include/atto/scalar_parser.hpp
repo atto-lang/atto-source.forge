@@ -52,7 +52,8 @@ enum class ParseError {
   protocol_runtime_unsupported,
   implicit_widening,
   implicit_narrowing,
-  int_division
+  int_division,
+  assign_needs_arrow
 };
 // Stable sanitized diagnostics; never echo user source bytes.
 [[nodiscard]] constexpr std::string_view parse_error_name(ParseError error) noexcept {
@@ -73,6 +74,7 @@ enum class ParseError {
     case ParseError::duplicate_local: return "E_DUPLICATE_LOCAL";
     case ParseError::immutable_reassignment: return "E_IMMUTABLE";
     case ParseError::self_move: return "E_SELF_MOVE";
+    case ParseError::assign_needs_arrow: return "E_ASSIGN_NEEDS_ARROW";
     case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
@@ -1337,6 +1339,8 @@ class Parser {
             }
             local = text();
             ++pos_;
+          } else if (refuse_equals()) {
+            return std::nullopt;
           } else if (name("set")) {
             // Spec #307: only explicit rebind of a task-owned mutable local.
             // Never search an enclosing task for a writable destination.
@@ -1352,9 +1356,6 @@ class Parser {
             if (!target) { fail(ParseError::task_unsupported); return std::nullopt; }
             ++pos_;
             update=take(Kind::left_arrow);
-          } else if(current().kind==Kind::name&&pos_+1<tokens_.size()&&
-                    tokens_[pos_+1].kind==Kind::equals){
-            fail(ParseError::task_unsupported);return std::nullopt;
           } else break;
           if (initializers.size()>=64) { fail(ParseError::task_unsupported); return std::nullopt; }
           if (!update && !take(Kind::equals)) { fail(ParseError::syntax); return std::nullopt; }
@@ -2176,11 +2177,17 @@ class Parser {
   }
   using MutableTypes=std::vector<std::pair<std::string_view,Refinement>>;
   using ContinueBranch=std::function<std::optional<std::size_t>(int)>;
-  // Skips the start of an update, `set name <-` or the older `name =`, and
-  // returns the name. Nothing is skipped when no update starts here.
+  // `name = value` and `set name = value`: only `set name <- value` changes a variable.
+  [[nodiscard]] bool refuse_equals(){
+    const auto at=pos_+(text()=="set"&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::name?2u:1u);
+    if(current().kind!=Kind::name||at>=tokens_.size()||tokens_[at].kind!=Kind::equals)return false;
+    fail(ParseError::assign_needs_arrow);return true;
+  }
+  // Skips the start of an update, `set name <-`, and returns the name.
+  // Nothing is skipped when no update starts here.
   [[nodiscard]] std::optional<std::string_view> strict_update(){
     if(current().kind!=Kind::name||pos_+1>=tokens_.size())return std::nullopt;
-    if(tokens_[pos_+1].kind==Kind::equals){const auto key=text();pos_+=2;return key;}
+    if(refuse_equals())return std::nullopt;
     if(text()!="set"||pos_+2>=tokens_.size()||tokens_[pos_+1].kind!=Kind::name||
        tokens_[pos_+2].kind!=Kind::left_arrow)return std::nullopt;
     ++pos_;const auto key=text();pos_+=2;return key;
@@ -2327,6 +2334,7 @@ class Parser {
       const bool immutable=ordinary_type_first||ordinary_const||val;
       const bool mut=!immutable&&name("let");
       if(!immutable&&!mut){
+        if(refuse_equals())return std::nullopt;
         if(!strict_ && (current().kind!=Kind::name || text()!="set" ||
            pos_+2>=tokens_.size() || tokens_[pos_+2].kind!=Kind::left_arrow))break;
         const auto target_offset=current().offset;

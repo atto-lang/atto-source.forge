@@ -13,6 +13,7 @@
 #include <functional>
 #include <map>
 #include <utility>
+#include <exception>
 #include <stdexcept>
 
 namespace oresforge::calls {

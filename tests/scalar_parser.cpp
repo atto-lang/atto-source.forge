@@ -71,6 +71,14 @@ int main() {
     assert(!parsed.ok()&&parsed.error==ParseError::immutable_reassignment);
     assert(parsed.error_offset==source.find("set x")+4);
   }
+  // Only `set name <- value` changes a variable.
+  for(const auto* write:{"x=42;","set x=42;"}){
+    const std::string source=std::string("fnc main():int{let x=1;")+write+"return x;}";
+    const auto parsed=parse_source(source);
+    assert(parsed.error==ParseError::assign_needs_arrow);
+    assert(parse_error_name(parsed.error)=="E_ASSIGN_NEEDS_ARROW");
+    assert(parsed.error_offset==source.find(write));
+  }
   assert(parse_source("fnc main():int{@x=1;set x< -42;return x;}").error!=ParseError::immutable_reassignment);
   assert(parse_source("fnc main():int{@x=1;set x<-;return x;}").error!=ParseError::immutable_reassignment);
   for(const auto* body:{"int @ bool x=true;return 42;",
