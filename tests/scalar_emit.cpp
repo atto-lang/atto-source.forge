@@ -99,7 +99,7 @@ int main() {
   const auto loop=parse_verified_strict_i64(
     "type Count = int where self >= 0 and self <= 42; "
     "pub fnc main() -> int { let Count x = 0; let Count y = 0; "
-    "while x < 42 { x=x+1; y=x; if x==42 { break; } } return y; }");
+    "while x < 42 { set x <- x+1; set y <- x; if x==42 { break; } } return y; }");
   assert(loop.ok()&&emit_cpp(loop));
   auto invalid=loop;
   for(auto& node:invalid.nodes)if(node.op==Op::loop_group&&!node.exits.empty()){
