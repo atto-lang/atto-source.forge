@@ -29,7 +29,7 @@ cat > "$work/guarded_update.atto" <<'ATTO'
 fnc choose(bool enabled): int {
   let int value = 10;
   if enabled then set value <- value + 2; fi
-  if value eq 12 then value = value + 30; fi
+  if value eq 12 then set value <- value + 30; fi
   return value;
 }
 fnc lazy(int x): int {
