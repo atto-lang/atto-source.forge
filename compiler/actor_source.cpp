@@ -234,19 +234,21 @@ public:
         if (!token_.empty()) fail("trailing supervised source");
         return plan;
     }
-    enum class Scope { legacy, read, write };
+    enum class Scope { read, write };
     struct Plan {std::int64_t initial; bool subtract; Scope scope;};
     Plan parse() {
         expect("define"); expect("actor");
         const auto actor = ident();
         expect("as");
-        const bool sealed = token_ == "state";
-        if (sealed) { advance(); expect("{"); }
+        if (token_ == "let" || token_ == "val" || token_ == "var")
+            fail("E_ACTOR_FIELD: an actor keeps its fields in a state block: state { let int count = 0; }");
+        expect("state"); expect("{");
         expect("let"); expect("int");
         const auto field = ident();
-        expect(":");
+        if (token_ == "=") advance(); else expect(":");
         const auto initial = literal();
-        if (sealed) { if (token_ == ";") advance(); expect("}"); }
+        if (token_ == ";") advance();
+        expect("}");
         expect("receive"); expect("(");
         if (token_ != "ActorMail") fail("receive parameter must be ActorMail<T>");
         advance(); expect("<"); expect("int"); expect(">");
@@ -254,53 +256,41 @@ public:
         if (field == "_" || message == "_" || actor == "_" || message == field)
             fail("invalid actor, field or message binding");
         expect(")"); expect("->"); expect("int"); expect("::");
-        if (sealed) {
-            expect("return");
-            // Only the lexical self receiver can qualify a sealed intrinsic.
-            if (token_ == "self") { advance(); expect("."); }
-            bool read = false;
-            if (token_ == "state_ro" || token_ == "handle_state_ro") {
-                read = true; advance(); expect("(");
-            } else if (token_ == "state_w" || token_ == "handle_state_w") {
-                advance(); expect("(");
-            } else {
-                expect("handle_state"); expect("(");
-                const auto critical_at = token_at_;
-                expect("critical");
-                if (token_ == "-") {
-                    if (token_at_ != critical_at + 8) fail("critical mode must be adjacent");
-                    advance();
-                    if (token_at_ != critical_at + 9) fail("critical mode must be adjacent");
-                    if (token_ == "read") { read = true; advance(); }
-                    else expect("write");
-                }
+        expect("return");
+        // Only the lexical self receiver can qualify a sealed intrinsic.
+        if (token_ == "self") { advance(); expect("."); }
+        bool read = false;
+        if (token_ == "state_ro" || token_ == "handle_state_ro") {
+            read = true; advance(); expect("(");
+        } else if (token_ == "state_w" || token_ == "handle_state_w") {
+            advance(); expect("(");
+        } else {
+            expect("handle_state"); expect("(");
+            const auto critical_at = token_at_;
+            expect("critical");
+            if (token_ == "-") {
+                if (token_at_ != critical_at + 8) fail("critical mode must be adjacent");
+                advance();
+                if (token_at_ != critical_at + 9) fail("critical mode must be adjacent");
+                if (token_ == "read") { read = true; advance(); }
+                else expect("write");
             }
-            expect("|"); const auto binder = ident(); expect("|");
-            if (binder == "_" || binder == actor || binder == field || binder == message)
-                fail("state binder collides with nominal actor, field or message");
-            expect("->");
-            bool subtract = false;
-            const auto projection = [&] { expect(binder); expect("."); expect(field); };
-            if (read) { projection(); }
-            else {
-                expect("{"); projection(); expect("="); projection();
-                subtract = token_ == "-"; if (subtract) advance(); else expect("+");
-                expect(message); expect("."); expect("value"); expect(";"); expect("return"); projection(); expect(";"); expect("}");
-            }
-            expect(")"); if (token_ == ";") advance();
-            expect("end"); expect("end"); if (!token_.empty()) fail("trailing actor source");
-            return {initial, subtract, read ? Scope::read : Scope::write};
         }
-        expect(field); expect("="); expect(field);
-        const bool subtract = token_ == "-";
-        if (!subtract) expect("+"); else advance();
-        expect(message); expect("."); expect("value");
-        if (token_ == ";") advance();
-        expect("return"); expect(field);
-        if (token_ == ";") advance();
-        expect("end"); expect("end");
-        if (!token_.empty()) fail("trailing actor source");
-        return {initial, subtract, Scope::legacy};
+        expect("|"); const auto binder = ident(); expect("|");
+        if (binder == "_" || binder == actor || binder == field || binder == message)
+            fail("state binder collides with nominal actor, field or message");
+        expect("->");
+        bool subtract = false;
+        const auto projection = [&] { expect(binder); expect("."); expect(field); };
+        if (read) { projection(); }
+        else {
+            expect("{"); projection(); expect("="); projection();
+            subtract = token_ == "-"; if (subtract) advance(); else expect("+");
+            expect(message); expect("."); expect("value"); expect(";"); expect("return"); projection(); expect(";"); expect("}");
+        }
+        expect(")"); if (token_ == ";") advance();
+        expect("end"); expect("end"); if (!token_.empty()) fail("trailing actor source");
+        return {initial, subtract, read ? Scope::read : Scope::write};
     }
 };
 } // namespace
@@ -315,8 +305,7 @@ static std::string emit_plan(Parser::Plan plan) {
               "extern \"C\" void oresforge_actor_init(OresActorI64Heap* h, std::uint64_t d, std::uint64_t e, oresforge::runtime::ActorFrameStack& frames) {\n"
               "  frames.admit_bounded_callback(frames.current_turn());\n"
               "  ";
-    output << (plan.scope == Parser::Scope::legacy
-        ? "ores_actor_i64_heap_field_init_mutable" : "ores_actor_i64_heap_field_init_protected")
+    output << "ores_actor_i64_heap_field_init_protected"
            << "(h, d, e, 0, ";
     if (plan.initial == std::numeric_limits<std::int64_t>::min())
         output << "std::numeric_limits<std::int64_t>::min()";
@@ -334,63 +323,36 @@ static std::string emit_plan(Parser::Plan plan) {
               "    std::int64_t argument = 0;\n"
               "    std::memcpy(&argument, bytes.data(), sizeof(argument));\n"
               ;
-    if (plan.scope != Parser::Scope::legacy) {
-        // The scope guard drains the native heap loan on normal and exceptional
-        // exit, before the frame is popped and before the actor result escapes.
-        output << "    const auto result = [&]() -> std::int64_t {\n"
-                  "      const OresActorTurn turn{d, e};\n"
-                  "      struct Guard { OresActorI64Heap* heap; OresActorLoan loan;\n"
-                  "        ~Guard() noexcept { ores_actor_i64_heap_release(heap, loan); } };\n"
-                  "      const Guard guard{h, ";
-        output << (plan.scope == Parser::Scope::read ? "ores_actor_i64_heap_field_borrow" : "ores_actor_i64_heap_field_borrow_mut");
-        output << "(h, turn, 0)};\n"
-                  "      const auto old = ores_actor_i64_heap_loan_read(h, turn, guard.loan);\n";
-        if (plan.scope == Parser::Scope::read) {
-            output << "      (void)argument; return old;\n";
-        } else {
-            output << "      const auto max = std::numeric_limits<std::int64_t>::max();\n"
-                      "      const auto min = std::numeric_limits<std::int64_t>::min();\n";
-            if (plan.subtract) {
-                output << "      if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
-                          "        throw std::overflow_error(\"actor-local protected subtract overflow\");\n"
-                          "      const auto next = static_cast<std::int64_t>(old - argument);\n";
-            } else {
-                output << "      if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
-                          "        throw std::overflow_error(\"actor-local protected add overflow\");\n"
-                          "      const auto next = static_cast<std::int64_t>(old + argument);\n";
-            }
-            output << "      ores_actor_i64_heap_loan_write(h, turn, guard.loan, next);\n"
-                      "      return next;\n";
-        }
-        output << "    }();\n"
-                  "    frames.pop(token, frame);\n"
-                  "    return result;\n"
-                  "  } catch (...) {\n"
-                  "    if (!frames.poisoned()) frames.pop(token, frame);\n"
-                  "    throw;\n"
-                  "  }\n}\n";
-        return output.str();
-    }
-    output << "    const auto before = ores_actor_i64_heap_field_read(h, d, e, 0);\n"
-              "    std::memcpy(bytes.data(), &before, sizeof(before));\n"
-              "    frames.write(token, frame, 8, bytes);\n"
-              "    frames.read(token, frame, 8, bytes);\n"
-              "    std::int64_t old = 0;\n"
-              "    std::memcpy(&old, bytes.data(), sizeof(old));\n"
-              "    const auto max = std::numeric_limits<std::int64_t>::max();\n"
-              "    const auto min = std::numeric_limits<std::int64_t>::min();\n";
-    if (plan.subtract) {
-        output << "    if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
-                  "      throw std::overflow_error(\"actor-local i64 subtract overflow\");\n"
-                  "    const auto next = static_cast<std::int64_t>(old - argument);\n";
+    // The scope guard drains the native heap loan on normal and exceptional
+    // exit, before the frame is popped and before the actor result escapes.
+    output << "    const auto result = [&]() -> std::int64_t {\n"
+              "      const OresActorTurn turn{d, e};\n"
+              "      struct Guard { OresActorI64Heap* heap; OresActorLoan loan;\n"
+              "        ~Guard() noexcept { ores_actor_i64_heap_release(heap, loan); } };\n"
+              "      const Guard guard{h, ";
+    output << (plan.scope == Parser::Scope::read ? "ores_actor_i64_heap_field_borrow" : "ores_actor_i64_heap_field_borrow_mut");
+    output << "(h, turn, 0)};\n"
+              "      const auto old = ores_actor_i64_heap_loan_read(h, turn, guard.loan);\n";
+    if (plan.scope == Parser::Scope::read) {
+        output << "      (void)argument; return old;\n";
     } else {
-        output << "    if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
-                  "      throw std::overflow_error(\"actor-local i64 add overflow\");\n"
-                  "    const auto next = static_cast<std::int64_t>(old + argument);\n";
+        output << "      const auto max = std::numeric_limits<std::int64_t>::max();\n"
+                  "      const auto min = std::numeric_limits<std::int64_t>::min();\n";
+        if (plan.subtract) {
+            output << "      if ((argument < 0 && old > max + argument) || (argument > 0 && old < min + argument))\n"
+                      "        throw std::overflow_error(\"actor-local protected subtract overflow\");\n"
+                      "      const auto next = static_cast<std::int64_t>(old - argument);\n";
+        } else {
+            output << "      if ((argument > 0 && old > max - argument) || (argument < 0 && old < min - argument))\n"
+                      "        throw std::overflow_error(\"actor-local protected add overflow\");\n"
+                      "      const auto next = static_cast<std::int64_t>(old + argument);\n";
+        }
+        output << "      ores_actor_i64_heap_loan_write(h, turn, guard.loan, next);\n"
+                  "      return next;\n";
     }
-    output << "    ores_actor_i64_heap_field_write(h, d, e, 0, next);\n"
+    output << "    }();\n"
               "    frames.pop(token, frame);\n"
-              "    return next;\n"
+              "    return result;\n"
               "  } catch (...) {\n"
               "    if (!frames.poisoned()) frames.pop(token, frame);\n"
               "    throw;\n"

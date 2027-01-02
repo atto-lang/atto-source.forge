@@ -865,12 +865,12 @@ class Parser {
     while (tok_.text=="set" || (tok_.kind==Kind::Word &&
            std::find(fn.parameters.begin(),fn.parameters.end(),tok_.text)!=fn.parameters.end())) {
       if (!take("set") || tok_.text=="=")
-        error("E_EXPLICIT_REBIND: use set name = value");
+        error("E_EXPLICIT_REBIND: use set name <- value");
       const auto parameter=identifier();
       if (!fn.rebindable.contains(parameter))
         error("E_IMMUTABLE_REBIND: fixed or unknown parameter");
       if (fn.assignments.size()>=64) error("parameter assignment budget exceeded");
-      expect("=");
+      if (!take("<-")) expect("=");
       auto rhs=expression(0);
       expect(";");
       fn.assignments.emplace_back(parameter,std::move(rhs));

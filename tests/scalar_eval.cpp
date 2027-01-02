@@ -55,18 +55,18 @@ int main() {
   // Explicit task-local rebinding: checked independently of NDEBUG.
   for(const auto* body:{"let int x=1;set x=42;return x;",
       "let int x=20;val int old=x;set x=22;return old+x;",
-      "let int x=40;set x=sync task {let int y=x;set y=y+1;return y;};return x+1;"}){
+      "let int x=40;set x <- sync task {let int y=x;set y <- y+1;return y;};return x+1;"}){
     const auto result=evaluate_source(program(std::string("sync task {")+body+"}"));
     if(!result.ok()||result.value!=42)return 1;
   }
   for(const auto* body:{"let int x=1;x=42;return x;",
       "val int x=1;set x=42;return x;",
-      "let int x=1;return sync task {set x=42;return x;};",
+      "let int x=1;return sync task {set x <- 42;return x;};",
       "let int x=1;set! x=42;return x;","set x=42;return x;"}){
     if(parse_source(program(std::string("sync task {")+body+"}")).ok())return 1;
   }
-  if(evaluate_source(program("sync task {let int x=0;set x=Integer.div_trunc(1,0);set x=9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
-  if(evaluate_source(program("sync task {let int x=0;set x=9223372036854775807+1;set x=42;return x;}")).error!=EvalError::overflow)return 1;
+  if(evaluate_source(program("sync task {let int x=0;set x <- Integer.div_trunc(1,0);set x <- 9223372036854775807+1;return x;}")).error!=EvalError::divide_by_zero)return 1;
+  if(evaluate_source(program("sync task {let int x=0;set x <- 9223372036854775807+1;set x <- 42;return x;}")).error!=EvalError::overflow)return 1;
 
   // Ordinary fixed locals execute through the checked scalar graph.
   for (const auto* declaration : {"int x=42;", "const x=42;",
@@ -246,7 +246,7 @@ int main() {
   const auto transfer=parse_verified_strict_i64(
     "type Count = int where self >= 0 and self <= 42; "
     "pub fnc main() -> int { let Count x = 0; let Count y = 0; "
-    "while x < 42 { x=x+1; y=x; if x==42 { break; } } return y; }");
+    "while x < 42 { set x <- x+1; set y <- x; if x==42 { break; } } return y; }");
   assert(transfer.ok() && validate_ast(transfer) && evaluate(transfer).value==42);
   const auto group=std::find_if(transfer.nodes.begin(),transfer.nodes.end(),
     [](const auto& n){return n.op==Op::loop_group&&!n.exits.empty();});

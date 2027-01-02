@@ -884,6 +884,15 @@ class Parser {
     next(); return true;
   }
   void expect(std::string_view s) {if(!take(s))fail("unexpected token");}
+  // After `set name`: the arrow `<-`, or the older `=`. The arrow is two
+  // tokens here, because `a<-b` is also a comparison with a negative number.
+  void expect_update() {
+    if(take("="))return;
+    const auto less=token_.offset;
+    expect("<");
+    if(token_.offset!=less+1)fail("unexpected token");
+    expect("-");
+  }
   std::string identifier() {
     if (!name_start(token_.text)) fail("expected identifier");
     if (reserved_predicate_word(token_.text)) fail("reserved predicate word");
@@ -1487,7 +1496,7 @@ class Parser {
       const auto binding=int_locals_.find(name);
       if(binding==int_locals_.end() || !binding->second.writable)
         fail("scalar update requires a mutable int local");
-      expect("=");
+      expect_update();
       flow.expression=expr(d+1);
       require_integer(flow.expression);
       expect(";");
@@ -1577,7 +1586,7 @@ class Parser {
         const auto binding=int_locals_.find(name);
         if(binding==int_locals_.end() || !binding->second.writable)
           fail("guarded update requires a mutable int local");
-        expect("=");
+        if(explicit_set)expect_update(); else expect("=");
         const int updated=expr(d+1);
         require_integer(updated);
         expect(";");

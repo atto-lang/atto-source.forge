@@ -1018,17 +1018,17 @@ int main() {
     ensure(dump_ir(parse_source(fixed_formal))==dump_ir(parse_source(marked_formal)),
            "unused rebind permission must not create an IR copy");
     ensure(interpret(parse_source(
-      "fnc change(rebind int n):int{set n=n+1;set n=n*2;return n;} "
+      "fnc change(rebind int n):int{set n <- n+1;set n <- n*2;return n;} "
       "fnc outer(int n):int{return n+change(n);} fnc main():int{return outer(14)-2;}"))==42,
       "ordered replacements and unchanged caller parameter");
     ensure(interpret(parse_source(
-      "fnc id(rebind n:int):int{set n=n+1;return n;} fnc main():int{return id(41);}"))==42,
+      "fnc id(rebind n:int):int{set n <- n+1;return n;} fnc main():int{return id(41);}"))==42,
       "name-first rebind");
     ensure(interpret(parse_source(
       "fnc id(rebind:int):int{return rebind;} fnc main():int{return id(42);}"))==42,
       "contextual identifier remains legal");
     reject_diagnostic([] { parse_source(
-      "fnc bad(int n):int{set n=2;return n;} fnc main():int{return 42;}"); },
+      "fnc bad(int n):int{set n <- 2;return n;} fnc main():int{return 42;}"); },
       "E_IMMUTABLE_REBIND");
     reject_diagnostic([] { parse_source(
       "fnc bad(rebind int n):int{n=2;return n;} fnc main():int{return 42;}"); },
@@ -1037,10 +1037,10 @@ int main() {
       "fnc bad(rebind rebind int n):int{return n;} fnc main():int{return 42;}"); },
       "duplicate rebind marker");
     reject_diagnostic([] { parse_source(
-      "fnc bad(rebind int n):int{set n=missing(n);set n=2;return n;} fnc main():int{return 42;}"); },
+      "fnc bad(rebind int n):int{set n <- missing(n);set n <- 2;return n;} fnc main():int{return 42;}"); },
       "unknown function");
     reject_diagnostic([] { interpret(parse_source(
-      "fnc bad(rebind int n):int{set n=n+1;set n=42;return n;} "
+      "fnc bad(rebind int n):int{set n <- n+1;set n <- 42;return n;} "
       "fnc main():int{return bad(9223372036854775807);}")); }, "i64 add overflow");
 
     ensure(interpret(source("(2+3)*4"))==20,"parentheses");
