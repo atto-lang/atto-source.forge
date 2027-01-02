@@ -70,7 +70,9 @@ if(BUILD_TESTING)
   set_tests_properties(build_forge_counter_contract PROPERTIES FIXTURES_SETUP forge_counter_contract)
   add_test(NAME forge_counter_guest
     COMMAND "${CMAKE_COMMAND}" -E env "COUNTER_COMPILER=$<TARGET_FILE:oresforge>" "${counter_contract}")
-  set_tests_properties(forge_counter_guest PROPERTIES FIXTURES_REQUIRED forge_counter_contract TIMEOUT 60)
+  # This single test launches a separate CLI process for every check, IR
+  # dump and run, including the negative corpus in each of the three modes.
+  set_tests_properties(forge_counter_guest PROPERTIES FIXTURES_REQUIRED forge_counter_contract TIMEOUT 300)
   set(counter_native_test "${CMAKE_CURRENT_BINARY_DIR}/forge_counter_native_test")
   add_test(NAME build_forge_counter_native
     COMMAND "${ATTO_COUNTER_RUSTC}" --edition=2024 -Dwarnings
