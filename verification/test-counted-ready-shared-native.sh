@@ -18,7 +18,7 @@ if [ "$actual_channel" != "$expected_channel" ]; then
   exit 1
 fi
 test "$(git hash-object shared/oreslang/runtime/NativeSelectableI64Future.hpp)" = bde3640ca65e40f778cd86e4ff339c4525abb4b5
-test "$(git hash-object "$corpus/manifest.json")" = 944135b41af31963b6337ae099c76ed5e7753e3d
+test "$(git hash-object "$corpus/manifest.json")" = f4efcc2f502dfd025b9d113bf4de4b01250c3615
 python3 - "$corpus" <<'PY'
 import json,sys,pathlib,hashlib
 root=pathlib.Path(sys.argv[1])

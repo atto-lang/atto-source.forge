@@ -4,6 +4,6 @@ pub fnc main(): int {
   val Pointer<int> ptr = rt ref value;
   val answer = rt deref ptr;
   rt unref ptr;
-  value = 9;
+  set value <- 9;
   return answer;
 }
