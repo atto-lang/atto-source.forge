@@ -172,26 +172,45 @@ SupervisedScalar::SupervisedScalar(std::uint64_t id, std::size_t fields,
         ScalarActor::StartupInitializer init, ScalarActor::FramedHandler handler,
         const std::vector<std::int64_t>& values, unsigned limit)
     : id_(id), fields_(fields), init_(init), handler_(handler), remaining_(limit) {
-    if (!limit || limit > 128 || values.empty() || values.size() > 256)
+    if (!fields || fields > 4096 || !limit || limit > 128 || values.empty() || values.size() > 256)
         throw std::invalid_argument("invalid startup supervision policy");
+    committed_.resize(fields);
     snapshot_ = values;
-    replace();
+    replace(false);
 }
 
 void SupervisedScalar::release() noexcept {
-    volatile std::int64_t* ptr = snapshot_.data();
-    for (std::size_t i = 0; i < snapshot_.size(); ++i) ptr[i] = 0;
-    std::vector<std::int64_t>().swap(snapshot_);
+    for (auto* values : {&snapshot_, &committed_}) {
+        volatile std::int64_t* ptr = values->data();
+        for (std::size_t i = 0; i < values->size(); ++i) ptr[i] = 0;
+        std::vector<std::int64_t>().swap(*values);
+    }
 }
 
 SupervisedScalar::~SupervisedScalar() noexcept { release(); }
 
-void SupervisedScalar::replace() {
+// The host is the sole scheduler. Transfer only between guest turns using
+// normal scoped field loans, including when the fields are sealed.
+void SupervisedScalar::transfer(ScalarActor& actor, bool restore) {
+    auto* heap = actor.heap_;
+    auto turn = ores_actor_i64_heap_enter(heap, id_, 1);
+    for (std::size_t i = 0; i < committed_.size(); ++i) {
+        auto loan = restore ? ores_actor_i64_heap_field_borrow_mut(heap, turn, i)
+                            : ores_actor_i64_heap_field_borrow(heap, turn, i);
+        if (restore) ores_actor_i64_heap_loan_write(heap, turn, loan, committed_[i]);
+        else committed_[i] = ores_actor_i64_heap_loan_read(heap, turn, loan);
+        ores_actor_i64_heap_release(heap, loan);
+    }
+    ores_actor_i64_heap_leave(heap, turn);
+}
+
+void SupervisedScalar::replace(bool restore) {
     child_.reset();
     try {
         auto next = std::make_unique<ScalarActor>(id_, fields_, 1, init_, handler_, snapshot_);
         if (next->run_one().status != ScalarActor::Turn::Initialized)
             throw std::logic_error("startup turn missing");
+        transfer(*next, restore);
         child_ = std::move(next);
         if (!remaining_) release();
     } catch (...) {
@@ -206,11 +225,12 @@ std::int64_t SupervisedScalar::deliver(std::int64_t value) {
     try {
         auto result = child_->run_one();
         if (result.status != ScalarActor::Turn::Executed) throw std::logic_error("missing DATA");
+        if (remaining_) transfer(*child_, false);
         return result.value;
     } catch (const std::overflow_error&) {
         if (remaining_) {
             --remaining_;
-            replace();
+            replace(true);
         } else child_.reset();
         throw;
     } catch (...) {
