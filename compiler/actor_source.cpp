@@ -43,6 +43,12 @@ class Parser final {
         if (letter(static_cast<char>(c))) {
             while (next_byte_ < source_.size() &&
                    (letter(source_[next_byte_]) || digit(source_[next_byte_]))) ++next_byte_;
+            if (source_.substr(token_at_, next_byte_ - token_at_) == "stop" &&
+                next_byte_ < source_.size() && source_[next_byte_] == '!') {
+                ++next_byte_;
+                if (next_byte_ == source_.size() || !white(source_[next_byte_]))
+                    fail("expected whitespace after stop!");
+            }
         } else if (digit(static_cast<char>(c))) {
             while (next_byte_ < source_.size() && digit(source_[next_byte_])) ++next_byte_;
         } else if (c == '-' && next_byte_ < source_.size() && source_[next_byte_] == '>') {
@@ -118,7 +124,7 @@ public:
         auto name = [&]() {
             auto n = ident();
             if (n[0] == '_' || n == "cpu" || n == "gpu" || n == "quantum" ||
-                n == "task" || n == "main" || n == "ActorMail" || n == "stop" || n == "workers" || n == "serial" || n == "spawn" ||
+                n == "task" || n == "main" || n == "ActorMail" || n == "workers" || n == "serial" || n == "spawn" ||
                 n == "with" || n == "under" || n == "val" || n == "stdio" || n == "supervisor")
                 fail("reserved binding");
             return n;
@@ -218,7 +224,7 @@ public:
                 receive(first);
                 write();
             } while (token_ == first);
-            expect("stop"); expect(first); expect(";");
+            expect("stop!"); expect(first); expect(";");
         } else {
             send(first); plan.input = literal(); receive(first);
             if (siblings) { send(second); read_reply(); receive(second); }
