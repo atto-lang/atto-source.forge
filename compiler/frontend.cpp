@@ -100,19 +100,28 @@ class Parser {
     const auto reduced = "pub fnc main(): int { return " + std::to_string(scalar) + "; }";
     return Parser(reduced).parse();
   }
+#include "compiler/struct_values.inc"
+
   Program parse() {
     if (!runtime_entry_ && tok_.text=="declare") {
       next(true);
       return grouped_getter(false);
     }
-    if (!runtime_entry_ && tok_.text=="define") {
+    if (tok_.text=="define") {
       Parser probe(source_);
       probe.next();
+      const bool exported=probe.take("pub");
+      if (probe.tok_.text=="constructor" || probe.tok_.text=="mtd")
+        return StructValues(*this).parse();
       // A struct header alone is insufficient. Preserve ordinary diagnostics
       // for ungrouped declarations, including unsupported serde contracts.
       if (probe.take("struct") && probe.tok_.kind==Kind::Word) {
         probe.next();
-        if (probe.take("as") && probe.take("pub") && probe.tok_.kind==Kind::Word) {
+        if (probe.tok_.text=="{" || probe.tok_.text=="<") return StructValues(*this).parse();
+        const bool keyword=probe.take("as");
+        if (keyword && (probe.tok_.text=="end" || probe.tok_.text=="int" || probe.tok_.text=="bool"))
+          return StructValues(*this).parse();
+        if (keyword && !runtime_entry_ && !exported && probe.take("pub") && probe.tok_.kind==Kind::Word) {
           probe.next();
           if (probe.take(":") && probe.take("int") && probe.take(";") &&
               probe.take("end") && probe.tok_.text=="impl") {
@@ -203,7 +212,7 @@ class Parser {
   [[noreturn]] void error(const char* s) const {
     throw std::runtime_error(std::string(s)+" at byte "+std::to_string(tok_.offset));
   }
-  void next(bool class_header=false) {
+  void next(bool class_header=false, bool after_shape=false) {
     const auto previousToken = tok_.text;
     while (at_<source_.size()) {
       const auto c=static_cast<unsigned char>(source_[at_]);
@@ -241,7 +250,7 @@ class Parser {
     if (at_==source_.size()) { tok_={Kind::End,{},start}; return; }
     if (const auto edit=edits_.find(start); edit!=edits_.end()) {
       at_=edit->second.end;
-      if (edit->second.name.empty()) return next(class_header);
+      if (edit->second.name.empty()) return next(class_header,after_shape);
       tok_={Kind::Word,edit->second.name,start};
       return;
     }
@@ -294,7 +303,7 @@ class Parser {
         error(source_.substr(at_,2)=="¬" ? "unexpected token: invalid character" : "invalid character");
       tok_={Kind::Word,atto::forge::resolve_type_word(source_.substr(start,at_-start),
             tok_.kind==Kind::Punct && tok_.text=="."),start};
-      if (tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
+      if (!after_shape && tok_.text=="with" && source_syntax::with_update_brace_follows(source_,at_))
         error("WITH_BACKEND_UNSUPPORTED: immutable with requires typed ownership, owned layout and checked drop lowering");
       if (tok_.text=="and" || tok_.text=="or" || tok_.text=="xor")
         error("reserved logical word; use typed symbolic operators");
