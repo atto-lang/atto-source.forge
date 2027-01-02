@@ -30,6 +30,16 @@ CODES = {reason: code for code, reasons in ERRORS.items() for reason in reasons}
 
 
 def suites(root):
+    if '--expanded' in sys.argv[3:]:
+        sys.path.insert(0, str(root.resolve(strict=True)))
+        from static_overloads import expanded
+        yield 'expanded', [
+            dict(id=key, source=source.decode(), expect='reject', code=value)
+            if isinstance(value, str) else
+            dict(id=key, source=source.decode(), expect='return', result=value)
+            for key, source, value in expanded()
+        ]
+        return
     for suite, digest in SUITES.items():
         data = (root / (suite + '-v1.json')).read_bytes()
         if hashlib.sha256(data).hexdigest() != digest:
@@ -77,7 +87,7 @@ def run(driver, root):
                 result = subprocess.run([driver], input=case['source'], text=True,
                                         capture_output=True, timeout=10)
                 if case['expect'] == 'reject':
-                    code = CODES[case['reason']]
+                    code = case['code'] if 'code' in case else CODES[case['reason']]
                     if (result.returncode != 1 or result.stdout
                             or not result.stderr.startswith(code + ':')):
                         raise ValueError((case['id'], code, result.stderr))

@@ -47,14 +47,21 @@ inline std::optional<std::string> emit_durable_counter_v1(std::string_view sourc
   // For this initial profile only admit the exact cross-compiler test names;
   // do not claim general identifier/keyword parsing parity.
   if(!sequence({"define","durable","actor","Counter","as","state"}))return std::nullopt;
+  const bool block=consume("{");
+  if(block&&!sequence({"let","int"}))return std::nullopt;
   const auto field=peek();
   if(field!="count"&&field!="balance")return std::nullopt;
   ++i;
-  if(!sequence({":","int","=","0",";","receive","(","ActorMail","<","int",">"}))return std::nullopt;
+  if(block) {
+    if(!sequence({":","0",";","}"}))return std::nullopt;
+  } else if(!sequence({":","int","=","0",";"}))return std::nullopt;
+  if(!sequence({"receive","(","ActorMail","<","int",">"}))return std::nullopt;
   const auto mail=peek();
   if(mail!="mail"&&mail!="event")return std::nullopt;
   ++i;
-  if(!sequence({")","->","void","{"}))return std::nullopt;
+  if(block) {
+    if(!sequence({")",":","void","using","state",".","write","{"}))return std::nullopt;
+  } else if(!sequence({")","->","void","{"}))return std::nullopt;
   // Every actor, durable ones included, reaches its state through handle_state.
   const auto text=[&](std::size_t k){const auto t=lexed.tokens[k];return source.substr(t.offset,t.length);};
   for(std::size_t k=i;k+2<lexed.tokens.size();++k)
@@ -68,7 +75,15 @@ inline std::optional<std::string> emit_durable_counter_v1(std::string_view sourc
      guard==field||guard==mail)return std::nullopt;
   for(const std::string_view reserved:{"self","handle_state","critical","read","write","value"})
     if(guard==reserved)return std::nullopt;
-  if(!sequence({guard,"|","->","{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end"}))return std::nullopt;
+  if(!sequence({guard,"|","->","{"}))return std::nullopt;
+  if(block) {
+    if(!sequence({"set",guard,".",field}))return std::nullopt;
+    if(consume("+")) {
+      // The scalar lexer emits two tokens. Whitespace must not create +=.
+      if(!consume("=")||lexed.tokens[i-2].offset+1!=lexed.tokens[i-1].offset)return std::nullopt;
+    } else if(!sequence({"<-",guard,".",field,"+"}))return std::nullopt;
+  } else if(!sequence({guard,".",field,"=",guard,".",field,"+"}))return std::nullopt;
+  if(!sequence({mail,".","value",";","}",")",";","}","end"}))return std::nullopt;
   if(i+1!=lexed.tokens.size()||lexed.tokens[i].kind!=Kind::end)return std::nullopt;
   std::vector<unsigned char> sig;
   durable_text(sig,"atto.actor.state.schema.v1");sig.push_back(0);
