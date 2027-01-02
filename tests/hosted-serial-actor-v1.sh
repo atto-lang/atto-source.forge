@@ -3,6 +3,7 @@ set -euo pipefail
 forge=$1 cxx=$2 actor_lib=$3
 root=$(cd "$(dirname "$0")/.." && pwd -P)
 work=$(mktemp -d)
+work=$(cd "$work" && pwd -P)
 trap 'rm -rf "$work"' EXIT
 source_file=$work/guest.atto
 output=$work/guest.cpp
