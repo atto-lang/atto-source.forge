@@ -68,7 +68,13 @@ int main() {
   deny(empty+" with {constructor(int x){constructor(true);} constructor(bool b){constructor(0);}}"+main,
        "E_STRUCT_INIT:");
   deny(shape+detached+"define constructor on A(bool b){constructor(42);self.n=0;} "+run,"E_SYNTAX:");
-  deny(shape+detached+"define constructor on A(bool b){constructor(self.n);} "+run,"E_TYPE:");
+  deny(shape+detached+"define constructor on A(bool b){constructor(self.n);} "+run,"E_STRUCT_INIT:");
+  // The constructor has no completed receiver until all fields are assigned.
+  deny(shape+"define constructor on A(x: bool){self.n=self.n;} "+run,"E_STRUCT_INIT:");
+  const std::string defaults=shape+"define constructor on A(x: int, int y? ?" "?=x+2){self.n=y;} ";
+  check(defaults+"fnc main():int{const A a=A::make(40);return a.n;}",42);
+  check(defaults+"fnc main():int{const A a=A::make(9223372036854775807,7);return a.n;}",7);
+  deny(shape+"define constructor on A(x?: int ?" "?=y,y?: int ?" "?=1){self.n=x;} "+run,"E_TYPE:");
   // Even a discarded construction must execute checked arithmetic.
   auto ir=parse_source(overloaded+"(9223372036854775807);return 0;}");
   try { (void)interpret(ir); }
