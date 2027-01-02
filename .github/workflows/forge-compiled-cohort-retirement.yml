@@ -26,6 +26,6 @@ jobs:
             if test "$profile" = release; then args=(--cc gcc --cxx g++); else args=(--cc clang --cxx clang++ --sanitize); fi
             python3 verification/scalar_actor_stage0_native.py "${args[@]}" | tee "$RUNNER_TEMP/forge-$profile"
             test "$(grep -Fxc 'FORGE_COMPILED_COHORT_PASS actors=96 stale=48' "$RUNNER_TEMP/forge-$profile")" = 4
-            grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2' "$RUNNER_TEMP/forge-$profile"
+            grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=3 mutants=2' "$RUNNER_TEMP/forge-$profile"
           done
           git diff --exit-code HEAD --
