@@ -242,6 +242,11 @@ if(BUILD_TESTING AND ORESFORGE_EXPERIMENTAL_STAGE0_NATIVE_TESTS)
       sh "${CMAKE_CURRENT_SOURCE_DIR}/verification/supervised_scalar_test.sh")
   set_tests_properties(forge_supervised_scalar_v1 PROPERTIES
     TIMEOUT 300 LABELS "experimental;compiled-guest;supervised")
+  add_test(NAME forge_actor_api_v1
+    COMMAND "${CMAKE_COMMAND}" -E env "CC=${CMAKE_C_COMPILER}" "CXX=${CMAKE_CXX_COMPILER}"
+      sh "${CMAKE_CURRENT_SOURCE_DIR}/verification/actor_api_v1_test.sh")
+  set_tests_properties(forge_actor_api_v1 PROPERTIES
+    TIMEOUT 300 LABELS "experimental;compiled-guest;request-reply")
   add_test(NAME forge_stage0_compiled_native_actor
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/verification/scalar_actor_stage0_native.py"
       --cc "${CMAKE_C_COMPILER}" --cxx "${CMAKE_CXX_COMPILER}")
