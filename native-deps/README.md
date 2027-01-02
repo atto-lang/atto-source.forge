@@ -76,3 +76,14 @@ never replay a write. A deadline or broken worker stream can leave commit status
 unknown. The Linux launcher uses one 15-second budget for input, calls and
 teardown. Use sh native-deps/check-session-driver.sh for isolated driver tests
 and atto-platform-conformance/native-session-v1 for the real SQLite worker.
+
+### One-shot Bytes results
+
+Linux x86-64 regular hosts can explicitly append the quoted signature
+`'bytes->bytes'` after the source path to --native-dep-v1. This requires
+a single Bytes argument and a Bytes return. The emitter tail-calls
+atto_native_launch_buffer. Link the matching atto-source.llvm/native-deps/launch.c.
+Use the absolute ABI 1.2 lock path before the length in the guest arguments
+as documented by LLVM. The outer host must enforce a deadline and verify
+both exit status and the complete length-prefixed binary response. See
+atto-platform-conformance/native-buffer-v1. Tenant builds reject this path.

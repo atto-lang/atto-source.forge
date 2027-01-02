@@ -21,12 +21,46 @@ ERRORS = {
     'E_ARGUMENT_LABEL': ['inconsistent labels', 'unknown label'],
     'E_TYPE': ['field owner', 'argument type', 'unknown member owner',
                'uninferable type parameter', 'binding nominal identity'],
-    'E_STRUCT_INIT': ['duplicate initialization', 'missing initialization'],
+    'E_STRUCT_INIT': ['duplicate initialization', 'missing initialization', 'cyclic delegation'],
     'E_ARITY': ['field count', 'missing argument'],
     'E_SYNTAX': ['positional after named'],
     'E_AMBIGUOUS': ['ambiguous overload'],
 }
 CODES = {reason: code for code, reasons in ERRORS.items() for reason in reasons}
+
+
+def suites(root):
+    for suite, digest in SUITES.items():
+        data = (root / (suite + '-v1.json')).read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('fixture digest mismatch: ' + suite)
+        yield suite, json.loads(data)['cases']
+
+    directory = root / 'overloads'
+    data = (directory / 'manifest.tsv').read_bytes()
+    digest = hashlib.sha256(data)
+    cases = []
+    for row in data.decode().splitlines():
+        name, expected = row.split('\t')
+        if Path(name).name != name or not name.endswith('.atto'):
+            raise ValueError('bad overload fixture name')
+        source = (directory / name).read_bytes()
+        digest.update(len(source).to_bytes(4, 'big') + source)
+        case = {'id': name, 'source': source.decode()}
+        if expected == 'reject':
+            case.update(expect='reject', reason={
+                'duplicate.atto': 'duplicate constructor',
+                'tie.atto': 'ambiguous overload',
+                'method-tie.atto': 'ambiguous overload',
+                'delegate-tie.atto': 'ambiguous overload',
+                'delegate-cycle.atto': 'cyclic delegation',
+            }[name])
+        else:
+            case.update(expect='return', result=int(expected))
+        cases.append(case)
+    if digest.hexdigest() != 'ef48114afde2d9884907875e91c392f8b289ddf7c5f0b90df0a60962de75649a':
+        raise ValueError('overload fixture digest mismatch')
+    yield 'overloads', cases
 
 
 def run(driver, root):
@@ -37,12 +71,9 @@ def run(driver, root):
                         'int main(void){printf("%lld\\n",oresforge_entry());}\n')
         asm = work / 'program.s'
         binary = work / 'program'
-        for suite, digest in SUITES.items():
-            data = (root / (suite + '-v1.json')).read_bytes()
-            if hashlib.sha256(data).hexdigest() != digest:
-                raise ValueError('fixture digest mismatch: ' + suite)
+        for suite, cases in suites(root):
             passed = denied = 0
-            for case in json.loads(data)['cases']:
+            for case in cases:
                 result = subprocess.run([driver], input=case['source'], text=True,
                                         capture_output=True, timeout=10)
                 if case['expect'] == 'reject':

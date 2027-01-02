@@ -57,6 +57,18 @@ int main() {
     fnc main():int {const A a=A::make)";
   check(overloaded+"(true);return a.plus(1);}",42);
   check(overloaded+"(6);return a.plus(true);}",7);
+  const std::string detached="constructor (A)(int n): self { self.n=n; } ";
+  const std::string shape="define struct A as int n; end ";
+  const std::string run="fnc main():int{const A a=A::make(true);return a.n;}";
+  check(detached+shape+"define constructor on A with (bool n){constructor(n:42);} "+run,42);
+  deny(detached+shape+"define constructor on A with (bool b){constructor(n:42);} "+run,"E_ARGUMENT_LABEL:");
+  check(shape+detached+"define constructor on A(bool b){constructor(42);} "+run,42);
+  deny(shape+detached+"define constructor on A(int x){self.n=x;} "+run,"E_DUPLICATE:");
+  deny(empty+" with {constructor(){constructor();}}"+main,"E_STRUCT_INIT:");
+  deny(empty+" with {constructor(int x){constructor(true);} constructor(bool b){constructor(0);}}"+main,
+       "E_STRUCT_INIT:");
+  deny(shape+detached+"define constructor on A(bool b){constructor(42);self.n=0;} "+run,"E_SYNTAX:");
+  deny(shape+detached+"define constructor on A(bool b){constructor(self.n);} "+run,"E_TYPE:");
   // Even a discarded construction must execute checked arithmetic.
   auto ir=parse_source(overloaded+"(9223372036854775807);return 0;}");
   try { (void)interpret(ir); }

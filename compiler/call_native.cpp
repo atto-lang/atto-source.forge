@@ -414,8 +414,8 @@ class Parser {
       initial.push_back(matcher_literal());
       expect(";");
     }
-    auto field_ref = [&]() {
-      expect("self"); expect(".");
+    auto field_ref = [&](std::string_view receiver) {
+      expect(receiver); expect(".");
       const auto found=fields.find(name());
       if (found==fields.end()) fail("unknown field");
       return found->second;
@@ -429,21 +429,37 @@ class Parser {
         const auto member=name();
         if (fields.contains(member)) fail("field-method collision");
         expect("(");
-        const bool writes=take("mut");
-        if (derived && writes) fail("derived write unsupported");
-        if (writes) { expect("self"); expect(")"); expect("("); }
+        const bool explicit_mut=take("mut");
+        const bool written=explicit_mut || token_.text=="self" || token_.text=="this";
+        const std::string_view receiver=written && take("this") ? "this" : "self";
+        if (written) {
+          if (receiver=="self") expect("self");
+          if (!take(",")) { expect(")"); expect("("); }
+          else if (token_.text==")") fail("missing receiver parameter");
+        }
         std::vector<std::string> params;
         if (!take(")")) {
           do {
             if (params.size()+fields.size()>=kInternalArgs) fail("method parameter budget exceeded");
             expect("int");
             auto param=name();
-            if (std::find(params.begin(),params.end(),param)!=params.end())
+            if (param==receiver || std::find(params.begin(),params.end(),param)!=params.end())
               fail("duplicate parameter");
             params.push_back(param);
           } while (take(","));
           expect(")");
         }
+        expect(":");
+        const bool returns_void=take("void");
+        if (!returns_void) expect("int");
+        expect("{");
+        // The closed writer body is exactly one field assignment and return.
+        // An omitted receiver can write. Explicit (self) promises no writes.
+        const bool writes=returns_void && (token_.text=="set" || token_.text==receiver);
+        if (returns_void && !writes) fail("expected receiver field assignment");
+        if (writes && written && !explicit_mut) fail("read-only receiver");
+        if (explicit_mut && !writes) fail("unsupported non-void mutable method");
+        if (derived && writes) fail("derived write unsupported");
         const auto symbol=declaring+"."+member+"$arity"+std::to_string(params.size());
         auto [slot,inserted]=families[member].emplace(params.size(),Slot{symbol,visible,writes,std::nullopt});
         if (!inserted)
@@ -451,11 +467,10 @@ class Parser {
         function(symbol);
         current_->parameters=formals;
         current_->parameters.insert(current_->parameters.end(),params.begin(),params.end());
-        expect(":"); expect(writes?"void":"int"); expect("{");
         std::map<std::string,std::int64_t> locals;
         auto scalar = [&]() {
-          if (derived && token_.text=="self") fail("private inherited field");
-          if (token_.text=="self") return add(Kind::Parameter,static_cast<std::int64_t>(field_ref()));
+          if (derived && token_.text==receiver) fail("private inherited field");
+          if (token_.text==receiver) return add(Kind::Parameter,static_cast<std::int64_t>(field_ref(receiver)));
           const auto local=locals.find(std::string(token_.text));
           if (local!=locals.end()) { next(); return add(Kind::Constant,local->second); }
           const auto it=std::find(params.begin(),params.end(),token_.text);
@@ -467,7 +482,7 @@ class Parser {
         };
         auto atom = [&]() {
           if (writes || derived) return scalar();
-          const bool explicit_self=token_.text=="self";
+          const bool explicit_self=token_.text==receiver;
           if (!explicit_self && (token_.text.empty() || !name_start(token_.text) || peek_next()!="("))
             return scalar();
           if (explicit_self) { next(); expect("."); }
@@ -497,14 +512,18 @@ class Parser {
         };
         auto sum = [&]() {
           int value=atom();
-          for (std::size_t n=1;take("+");++n) {
+          for (std::size_t n=1;token_.text=="+" || token_.text=="-";++n) {
             if (n>=32) fail("class expression budget exceeded");
-            value=add(Kind::Add,0,{}, {value,atom()});
+            const auto op=token_.text=="+" ? Kind::Add : Kind::Sub;
+            next();
+            value=add(op,0,{}, {value,atom()});
           }
           return value;
         };
         if (writes) {
-          slot->second.write_index=field_ref(); expect("=");
+          const bool directional=take("set");
+          slot->second.write_index=field_ref(receiver);
+          if (directional) expect_update(); else expect("=");
           current_->result=sum(); expect(";"); expect("return"); expect(";");
         } else {
           // Nested blocks introduce literal locals. Keep both branches in
@@ -536,7 +555,11 @@ class Parser {
                 expect("="); expect("0"); expect(";"); expect(index); expect("<");
                 const auto count=matcher_literal();
                 if (count<1 || count>16) fail("receiver loop budget");
-                expect(";"); expect(index); expect("="); expect(index); expect("+");
+                expect(";");
+                const bool directional=take("set");
+                expect(index);
+                if (directional) expect_update(); else expect("=");
+                expect(index); expect("+");
                 expect("1"); expect(")"); expect("{");
                 const auto body=token_;
                 const auto cursor=at_;

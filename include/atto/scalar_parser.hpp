@@ -40,7 +40,7 @@ struct Node {
 inline constexpr char E_BANG_KEYWORD_WHITESPACE[] = "E_BANG_KEYWORD_WHITESPACE";
 inline constexpr char E_REMOVED_RT_FAIL[] = "E_REMOVED_RT_FAIL";
 enum class ParseError {
-  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace,
+  none, lexical, ownership_bang_unsupported, suspension_unsupported, pointer_profile, syntax, literal_out_of_range, depth_limit, node_limit, telemetry, verify_unproven, verify_unsupported, unit_name, unit_duplicate, unit_dimension, unit_scale, unit_limit, unit_erasure, unit_attachment, unit_inexact, unit_range, refinement_empty, refinement_binding, refinement_precondition, refinement_return, refinement_duplicate, refinement_postcondition, refinement_contract, refinement_export, refinement_body, refinement_call, refinement_cast, i32_range, new_required, lock_unsupported, task_unsupported, task_return_type, pair_key_type, pair_scope, pair_escape, pair_projection, pair_key_unsupported, missing_initializer, entry_scope, entry_escape, entry_projection, source_bidi, bool_operand, duplicate_local, immutable_reassignment, self_move, unbound_local, spawn_options_unsupported, stdout_profile_unsupported, io_direction_unsupported, unsupported_continuous_pipe, unsafe_unsupported, removed_rt_fail, bang_keyword_whitespace,
   protocol_cfg_unsupported,
   protocol_header_mismatch,
   protocol_state,
@@ -72,6 +72,7 @@ enum class ParseError {
     case ParseError::bool_operand: return "E_BOOL_OPERAND";
     case ParseError::duplicate_local: return "E_DUPLICATE_LOCAL";
     case ParseError::immutable_reassignment: return "E_IMMUTABLE";
+    case ParseError::self_move: return "E_SELF_MOVE";
     case ParseError::unbound_local: return "E_UNBOUND_LOCAL";
     case ParseError::ownership_bang_unsupported: return "E_OWNERSHIP_BANG_UNSUPPORTED";
     case ParseError::suspension_unsupported: return "E_SUSPENDS_UNSUPPORTED";
@@ -2312,24 +2313,8 @@ class Parser {
         if(!strict_loop(mutable_types,effects,depth+1))return std::nullopt;
         continue;
       }
-      // A complete explicit scalar replacement of a fixed binding is a
-      // semantic denial, not an unsupported statement. This does not admit
-      // any new mutable local or transfer path.
-      if(!strict_&&current().kind==Kind::name&&text()=="set"&&pos_+2<tokens_.size()&&
-         tokens_[pos_+1].kind==Kind::name&&tokens_[pos_+2].kind==Kind::left_arrow){
-        const auto& target=tokens_[pos_+1];
-        const auto key=source_.substr(target.offset,target.length);
-        if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==key;})){
-          const auto target_offset=target.offset;
-          pos_+=3;
-          auto rhs=expr(0);
-          if(!rhs||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
-          fail(ParseError::immutable_reassignment);out_.error_offset=target_offset;
-          return std::nullopt;
-        }
-      }
-      // Ordinary fixed locals share the checked val lowering. Do not
-      // expand the strict refinement or mutable SSA admission boundary.
+      // Ordinary scalar rebinding uses the same ordered SSA effects as the
+      // verified sequence. Only initialized i64 lets are writable here.
       const bool ordinary_type_first=!strict_&&current().kind==Kind::name&&text()=="int";
       const bool typed_sigil=ordinary_type_first&&pos_+1<tokens_.size()&&tokens_[pos_+1].kind==Kind::at;
       if(typed_sigil) pos_+=2;
@@ -2340,19 +2325,39 @@ class Parser {
         out_.redundant_mut_offsets.push_back(current().offset);++pos_;
       }
       const bool immutable=ordinary_type_first||ordinary_const||val;
-      const bool mut=!immutable&&strict_&&name("let");
+      const bool mut=!immutable&&name("let");
       if(!immutable&&!mut){
-        const auto updated=strict_?strict_update():std::nullopt;
+        if(!strict_ && (current().kind!=Kind::name || text()!="set" ||
+           pos_+2>=tokens_.size() || tokens_[pos_+2].kind!=Kind::left_arrow))break;
+        const auto target_offset=current().offset;
+        const auto updated=strict_update();
         if(!updated)break;
         const auto n=*updated;
         auto binding=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& x){return x.first==n;});
         auto decl=std::find_if(mutable_types.begin(),mutable_types.end(),[&](const auto& x){return x.first==n;});
-        if(binding==bindings_.end()||decl==mutable_types.end()){fail(ParseError::verify_unsupported);return std::nullopt;}
+        if(binding==bindings_.end()||decl==mutable_types.end()){
+          fail(strict_?ParseError::verify_unsupported:
+               binding==bindings_.end()?ParseError::unbound_local:ParseError::immutable_reassignment);
+          if(!strict_)out_.error_offset=tokens_[pos_-2].offset;
+          return std::nullopt;
+        }
+        // Expression parsing may grow the binding vector. Retain an index
+        // and publish the new version only once the whole RHS type-checks.
+        const auto index=static_cast<std::size_t>(binding-bindings_.begin());
+        const auto start=pos_;
         auto value=expr(0);
-        if(!value||!take(Kind::semicolon)||!compatible(*value,decl->second,ParseError::refinement_binding))return std::nullopt;
+        if(!value||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+        if(!strict_){
+          auto first=start,last=pos_-1;
+          while(first+2<last&&tokens_[first].kind==Kind::lparen&&tokens_[last-1].kind==Kind::rparen){++first;--last;}
+          if(first+1==last&&tokens_[first].kind==Kind::name&&source_.substr(tokens_[first].offset,tokens_[first].length)==n){
+            fail(ParseError::self_move);out_.error_offset=target_offset;return std::nullopt;
+          }
+        }
+        if(!compatible(*value,decl->second,ParseError::refinement_binding))return std::nullopt;
         auto version=append(Node{Op::copy,*value,0,0});if(!version)return std::nullopt;
         ranges_[*version].width=decl->second.width;
-        binding->second=*version;effects.push_back(*version);
+        bindings_[index].second=*version;effects.push_back(*version);
         continue;
       }
       if(bindings_.size()>=(strict_?32:max_ordinary_bindings)||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
@@ -2374,15 +2379,27 @@ class Parser {
       else if(take(Kind::colon)||(!strict_&&name("as"))){
         if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         want=annotation(text());++pos_;if(!want){fail(ParseError::syntax);return std::nullopt;}
-      }else if(current().kind!=Kind::equals){
+      }else if(current().kind!=Kind::equals&&!(mut&&!strict_&&current().kind==Kind::left_arrow)){
         want=annotation(n);
         if(!want||current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
         n=text();++pos_;
       }
+      if(mut&&!strict_){
+        if(!want)want=annotation("int");
+        if(want->name!="int"&&want->name!="i64"){fail(ParseError::syntax);return std::nullopt;}
+      }
       if(mut&&!want){fail(ParseError::verify_unsupported);return std::nullopt;}
       if(strict_&&current().kind==Kind::semicolon){fail(ParseError::missing_initializer);return std::nullopt;}
-      if(std::any_of(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;})){fail(ParseError::duplicate_local);return std::nullopt;}
-      if(!binding_name(n)||!take(Kind::equals)){fail(ParseError::syntax);return std::nullopt;}
+      const auto prior=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& b){return b.first==n;});
+      const auto index=static_cast<std::size_t>(prior-bindings_.begin());
+      const bool shadow=prior!=bindings_.end();
+      if(shadow&&(!mut||strict_||std::none_of(mutable_types.begin(),mutable_types.end(),[&](const auto& item){return item.first==n;}))){
+        fail(ParseError::duplicate_local);return std::nullopt;
+      }
+      if((!shadow&&!binding_name(n))||(mut&&n=="set")||
+         (!take(Kind::equals)&&!(!strict_&&mut&&take(Kind::left_arrow)))){
+        fail(ParseError::syntax);return std::nullopt;
+      }
       if(strict_&&name("Array")){
         if(mut||want){fail(ParseError::verify_unsupported);return std::nullopt;}
         if(!take(Kind::dot)||!name("of")||!take(Kind::lparen))return std::nullopt;
@@ -2403,13 +2420,16 @@ class Parser {
       if(want&&!compatible(*value,*want,ParseError::refinement_binding)){
         fail(ParseError::syntax);return std::nullopt;
       }
-      if(strict_){
+      if(strict_||mut){
         value=append(Node{Op::copy,*value,0,0});if(!value)return std::nullopt;
       }
       if(want)ranges_[*value].width=want->width;
       else if(ranges_[*value].width==Width::literal)ranges_[*value].width=Width::i64;
-      bindings_.emplace_back(n,*value);effects.push_back(*value);
-      if(mut)mutable_types.emplace_back(n,*want);
+      // A shadow initializer reads the previous lexical version.
+      if(shadow)bindings_[index].second=*value;
+      else bindings_.emplace_back(n,*value);
+      effects.push_back(*value);
+      if(mut&&!shadow)mutable_types.emplace_back(n,*want);
     }
 
     std::optional<std::size_t> root;
@@ -2643,47 +2663,6 @@ class Parser {
     for(auto i=effects.rbegin();i!=effects.rend();++i){
       root=append(Node{Op::sequence,*i,*root,0});
       if(!root)return std::nullopt;
-    }
-    return root;
-  }
-  [[nodiscard]] std::optional<std::size_t> arrow_binding_body(){
-    std::vector<std::size_t> effects;
-    bool seen_arrow=false;
-    while(current().kind==Kind::name&&(text()=="let"||text()=="set")){
-      const bool fresh=name("let");
-      if(!fresh&&!name("set"))return std::nullopt;
-      if(fresh&&!name("int")){fail(ParseError::syntax);return std::nullopt;}
-      if(current().kind!=Kind::name){fail(ParseError::syntax);return std::nullopt;}
-      const auto key=text();++pos_;
-      auto previous=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& v){return v.first==key;});
-      if((fresh&&(previous!=bindings_.end()||!binding_name(key)||key=="set"||bindings_.size()>=max_ordinary_bindings))||
-         (!fresh&&previous==bindings_.end())){fail(ParseError::syntax);return std::nullopt;}
-      const bool transfer=take(Kind::left_arrow);
-      if(!transfer&&(!fresh||!take(Kind::equals))){fail(ParseError::syntax);return std::nullopt;}
-      seen_arrow|=transfer;
-      if(current().kind==Kind::name){
-        const auto source=text();
-        if((!fresh&&source==key)||std::none_of(bindings_.begin(),bindings_.end(),[&](const auto& v){return v.first==source;})){
-          fail(ParseError::syntax);return std::nullopt;
-        }
-      }else if(current().kind!=Kind::integer){fail(ParseError::syntax);return std::nullopt;}
-      // A single token RHS only: no calls, compound expressions or unproved
-      // referents. Resolve against the old environment before publication.
-      const auto start=pos_;
-      auto value=expr(0);
-      if(!value||pos_!=start+1||!dimensionless(*value)||boolean_slot(*value)||!take(Kind::semicolon)){
-        fail(ParseError::syntax);return std::nullopt;
-      }
-      auto slot=append(Node{Op::copy,*value,0,0});if(!slot)return std::nullopt;
-      ranges_[*slot].width=Width::i64;
-      if(fresh)bindings_.emplace_back(key,*slot);else previous->second=*slot;
-      effects.push_back(*slot);
-    }
-    if(!seen_arrow){fail(ParseError::syntax);return std::nullopt;}
-    auto root=returning(0);
-    if(!root||!plain_int(*root)||!take(Kind::rbrace)){fail(ParseError::syntax);return std::nullopt;}
-    for(auto i=effects.rbegin();i!=effects.rend();++i){
-      root=append(Node{Op::sequence,*i,*root,0});if(!root)return std::nullopt;
     }
     return root;
   }
@@ -3826,15 +3805,8 @@ public:
       if(!result||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
       out_.root=*result;return std::move(out_);
     }
-    if(!strict_&&helpers_.empty()&&refinements_.empty()&&units_.empty()&&dimensions_.empty()&&
-       current().kind==Kind::name&&text()=="let"&&
-       std::any_of(tokens_.begin()+static_cast<std::ptrdiff_t>(pos_),tokens_.end(),[](const auto& t){return t.kind==Kind::left_arrow;})){
-      auto root=arrow_binding_body();
-      if(!root||current().kind!=Kind::end){fail(ParseError::syntax);return std::move(out_);}
-      out_.root=*root;return std::move(out_);
-    }
     std::vector<std::string_view> aliases;
-    auto root = strict_||!helpers_.empty()||current().kind==Kind::at||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||(!refinements_.empty()&&text()=="let"))) ? binding_body() : body(aliases);
+    auto root = strict_||!helpers_.empty()||current().kind==Kind::at||(current().kind==Kind::name&&(text()=="val"||text()=="const"||text()=="int"||text()=="if"||text()=="let"||text()=="set")) ? binding_body() : body(aliases);
     if (!root || current().kind != Kind::end) {
       fail(ParseError::syntax);
       return std::move(out_);
