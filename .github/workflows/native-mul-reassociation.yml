@@ -7,6 +7,10 @@ on:
     paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'tests/checked-mul-reassociation-forge.mjs', '.github/workflows/native-mul-reassociation.yml']
 permissions:
   contents: read
+concurrency:
+  group: native-mul-reassociation-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   native:
     runs-on: ubuntu-24.04
