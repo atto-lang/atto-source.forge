@@ -1031,7 +1031,7 @@ int main() {
       "fnc bad(int n):int{set n <- 2;return n;} fnc main():int{return 42;}"); },
       "E_IMMUTABLE_REBIND");
     reject_diagnostic([] { parse_source(
-      "fnc bad(rebind int n):int{set n <- 2;return n;} fnc main():int{return 42;}"); },
+      "fnc bad(rebind int n):int{n=2;return n;} fnc main():int{return 42;}"); },
       "E_EXPLICIT_REBIND");
     reject_diagnostic([] { parse_source(
       "fnc bad(rebind rebind int n):int{return n;} fnc main():int{return 42;}"); },

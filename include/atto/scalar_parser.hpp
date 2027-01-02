@@ -1314,6 +1314,7 @@ class Parser {
           const bool val = !mut && name("val");
           std::string_view local;
           std::optional<std::size_t> target;
+          bool update=false;
           if (mut || val) {
             if (bindings_.size() >= 32 || !name("int") ||
                 current().kind != Kind::name || text()=="set" || !binding_name(text())) {
@@ -1335,12 +1336,13 @@ class Parser {
               if (bindings_[i].first==local) { target=i; break; }
             if (!target) { fail(ParseError::task_unsupported); return std::nullopt; }
             ++pos_;
+            update=take(Kind::left_arrow);
           } else if(current().kind==Kind::name&&pos_+1<tokens_.size()&&
                     tokens_[pos_+1].kind==Kind::equals){
             fail(ParseError::task_unsupported);return std::nullopt;
           } else break;
           if (initializers.size()>=64) { fail(ParseError::task_unsupported); return std::nullopt; }
-          if (!take(Kind::equals)) { fail(ParseError::syntax); return std::nullopt; }
+          if (!update && !take(Kind::equals)) { fail(ParseError::syntax); return std::nullopt; }
           auto value = expr(depth + 1);
           if (!value || !plain_int(*value) || !take(Kind::semicolon)) {
             fail(ParseError::syntax); return std::nullopt;
@@ -2157,6 +2159,15 @@ class Parser {
   }
   using MutableTypes=std::vector<std::pair<std::string_view,Refinement>>;
   using ContinueBranch=std::function<std::optional<std::size_t>(int)>;
+  // Skips the start of an update, `set name <-` or the older `name =`, and
+  // returns the name. Nothing is skipped when no update starts here.
+  [[nodiscard]] std::optional<std::string_view> strict_update(){
+    if(current().kind!=Kind::name||pos_+1>=tokens_.size())return std::nullopt;
+    if(tokens_[pos_+1].kind==Kind::equals){const auto key=text();pos_+=2;return key;}
+    if(text()!="set"||pos_+2>=tokens_.size()||tokens_[pos_+1].kind!=Kind::name||
+       tokens_[pos_+2].kind!=Kind::left_arrow)return std::nullopt;
+    ++pos_;const auto key=text();pos_+=2;return key;
+  }
   bool strict_loop(MutableTypes mutable_types,std::vector<std::size_t>& effects,int depth){
     if(depth>16){fail(ParseError::depth_limit);return false;}
     auto brace=pos_;
@@ -2167,7 +2178,8 @@ class Parser {
       const auto& t=tokens_[k];
       if(t.kind==Kind::lbrace)++nesting;
       else if(t.kind==Kind::rbrace)--nesting;
-      else if(t.kind==Kind::name&&k+1<tokens_.size()&&tokens_[k+1].kind==Kind::equals){
+      else if(t.kind==Kind::name&&k+1<tokens_.size()&&(tokens_[k+1].kind==Kind::equals||
+          tokens_[k+1].kind==Kind::left_arrow)){
         const auto key=source_.substr(t.offset,t.length);
         if(std::any_of(mutable_types.begin(),mutable_types.end(),[&](auto& x){return x.first==key;})&&
            std::find(writes.begin(),writes.end(),key)==writes.end())writes.push_back(key);
@@ -2249,8 +2261,9 @@ class Parser {
         if(mut)mutable_types.emplace_back(key,*want);
         continue;
       }
-      if(current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals){fail(ParseError::verify_unsupported);return false;}
-      const auto key=text();pos_+=2;
+      const auto updated=strict_update();
+      if(!updated){fail(ParseError::verify_unsupported);return false;}
+      const auto key=*updated;
       auto binding=std::find_if(bindings_.begin(),bindings_.end(),[&](auto& x){return x.first==key;});
       auto decl=std::find_if(mutable_types.begin(),mutable_types.end(),[&](auto& x){return x.first==key;});
       if(binding==bindings_.end()||decl==mutable_types.end()){fail(ParseError::verify_unsupported);return false;}
@@ -2313,8 +2326,9 @@ class Parser {
       const bool immutable=ordinary_type_first||ordinary_const||val;
       const bool mut=!immutable&&strict_&&name("let");
       if(!immutable&&!mut){
-        if(!strict_||current().kind!=Kind::name||pos_+1>=tokens_.size()||tokens_[pos_+1].kind!=Kind::equals)break;
-        const auto n=text();pos_+=2;
+        const auto updated=strict_?strict_update():std::nullopt;
+        if(!updated)break;
+        const auto n=*updated;
         auto binding=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& x){return x.first==n;});
         auto decl=std::find_if(mutable_types.begin(),mutable_types.end(),[&](const auto& x){return x.first==n;});
         if(binding==bindings_.end()||decl==mutable_types.end()){fail(ParseError::verify_unsupported);return std::nullopt;}
