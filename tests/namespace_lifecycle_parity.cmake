@@ -1,4 +1,4 @@
-# Forge bootstrap has neither manifest-owned module linking nor once-only init.
+# Standalone Forge has neither manifest-owned module linking nor once-only init.
 # All refusal checks run before scalar IR/asm publication.
 if(NOT DEFINED COMPILER OR NOT DEFINED WORK_DIR)
   message(FATAL_ERROR "COMPILER and WORK_DIR are required")
@@ -35,3 +35,40 @@ execute_process(COMMAND "${COMPILER}" run "${WORK_DIR}/main.ores"
 if(NOT status EQUAL 0 OR NOT stdout STREQUAL "42\n")
   message(FATAL_ERROR "unreferenced source altered scalar Forge run: ${stderr}")
 endif()
+
+# An explicit manifest enables one pure scalar dependency. The standalone
+# checks above must still decline imports without any project authority.
+set(project "${WORK_DIR}/scalar-project")
+file(MAKE_DIRECTORY "${project}/lib")
+file(WRITE "${project}/.ores.pkg.toml" "schema_version = \"1\"\n")
+file(WRITE "${project}/lib/answer.ores" "pub fnc answer():int{return 7;}\n")
+file(WRITE "${project}/lib/answer.atto" "pub fnc answer():int{return 42;}\n")
+function(scalar_case suffix path expected)
+  file(WRITE "${project}/entry.${suffix}"
+    "import fnc answer from ${path};\npub fnc main():int{return answer();}\n")
+  execute_process(COMMAND "${COMPILER}" run-project-scalar-v1 "${project}" "+/entry.${suffix}"
+    RESULT_VARIABLE status OUTPUT_VARIABLE stdout ERROR_VARIABLE stderr TIMEOUT 10)
+  if(expected STREQUAL "reject")
+    if(NOT status STREQUAL "1" OR NOT stdout STREQUAL "" OR stderr STREQUAL "")
+      message(FATAL_ERROR "invalid project accepted: ${path} ${stdout} ${stderr}")
+    endif()
+  elseif(NOT status STREQUAL "0" OR NOT stdout STREQUAL "${expected}\n" OR NOT stderr STREQUAL "")
+    message(FATAL_ERROR "wrong project target: ${path} ${stdout} ${stderr}")
+  endif()
+endfunction()
+scalar_case(atto "'+/lib/answer'" 42)
+scalar_case(atto "\"./lib/answer\"" 42)
+scalar_case(ores "'+/lib/answer'" 7)
+scalar_case(ores "'./lib/answer'" 7)
+scalar_case(atto "'./lib/answer.ores'" 7)
+scalar_case(atto "'../main.ores'" reject)
+scalar_case(atto "'+/entry.atto'" reject)
+file(WRITE "${project}/lib/answer.atto" "fnc answer():int{return 3;}\n")
+scalar_case(atto "'./lib/answer'" reject)
+file(WRITE "${project}/lib/answer.atto" "pub fnc other():int{return 3;}\n")
+scalar_case(atto "'./lib/answer'" reject)
+file(WRITE "${project}/lib/answer.atto" "pub fnc answer():int{return main();}\n")
+scalar_case(atto "'./lib/answer'" reject)
+file(REMOVE "${project}/lib/answer.atto")
+scalar_case(atto "'./lib/answer'" reject)
+scalar_case(atto "'+/lib/answer'" reject)

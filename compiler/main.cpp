@@ -217,6 +217,11 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc==4 && std::string_view(argv[1])=="run-project-scalar-v1") {
+      auto program=oresforge::parse_project_source(argv[2],argv[3]);
+      std::cout<<oresforge::interpret(program)<<'\n';
+      return std::cout.flush() ? 0 : 2;
+    }
     // Check the actual stage-0 scalar guest without publishing a result.
     if (argc==3 && std::string_view(argv[1])=="check") {
       check_source(read_file(argv[2]));

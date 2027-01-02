@@ -40,8 +40,24 @@ This is the canonical [AttoLang backend repository](https://github.com/atto-lang
 AttoLang (formerly Oreslang / ores-lang) uses `atto` as the canonical developer CLI and `attoc` as the compiler CLI where implemented. These are naming targets, not a claim that this backend installs both commands. Preserve historical executable, fixture and ABI identifiers until compatible replacements are independently tested. Record exact source head, actual executable names, help/version support, valid and invalid `.atto` inputs, and alias equivalence before certifying CLI parity.
 
 - **Normative grammar and semantics:** [atto-spec](https://github.com/atto-lang/atto-spec). Check the current versioned contracts for ownership operations (`borrow!`, `take!`, `share!`, `copy!`, `copy!!`), implicit argument borrowing, `lt!` binders, `eq`/`neq` value equality, `susp` effects and file/module `define const`. These are *specification targets*, not claims of executable support in this backend.
-- **Positive and negative guest execution evidence:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [atto-compilers-parity-testing](https://github.com/atto-lang/atto-compilers-parity-testing). Report `passed`, `failed`, `unsupported` or `not executed`, and pin exact compiler, source tree, target and toolchain.
+- **Positive and negative guest execution evidence:** [atto-platform-conformance](https://github.com/atto-lang/atto-platform-conformance) and [the compiler parity harness](https://github.com/atto-lang/atto-platform-conformance/tree/main/harness/compiler-parity). Report `passed`, `failed`, `unsupported` or `not executed`, and pin exact compiler, source tree, target and toolchain.
 - **Portable shared sources and target constraints:** [atto-common-source](https://github.com/atto-lang/atto-common-source) and [atto-target-profiles](https://github.com/atto-lang/atto-target-profiles). Keep backend-specific gaps explicit, and do not infer guest parity from host tests or zero-step CI runs.
+
+### Scalar project check
+
+Run `oresforge run-project-scalar-v1 ./package +/main.atto` to interpret a
+two-file scalar program through Forge's checked IR. The selected package
+must contain a version 1 `.ores.pkg.toml` manifest. Paths beginning with
+`+/` use the configured project root. Paths beginning with `./` or `../`
+resolve relative to the importing file within that root.
+
+The entry must begin with one declaration such as
+`import fnc answer from './lib/answer';`. The selected file must define
+just that public scalar function. An omitted suffix inherits the importer's
+`.atto` or `.ores` suffix. An explicit suffix selects that file. Missing
+canonical files fail even when a legacy sibling exists. Ordinary single-file
+commands still reject imports. This profile does not support nested imports,
+module initialization, native linking or general package graphs.
 
 ## Scope
 
