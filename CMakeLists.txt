@@ -1551,6 +1551,15 @@ add_test(NAME scalar_cli_diagnostics
     "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/scalar-diagnostics"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/scalar_cli_diagnostics.cmake")
 
+# Forge has no macro expander: every source mode must refuse macro programs.
+add_test(NAME macro_source_rejection
+  COMMAND "${CMAKE_COMMAND}"
+    "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+    "-DFORGE=$<TARGET_FILE:oresforge>"
+    "-DOUT_DIR=${CMAKE_CURRENT_BINARY_DIR}/macro-source-rejection"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/macro_source_rejection.cmake")
+set_tests_properties(macro_source_rejection PROPERTIES TIMEOUT 180)
+
 # Compiler builtins independently attest checked-i64 primitives at boundary
 # and 100,000 deterministic high-entropy signed operand pairs.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
