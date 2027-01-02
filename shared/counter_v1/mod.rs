@@ -425,7 +425,7 @@ impl<'a, 'p> Parser<'a, 'p> {
         let number = t.number()?;
         Ok(match (member, a.as_slice()) {
             ("add", [Value(t, x)]) if *t == number => self.host(Void, Host::Add, h, *x),
-            ("load_shard", [Value(Int, i)]) => self.host(number, Host::Load, h, *i),
+            ("load_cell" | "load_shard", [Value(Int, i)]) => self.host(number, Host::Load, h, *i),
             ("retained_shards", []) => self.host(Int, Host::Width, h, 0),
             ("set_parallelism", [Value(Int, n)]) if self.library => {
                 self.host(Void, Host::Resize, h, *n)
@@ -474,6 +474,19 @@ impl<'a, 'p> Parser<'a, 'p> {
             return Ok(self.constant(Int, digits.parse().map_err(|_| "invalid integer")?));
         }
         let id = self.name()?;
+        if id == "Integer"
+            && self.peek() == "."
+            && self.tokens.get(self.pos + 1) == Some(&"div_trunc")
+        {
+            self.pos += 2;
+            self.need("(")?;
+            let x = self.expr(d + 1, 0)?;
+            self.need(",")?;
+            let y = self.expr(d + 1, 0)?;
+            self.need(")")?;
+            require(x.0 == Int && y.0 == Int, "expected integer operands")?;
+            return Ok(self.host(Int, Host::Div, x.1, y.1));
+        }
         if self.peek() == "." {
             self.call(id, d)
         } else {
@@ -497,6 +510,11 @@ impl<'a, 'p> Parser<'a, 'p> {
             if prec < min {
                 break;
             }
+            // int / int is a double, and this lane has no floating-point division.
+            require(
+                op != "/",
+                "E_INT_DIVISION: '/' on two ints gives a double, which is not supported here; use Integer.div_trunc(a, b)",
+            )?;
             self.pos += 1;
             if prec <= 2 {
                 require(x.0 == Bool, "expected bool")?;
@@ -531,8 +549,7 @@ impl<'a, 'p> Parser<'a, 'p> {
                 let kind = match op {
                     "+" => Host::Plus,
                     "-" => Host::Minus,
-                    "*" => Host::Mul,
-                    _ => Host::Div,
+                    _ => Host::Mul,
                 };
                 x = self.host(Int, kind, x.1, y.1);
             } else {
@@ -757,9 +774,16 @@ impl<'a, 'p> Parser<'a, 'p> {
                         self.task()?;
                         continue;
                     }
+                    let typed = matches!(
+                        self.peek(),
+                        "int" | "u64" | "float" | "bool" | "ShardedCounter"
+                    );
+                    let first = if typed { Some(self.ty()?) } else { None };
                     let id = self.name()?;
                     self.fresh(id)?;
-                    let declared = if self.eat(":") {
+                    let declared = if first.is_some() {
+                        first
+                    } else if self.eat(":") {
                         Some(self.ty()?)
                     } else {
                         None

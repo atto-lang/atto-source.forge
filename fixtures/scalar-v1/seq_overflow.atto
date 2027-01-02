@@ -1,1 +1,1 @@
-pub fnc main(): int { return (> 9223372036854775807 + 1, 1 / 0, 42); }
+pub fnc main(): int { return (> 9223372036854775807 + 1, Integer.div_trunc(1, 0), 42); }

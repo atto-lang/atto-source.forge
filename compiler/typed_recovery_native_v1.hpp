@@ -3,6 +3,7 @@
 // Source grammar matches the shared closed i64 profile. No imports, recursion,
 // general exception effects, ownership, or host calls. Status 1=overflow,
 // 2=division by zero. Publish the caller's valid aligned slot only on success.
+#include "include/atto/int_division.hpp"
 #include <charconv>
 #include <cstdint>
 #include <limits>
@@ -36,7 +37,7 @@ class Compiler {
             const auto start=i;
             if(alpha(src[i])){while(i<src.size()&&word(src[i]))++i;}
             else if(digit(src[i])){while(i<src.size()&&digit(src[i]))++i;}
-            else if(std::string_view("(){};,:+-*/").find(src[i])!=std::string_view::npos)++i;
+            else if(std::string_view("(){};,:.+-*/").find(src[i])!=std::string_view::npos)++i;
             else reject("unsupported token");
             if(tokens.size()>=4096)reject("token budget");
             tokens.push_back(src.substr(start,i-start));
@@ -92,6 +93,11 @@ class Compiler {
         if(eat("(")){expr(depth+1);need(")");return;}
         if(!peek().empty()&&digit(peek().front())){number(literal(false));return;}
         auto n=name();
+        if(n=="Integer"&&eat(".")){
+            if(params.count(n)||helpers.count(n))reject("Integer is shadowed");
+            need("div_trunc");need("(");expr(depth+1);need(",");push();expr(depth+1);need(")");
+            arithmetic('/');return;
+        }
         if(eat("(")){
             if(params.count(n))reject("call shadowed by parameter");
             auto it=helpers.find(n);if(it==helpers.end())reject("unknown/forward/recursive callee");
@@ -114,7 +120,12 @@ class Compiler {
     }
     void product(unsigned depth){
         primary(depth);
-        while(peek()=="*"||peek()=="/"){const char op=peek().front();++at;push();primary(depth);arithmetic(op);}
+        for(;;){
+            if(peek()=="/")
+                throw std::runtime_error(std::string(atto::forge::int_division_error)+" at token "+std::to_string(at));
+            if(!eat("*"))return;
+            push();primary(depth);arithmetic('*');
+        }
     }
     void expr(unsigned depth=0){
         product(depth);

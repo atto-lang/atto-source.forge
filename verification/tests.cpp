@@ -422,8 +422,8 @@ int main() {
     // parser's typed rejection for both equivalent serial spellings and 3x4.
     for (const char* program : {
       "define serial http actor Endpoint as end",
-      "define http actor Endpoint as int requestConcurrency = 1; int messageConcurrency = 1; end",
-      "define http actor Endpoint as int requestConcurrency = 3; int messageConcurrency = 4; end",
+      "define http actor Endpoint as int request_concurrency = 1; int message_concurrency = 1; end",
+      "define http actor Endpoint as int request_concurrency = 3; int message_concurrency = 4; end",
       "pub define serial http actor Endpoint as end",
       "define pub http actor Endpoint as end"
     }) {
@@ -441,11 +441,11 @@ int main() {
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"explicit-1x1.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 1;\n  int messageConcurrency = 1;\n"
+       "  int request_concurrency = 1;\n  int message_concurrency = 1;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"},
       {"unsupported-3x4.atto",
        "define pub http actor Endpoint as\n"
-       "  int requestConcurrency = 3;\n  int messageConcurrency = 4;\n"
+       "  int request_concurrency = 3;\n  int message_concurrency = 4;\n"
        "  receive(ActorMail<int> mail): void { return; }\nend\n"}
     }}) {
       std::ifstream input(std::string("http-actor-v1/")+name,std::ios::binary);
@@ -625,7 +625,7 @@ int main() {
     // Opt-in callable program has its own fully verified representation.
     // Unlike the scalar profile, these helpers compile to real native calls.
     auto fact=calls::parse(
-      "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1);}"
+      "fnc fact(n:int):int{return if n<=1 then 1 else n*fact(n-1) fi;}"
       " fnc main(n:int):int{return fact(n);}");
     ensure(calls::interpret(fact,std::array<std::int64_t,1>{5})==120,
            "bounded direct recursion and lazy branch");
@@ -634,8 +634,8 @@ int main() {
     ensure(calls::emit_asm(fact,Arch::X86_64).find("  call .Lores_fn_")!=std::string::npos,
            "real native call emitted");
     auto mutually_recursive=calls::parse(
-      "fnc even(n:int):int{return if n==0 then 1 else odd(n-1);}"
-      " fnc odd(n:int):int{return if n==0 then 0 else even(n-1);}"
+      "fnc even(n:int):int{return if n==0 then 1 else odd(n-1) fi;}"
+      " fnc odd(n:int):int{return if n==0 then 0 else even(n-1) fi;}"
       " fnc main(n:int):int{return even(n);}");
     ensure(calls::interpret(mutually_recursive,std::array<std::int64_t,1>{7})==0,
            "mutual recursion supported");
@@ -716,7 +716,7 @@ int main() {
     auto bad_xor=calls::parse("fnc main():int{return Xor(true,false) ? 42 : 7;}");
     bad_xor.functions[0].nodes[1].kind=calls::Kind::Constant;
     reject_diagnostic([&] { calls::verify(bad_xor); },"Boolean Xor requires two bool operands");
-    auto result_bind=calls::parse("fnc divide(a:int,b:int):Result<int,Error>{return trap! (a/b);} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?;return trap! (q+q);}");
+    auto result_bind=calls::parse("fnc divide(a:int,b:int):Result<int,Error>{return trap! (Integer.div_trunc(a,b));} fnc main(a:int,b:int):Result<int,Error>{val q=divide(a,b)?;return trap! (q+q);}");
     const auto rb_ok=calls::interpret_result(result_bind,std::array<std::int64_t,2>{6,3});
     const auto rb_err=calls::interpret_result(result_bind,std::array<std::int64_t,2>{1,0});
     ensure(rb_ok.value==4 && rb_ok.status==calls::ArithmeticStatus::Ok,"Result local success");
@@ -746,7 +746,7 @@ int main() {
     ensure(calls::interpret(result_match,{})==42,"scalar Result match consumes successful payload");
     auto flat_ok=calls::parse("fnc main():int{return match<int> trap! Ok(42) over on Ok(n):int -> n, on Err(_):int -> 0, end;}");
     ensure(calls::interpret(flat_ok,{})==42,"trap Ok stays flat");
-    auto flat_fault=calls::parse("fnc main():int{return match<int> trap! Ok(1/0) over on Ok(n):int -> n, on Err(_):int -> 42, end;}");
+    auto flat_fault=calls::parse("fnc main():int{return match<int> trap! Ok(Integer.div_trunc(1,0)) over on Ok(n):int -> n, on Err(_):int -> 42, end;}");
     ensure(calls::interpret(flat_fault,{})==42,"trap Ok captures ordinary payload effect");
     auto forged_result_match=result_match;
     auto& match_node=forged_result_match.functions[0].nodes.back();
@@ -798,6 +798,43 @@ int main() {
     for(auto& node:wrong_bool_call.functions[1].nodes)
       if(node.kind==calls::Kind::BoolCall) node.kind=calls::Kind::Call;
     reject_diagnostic([&] { calls::verify(wrong_bool_call); },"Boolean target type mismatch");
+    // Statement calls and void: the verifier must not depend on the parser.
+    const auto statement=calls::parse(
+      "fnc hi(int a):void{} fnc f(int a):int{return a;}"
+      " fnc main():int{hi(1); f(2); val x=f(42); return x;}");
+    ensure(calls::interpret(statement,std::array<std::int64_t,0>{})==42,
+           "statement calls keep the later result");
+    const auto& statement_nodes=statement.functions[2].nodes;
+    const auto binding_of=[&](const char* callee,std::int64_t mark) {
+      for(std::size_t i=0;i<statement_nodes.size();++i) {
+        const auto& n=statement_nodes[i];
+        if(n.kind==calls::Kind::BindInt && n.value==mark &&
+           statement_nodes[static_cast<std::size_t>(n.children[0])].name==callee) return i;
+      }
+      throw std::runtime_error("statement call fixture changed");
+    };
+    auto read_void=statement;
+    read_void.functions[2].nodes[binding_of("hi",1)].value=0;
+    reject_diagnostic([&] { calls::verify(read_void); },"void call has no value");
+    auto read_dropped=statement;
+    read_dropped.functions[2].nodes[binding_of("f",0)].value=1;
+    reject_diagnostic([&] { calls::verify(read_dropped); },"immutable int local outside binding continuation");
+    auto unknown_mark=statement;
+    unknown_mark.functions[2].nodes[binding_of("f",1)].value=2;
+    reject_diagnostic([&] { calls::verify(unknown_mark); },"invalid immutable scalar int binding");
+    auto dropped_literal=calls::parse("fnc main():int{val x=1; return 42;}");
+    for(auto& n:dropped_literal.functions[0].nodes)
+      if(n.kind==calls::Kind::BindInt) n.value=1;
+    reject_diagnostic([&] { calls::verify(dropped_literal); },"statement call requires a call");
+    auto leaking_void=statement;
+    leaking_void.functions[0].nodes.at(0).value=5;
+    reject_diagnostic([&] { calls::verify(leaking_void); },"void callable returns a value");
+    auto void_and_bool=statement;
+    void_and_bool.functions[0].returns_bool=true;
+    reject_diagnostic([&] { calls::verify(void_and_bool); },"conflicting scalar return types");
+    auto void_entry=calls::parse("fnc main():int{return 0;}");
+    void_entry.functions[0].returns_void=true;
+    reject_diagnostic([&] { calls::verify(void_entry); },"void entry is unsupported");
     auto wrong_bool_target=bool_helper;
     for(auto& node:wrong_bool_target.functions[1].nodes)
       if(node.kind==calls::Kind::BoolCall) {node.callee=1;node.name="main";}
@@ -981,17 +1018,17 @@ int main() {
     ensure(dump_ir(parse_source(fixed_formal))==dump_ir(parse_source(marked_formal)),
            "unused rebind permission must not create an IR copy");
     ensure(interpret(parse_source(
-      "fnc change(rebind int n):int{set n=n+1;set n=n*2;return n;} "
+      "fnc change(rebind int n):int{set n <- n+1;set n <- n*2;return n;} "
       "fnc outer(int n):int{return n+change(n);} fnc main():int{return outer(14)-2;}"))==42,
       "ordered replacements and unchanged caller parameter");
     ensure(interpret(parse_source(
-      "fnc id(rebind n:int):int{set n=n+1;return n;} fnc main():int{return id(41);}"))==42,
+      "fnc id(rebind n:int):int{set n <- n+1;return n;} fnc main():int{return id(41);}"))==42,
       "name-first rebind");
     ensure(interpret(parse_source(
       "fnc id(rebind:int):int{return rebind;} fnc main():int{return id(42);}"))==42,
       "contextual identifier remains legal");
     reject_diagnostic([] { parse_source(
-      "fnc bad(int n):int{set n=2;return n;} fnc main():int{return 42;}"); },
+      "fnc bad(int n):int{set n <- 2;return n;} fnc main():int{return 42;}"); },
       "E_IMMUTABLE_REBIND");
     reject_diagnostic([] { parse_source(
       "fnc bad(rebind int n):int{n=2;return n;} fnc main():int{return 42;}"); },
@@ -1000,10 +1037,10 @@ int main() {
       "fnc bad(rebind rebind int n):int{return n;} fnc main():int{return 42;}"); },
       "duplicate rebind marker");
     reject_diagnostic([] { parse_source(
-      "fnc bad(rebind int n):int{set n=missing(n);set n=2;return n;} fnc main():int{return 42;}"); },
+      "fnc bad(rebind int n):int{set n <- missing(n);set n <- 2;return n;} fnc main():int{return 42;}"); },
       "unknown function");
     reject_diagnostic([] { interpret(parse_source(
-      "fnc bad(rebind int n):int{set n=n+1;set n=42;return n;} "
+      "fnc bad(rebind int n):int{set n <- n+1;set n <- 42;return n;} "
       "fnc main():int{return bad(9223372036854775807);}")); }, "i64 add overflow");
 
     ensure(interpret(source("(2+3)*4"))==20,"parentheses");
@@ -1016,7 +1053,8 @@ int main() {
     ensure(interpret(parse_source(arithmetic76))==76,
            "shared arithmetic-76 source execution");
     for (const auto& expression : {"3/2", "4/2", "5/0", "-9223372036854775808/-1"})
-      reject_diagnostic([&] { source(expression); }, "FORGE_CHECKED_DIVISION_BACKEND_UNSUPPORTED");
+      reject_diagnostic([&] { source(expression); }, "E_INT_DIVISION");
+    reject_diagnostic([&] { source("Integer.div_trunc(3,2)"); }, "E_INT_DIV_TRUNC_UNSUPPORTED");
     for (const auto& expression : {"0.125", "1e10", "1E-10", "123.456d", "123d"})
       reject_diagnostic([&] { source(expression); }, "typed numeric lowering");
     // Internal checked-i64 IR division is distinct from the source / operator.

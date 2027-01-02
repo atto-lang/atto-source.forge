@@ -29,13 +29,13 @@ int main() {
   check("fnc main():int { const a=0+7; const b=0+a; return 0+b; }",7,5);
   check("fnc f(int a,int b):int { return a*10+b; } fnc main():int { return 0+f(b:2,a:4); }",42,3);
   check("fnc main():int { if true && (false || true) then return 42; fi return 0; }",42,4);
-  const auto lazy=parse("fnc main():int { if false && (1/0==0) then return 1; fi return 2; }");
+  const auto lazy=parse("fnc main():int { if false && (Integer.div_trunc(1,0)==0) then return 1; fi return 2; }");
   require(interpret(lazy,{})==2,"short circuit lost");
-  const auto zero=parse("fnc main():int { return 0+(1/0); }");
+  const auto zero=parse("fnc main():int { return 0+(Integer.div_trunc(1,0)); }");
   reject([&]{(void)interpret(zero,{});});
   const auto overflow=parse("fnc main():int { return (9223372036854775807+1)+0; }");
   reject([&]{(void)interpret(overflow,{});});
-  const auto bool_effect=parse("fnc main():int { if true && (1/0==0) then return 1; fi return 2; }");
+  const auto bool_effect=parse("fnc main():int { if true && (Integer.div_trunc(1,0)==0) then return 1; fi return 2; }");
   reject([&]{(void)interpret(bool_effect,{});});
   reject([]{(void)parse("fnc main():int { return 0+unknown(1); }");});
   reject([]{(void)parse("fnc f(int x):int{return x;} fnc main():int {return 0+f();}");});

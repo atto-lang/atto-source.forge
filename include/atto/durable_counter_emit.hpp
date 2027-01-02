@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -23,6 +24,8 @@ inline void durable_text(std::vector<unsigned char>& out,std::string_view text) 
 inline void durable_uleb(std::vector<unsigned char>& out,std::size_t n) {
   do { const auto b=static_cast<unsigned char>(n&127);n>>=7;out.push_back(n?b|128:b); } while(n);
 }
+// Thrown, with its message, when a source names actor state directly.
+struct durable_state_sealed : std::runtime_error { using std::runtime_error::runtime_error; };
 inline std::optional<std::string> emit_durable_counter_v1(std::string_view source) {
   if(source.size()>max_source_bytes) return std::nullopt;
   // Restricted ASCII profile: reject hidden controls even in comments.
@@ -51,7 +54,21 @@ inline std::optional<std::string> emit_durable_counter_v1(std::string_view sourc
   const auto mail=peek();
   if(mail!="mail"&&mail!="event")return std::nullopt;
   ++i;
-  if(!sequence({")","->","void","{","self",".",field,"=","self",".",field,"+",mail,".","value",";","}","end"}))return std::nullopt;
+  if(!sequence({")","->","void","{"}))return std::nullopt;
+  // Every actor, durable ones included, reaches its state through handle_state.
+  const auto text=[&](std::size_t k){const auto t=lexed.tokens[k];return source.substr(t.offset,t.length);};
+  for(std::size_t k=i;k+2<lexed.tokens.size();++k)
+    if(text(k)=="self"&&text(k+1)=="."&&text(k+2)==field)
+      throw durable_state_sealed("E_SEALED: actor state '"+std::string(field)+"' is reachable only through self.handle_state");
+  // One guarded update: self.handle_state(critical-write |s| -> { s.f = s.f + mail.value; });
+  if(peek()=="self"&&!sequence({"self","."}))return std::nullopt;
+  if(!sequence({"handle_state","(","critical","-","write","|"}))return std::nullopt;
+  const auto guard=peek();
+  if(guard.empty()||!((guard[0]>='a'&&guard[0]<='z')||(guard[0]>='A'&&guard[0]<='Z')||guard[0]=='_')||
+     guard==field||guard==mail)return std::nullopt;
+  for(const std::string_view reserved:{"self","handle_state","critical","read","write","value"})
+    if(guard==reserved)return std::nullopt;
+  if(!sequence({guard,"|","->","{",guard,".",field,"=",guard,".",field,"+",mail,".","value",";","}",")",";","}","end"}))return std::nullopt;
   if(i+1!=lexed.tokens.size()||lexed.tokens[i].kind!=Kind::end)return std::nullopt;
   std::vector<unsigned char> sig;
   durable_text(sig,"atto.actor.state.schema.v1");sig.push_back(0);

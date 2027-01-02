@@ -1,6 +1,7 @@
 #pragma once
 // Opt-in closed homogeneous i32 source profile. Bounded ASCII grammar;
 // no imports, calls, effects, mutation, general AST conversion or i64 alias.
+#include "include/atto/primitive_spelling.hpp"
 #include <stdexcept>
 #include <sstream>
 #include <cstdint>
@@ -116,7 +117,7 @@ class Compiler {
             else if(std::string_view("(){};:=+-*<>").find(s[i])!=std::string_view::npos) ++i;
             else reject("unsupported token");
             if(tokens.size()==512) reject("token budget");
-            tokens.push_back(s.substr(start,i-start));
+            tokens.push_back(atto::forge::resolve_primitive(s.substr(start,i-start)));
         }
     }
     std::string_view peek() const {return at<tokens.size()?tokens[at]:std::string_view{};}
@@ -124,7 +125,7 @@ class Compiler {
     void need(std::string_view token) {if(!take(token))reject("unexpected token");}
     std::string name() {
         const auto t=peek();
-        if(t.empty()||!alpha(t.front())||t=="pub"||t=="fnc"||t=="i32"||t=="int"||
+        if(t.empty()||!alpha(t.front())||t=="pub"||t=="fnc"||atto::forge::primitive_name(t)||
            t=="const"||t=="return"||t=="do"||t=="if"||t=="then"||t=="else"||
            t=="fi"||t=="eq"||t=="neq"||t=="main") reject("invalid identifier");
         ++at;return std::string(t);

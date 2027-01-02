@@ -34,7 +34,7 @@ inline bool reserved(std::string_view name) {
         "int","let","match","mtd","mut","namespace","null","or","pub","private","receive",
         "recover","return","routine","rt","select","self","share","state","struct","suspends",
         "take","then","trait","true","type","use","val","void","while","xor","panic","raise",
-        "throw","trap","init","send","endWithCleanup","tear_down","handle_state","on_panic",
+        "throw","trap","init","send","end_with_cleanup","tear_down","handle_state","on_panic",
         "on_throw","on_throws","on_raise","on_recover","on_start","on_stop","on_restart"
     };
     return std::find(std::begin(words),std::end(words),name)!=std::end(words);

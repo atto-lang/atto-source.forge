@@ -31,7 +31,7 @@ with tempfile.TemporaryDirectory() as d:
                 require(r.stdout==execute([compiler,"--index-cfg-v1",str(src),"logical"],root).stdout,"receipt replay")
                 count+=1
     require(count==12,"inventory")
-    source="fnc main():int{return true ? 42 : 42/0;}\n"
+    source="fnc main():int{return true ? 42 : Integer.div_trunc(42,0);}\n"
     src,exe,asm=build(compiler,cc,root,"lazy",source,0)
     r=execute([compiler,"--index-cfg-v1",str(src),"logical"],root)
     require(r.returncode==0,r.stderr)

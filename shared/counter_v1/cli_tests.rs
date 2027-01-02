@@ -77,6 +77,7 @@ fn shared_guests() {
         ),
         (fixture!("unsigned"), "4294967295|4294967295|0|2147483648|0"),
         (fixture!("resize"), "24000|8|1.5"),
+        (fixture!("growth"), "7|7|18|8"),
     ] {
         assert_eq!(ok(invoke("check", source, 2)), "");
         let ir = ok(invoke("ir", source, 2));
@@ -129,6 +130,7 @@ fn aliases_routing_growth_and_retention() {
 #[test]
 fn reject_before_publication() {
     for mode in ["check", "ir", "run"] {
+        denied(invoke(mode, &program("val x=1/0;"), 2), "E_INT_DIVISION");
         denied(invoke(mode, fixture!("neg_u64_delta"), 2), "argument type");
         denied(
             invoke(mode, fixture!("neg_u64_overflow"), 2),
@@ -222,7 +224,7 @@ fn failed_tasks_and_dynamic_errors() {
             "shard index out of bounds",
         ),
         (
-            "val Future<void> a=cpu task { c.add_int(h,1); return; }; val x=1/0; await a;",
+            "val Future<void> a=cpu task { c.add_int(h,1); return; }; val x=Integer.div_trunc(1,0); await a;",
             "arithmetic failed",
         ),
         ("val x=9223372036854775807+1;", "arithmetic failed"),

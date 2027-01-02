@@ -3,6 +3,7 @@
 // All C++ aggregate nodes initialize every member explicitly under -Werror.
 // No Python bootstrap, host-side guest evaluation, or raw guest-source output.
 #include <atto/checked_i64.hpp>
+#include <atto/int_division.hpp>
 #include <algorithm>
 #include <charconv>
 #include <cerrno>
@@ -70,6 +71,9 @@ std::vector<std::string> tokenize(std::string_view text) {
       continue;
     }
     if (tokens.size() >= 512) fail("E_TOKEN_LIMIT");
+    // Capitals are otherwise a lexical error; name the missing operation.
+    if (text.substr(at).starts_with("Integer.div_trunc"))
+      fail("E_INT_DIV_TRUNC_UNSUPPORTED: Integer.div_trunc is not supported by this compiler");
     std::size_t start = at;
     char c = text[at];
     if (ascii_head(c)) {
@@ -331,7 +335,7 @@ struct Parser {
           lhs = Expr{Expr::Kind::call, 0, std::move(target), std::move(args)};
         }
       } else {
-        if (op == "/") fail("E_UNSUPPORTED");
+        if (op == "/") fail(atto::forge::int_division_error);
         Expr rhs = expr(precedence + 1, depth + 1, current_direction);
         lhs = Expr{op == "*" ? Expr::Kind::mul :
                    op == "+" ? Expr::Kind::add : Expr::Kind::sub, 0,
