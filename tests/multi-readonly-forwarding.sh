@@ -30,8 +30,8 @@ test "$(block "$tmp/borrow_swap_same_owner.arm.s")" = "$(printf '%s\n' '  mov x9
 src="$root/fixtures/canonical-formal-forwarding/canonical_formal_two_readers.atto"
 sed 's/sum(data, data)/sum(data)/' "$src" > "$tmp/arity.atto"
 sed 's/sum(data, data)/sum(data, other)/' "$src" > "$tmp/origin.atto"
-sed 's/borrow! Data b/borrow! Data a/' "$src" > "$tmp/duplicate.atto"
-sed 's/borrow! Data b/borrow! mut Data b/' "$src" > "$tmp/mutable.atto"
+sed 's/Data b/Data a/' "$src" > "$tmp/duplicate.atto"
+sed 's/Data b/mut Data b/' "$src" > "$tmp/mutable.atto"
 sed 's/sum(data, data)/sum(data, borrow! mut data)/' "$src" > "$tmp/escalate.atto"
 for name in arity origin duplicate mutable escalate; do
   for arch in x86_64 arm64; do

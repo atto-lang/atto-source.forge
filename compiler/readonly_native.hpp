@@ -102,8 +102,7 @@ class Parser {
       std::vector<std::string> formals;
       do {
         if(formals.size()>=6)bad();
-        if(peek()=="borrow!")need("borrow!");
-        else if(!borrow_default_)bad();
+        // Plain formals read the value. Only the caller may spell borrow!.
         need(cls);auto p=name();
         if(p==cls||p==h||std::find(formals.begin(),formals.end(),p)!=formals.end()
             ||std::any_of(helpers_.begin(),helpers_.end(),[&](const auto& f){return f.name==p;}))bad();

@@ -26,7 +26,7 @@ test('Box requires explicit ownership transfer and forbids raw handle forging',(
 });
 test('Vec reserves actual ownership for consuming operation and Copy for reads',()=>{
  const v=source('vec');
- assert.match(v,/push\(take! T item\)/);
+ assert.match(v,/push\(rebind T item\)/);
  assert.match(v,/push_copy\(T item\)/);
  assert.match(v,/self\.values\.add\(copy! item\)/);
  assert.match(v,/index < 0 \|\| index >= self\.values\.size/);
