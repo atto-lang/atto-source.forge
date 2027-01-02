@@ -52,6 +52,22 @@ int main(){
 `;
 try{
   const first=compile(source);assert.deepEqual(first,compile(source));
+  const schema='define durable actor Counter as state { let int count: 0; let int limit: 1000; } end';
+  const previous='define durable actor Counter as state count: int = 0; state limit: int = 1000; end';
+  function codec(text,ok=true){
+    const input=join(dir,'schema.atto');
+    writeFileSync(input,text);
+    const output=join(dir,'schema.cpp');
+    rmSync(output,{force:true});
+    const r=run(compiler,['--durable-scalar-codec-v1',input,'-o',output]);
+    assert.equal(r.status,ok?0:2,r.stderr);
+    assert.equal(existsSync(output),ok);
+    if(!ok){assert.ok(r.stderr.trim());return;}
+    return readFileSync(output);
+  }
+  assert.deepEqual(codec(schema),codec(previous));
+  for(const bad of [schema.replace('limit','count'),schema.replace('1000','9223372036854775808'),
+    schema.replace('}',''),schema.replace('1000','load()')])codec(bad,false);
   const canonical=`define durable actor Counter as
   state {
     let int count: 0;
