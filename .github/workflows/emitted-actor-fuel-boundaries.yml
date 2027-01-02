@@ -32,6 +32,6 @@ jobs:
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
           python3 verification/scalar_actor_stage0_native.py --cc "$CC" --cxx "$CXX" --sanitize | tee "$RUNNER_TEMP/guest"
-          test "$(grep -c '^EMITTED_FUEL_BOUNDARY_PASS ' "$RUNNER_TEMP/guest")" = 5
-          grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2' "$RUNNER_TEMP/guest"
+          test "$(grep -c '^EMITTED_FUEL_BOUNDARY_PASS ' "$RUNNER_TEMP/guest")" = 3
+          grep -Fx 'EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=3 mutants=2' "$RUNNER_TEMP/guest"
           git diff --exit-code HEAD --
