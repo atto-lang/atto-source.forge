@@ -1,7 +1,6 @@
 name: Strict resource order
 on:
-  push:
-    paths: ['formal/StrictResourceOrder.smt2', '.github/workflows/strict-resource-order.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['formal/StrictResourceOrder.smt2', '.github/workflows/strict-resource-order.yml']
 permissions:

@@ -2,9 +2,7 @@ name: Native left-right comparative benchmark (host only)
 on:
   pull_request:
     paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/left_right_comparison.cpp', '.github/workflows/left-right-comparison.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/left_right_comparison.cpp', '.github/workflows/left-right-comparison.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

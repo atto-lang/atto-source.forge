@@ -2,9 +2,7 @@ name: Mixed Future channel select TSan (HOST_ONLY)
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativeSelect*.hpp','verification/select-future-callback-mixed.cpp','verification/select-future-mixed-tsan.sh','verification/retirement_tsan_control.c','.github/workflows/select-future-mixed-tsan.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativeSelect*.hpp','verification/select-future-callback-mixed.cpp','verification/select-future-mixed-tsan.sh','verification/retirement_tsan_control.c','.github/workflows/select-future-mixed-tsan.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

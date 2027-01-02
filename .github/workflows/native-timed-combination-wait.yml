@@ -2,9 +2,7 @@ name: Native timed combination wait
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativeTimedCombinationWait.hpp','verification/native_timed_combination_wait_test.cpp','shared/oreslang/runtime/NativeTimerQueue.hpp','.github/workflows/native-timed-combination-wait.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativeTimedCombinationWait.hpp','verification/native_timed_combination_wait_test.cpp','shared/oreslang/runtime/NativeTimerQueue.hpp','.github/workflows/native-timed-combination-wait.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

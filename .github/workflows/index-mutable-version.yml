@@ -1,9 +1,6 @@
 name: Symbolic mutable local version admission
 on:
-  push:
-    paths:
-      - 'formal/index-mutable-version-v1/**'
-      - '.github/workflows/index-mutable-version.yml'
+  workflow_dispatch:
   pull_request:
     paths:
       - 'formal/index-mutable-version-v1/**'

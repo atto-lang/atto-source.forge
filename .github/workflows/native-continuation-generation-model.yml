@@ -2,8 +2,7 @@ name: Native continuation generation reuse bounded refinement
 on:
   pull_request:
     paths: ['tests/native_continuation_generation_model.cpp', 'tests/native_continuation_external_lease.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
-  push:
-    paths: ['tests/native_continuation_generation_model.cpp', 'tests/native_continuation_external_lease.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-generation-model.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

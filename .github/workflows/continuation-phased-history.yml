@@ -2,9 +2,7 @@ name: Phased CAS history reference
 on:
   pull_request:
     paths: ['formal/ContinuationPhasedHistory.cpp', '.github/workflows/continuation-phased-history.yml']
-  push:
-    branches: [main]
-    paths: ['formal/ContinuationPhasedHistory.cpp', '.github/workflows/continuation-phased-history.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -8,12 +8,6 @@ on:
       - 'compiler/**'
       - 'verification/callable_methods_and_void.py'
       - '.github/workflows/shared-parameter-order.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'compiler/**'
-      - 'verification/callable_methods_and_void.py'
-      - '.github/workflows/shared-parameter-order.yml'
   workflow_dispatch:
 permissions:
   contents: read

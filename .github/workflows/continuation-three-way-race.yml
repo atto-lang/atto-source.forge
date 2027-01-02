@@ -2,9 +2,7 @@ name: Native continuation three-way race parity
 on:
   pull_request:
     paths: ['tests/native_continuation_three_way_test.cpp','shared/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-three-way-race.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_three_way_test.cpp','shared/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-three-way-race.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

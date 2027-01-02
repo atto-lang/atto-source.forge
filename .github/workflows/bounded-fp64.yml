@@ -2,9 +2,6 @@ name: Native x86-64 bounded FP64 guests
 on:
   pull_request:
     paths: ['compiler/**','verification/fp64/**','.github/workflows/bounded-fp64.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/**','verification/fp64/**','.github/workflows/bounded-fp64.yml']
   workflow_dispatch:
 permissions:
   contents: read

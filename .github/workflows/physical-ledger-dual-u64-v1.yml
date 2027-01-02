@@ -2,9 +2,7 @@ name: Dual ledger full-width runtime oracle
 on:
   pull_request:
     paths: ['runtime/PhysicalReservationLedgerV1.hpp', 'verification/physical_ledger_dual_u64_v1.cpp', '.github/workflows/physical-ledger-dual-u64-v1.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/PhysicalReservationLedgerV1.hpp', 'verification/physical_ledger_dual_u64_v1.cpp', '.github/workflows/physical-ledger-dual-u64-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

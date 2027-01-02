@@ -2,9 +2,6 @@ name: Native nested scalar closure qualification
 on:
   pull_request:
     paths: ['include/atto/scalar_parser.hpp','include/atto/scalar*','tools/forge_scalar.cpp','tests/native_nested_leading_scalar.sh','CMakeLists.txt','.github/workflows/native-nested-leading-scalar.yml']
-  push:
-    branches: [main]
-    paths: ['include/atto/scalar_parser.hpp','include/atto/scalar*','tools/forge_scalar.cpp','tests/native_nested_leading_scalar.sh','CMakeLists.txt','.github/workflows/native-nested-leading-scalar.yml']
   workflow_dispatch:
 permissions:
   contents: read

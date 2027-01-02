@@ -2,9 +2,7 @@ name: Actual native host-backed Array guest
 on:
   pull_request:
     paths: ['compiler/growing_array_native.hpp','compiler/main.cpp','runtime/MultiPool*','verification/growing-array-host-backed*','.github/workflows/native-host-backed-array.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/growing_array_native.hpp','compiler/main.cpp','runtime/MultiPool*','verification/growing-array-host-backed*','.github/workflows/native-host-backed-array.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

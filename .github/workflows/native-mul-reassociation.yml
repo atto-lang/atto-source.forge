@@ -2,9 +2,7 @@ name: Actual checked multiplication reassociation
 on:
   pull_request:
     paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'tests/checked-mul-reassociation-forge.mjs', '.github/workflows/native-mul-reassociation.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/**', 'codegen/**', 'runtime/**', 'host/**', 'include/**', 'scripts/**', 'verification/**', 'CMakeLists.txt', 'tests/checked-mul-reassociation-forge.mjs', '.github/workflows/native-mul-reassociation.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

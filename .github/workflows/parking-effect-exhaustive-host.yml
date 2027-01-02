@@ -2,9 +2,6 @@ name: Exhaustive parking effect host qualification
 on:
   pull_request:
     paths: ['include/atto/runtime_parking_effects.hpp', 'tests/runtime_parking_effects.cpp', '.github/workflows/parking-effect-exhaustive-host.yml']
-  push:
-    branches: [main]
-    paths: ['include/atto/runtime_parking_effects.hpp', 'tests/runtime_parking_effects.cpp', '.github/workflows/parking-effect-exhaustive-host.yml']
   workflow_dispatch:
 permissions:
   contents: read

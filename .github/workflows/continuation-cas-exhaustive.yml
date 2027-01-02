@@ -5,11 +5,7 @@ on:
       - 'formal/continuation_cas_history.cpp'
       - 'formal/continuation_cas_exhaustive.cpp'
       - '.github/workflows/continuation-cas-exhaustive.yml'
-  push:
-    paths:
-      - 'formal/continuation_cas_history.cpp'
-      - 'formal/continuation_cas_exhaustive.cpp'
-      - '.github/workflows/continuation-cas-exhaustive.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,6 @@ name: forge external physical pipe receipts
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi-pool-actual-refinement-v2/external_pipe_receipts.cpp', '.github/workflows/forge-external-pipe-receipts.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp', 'verification/multi-pool-actual-refinement-v2/external_pipe_receipts.cpp', '.github/workflows/forge-external-pipe-receipts.yml']
   workflow_dispatch:
 permissions:
   contents: read

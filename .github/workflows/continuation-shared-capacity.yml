@@ -5,12 +5,7 @@ on:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/ContinuationSharedCapacity.smt2'
       - '.github/workflows/continuation-shared-capacity.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ContinuationPinProtocol.smt2'
-      - 'formal/ContinuationSharedCapacity.smt2'
-      - '.github/workflows/continuation-shared-capacity.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -1,7 +1,6 @@
 name: Retirement role separation
 on:
-  push:
-    paths: ['formal/RetirementRoleSeparation.smt2', '.github/workflows/retirement-role-separation.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['formal/RetirementRoleSeparation.smt2', '.github/workflows/retirement-role-separation.yml']
 permissions:

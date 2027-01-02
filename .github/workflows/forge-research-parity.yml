@@ -2,9 +2,6 @@ name: Forge continuation and checked division research parity
 on:
   pull_request:
     paths: ['CMakeLists.txt', 'tests/research-*', 'tests/research_*', 'tests/native_continuation_fixed_backing_test.cpp', 'tests/fixtures/research-lazy-division-corpus-v1.json', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'formal/ResearchUniqueAllocationReuseV1.mjs', 'formal/MultiPoolReceiptGenerationBitvectors.smt2', 'verification/receipt_generation_mutations.py', 'compiler/**', 'codegen/**', '.github/workflows/forge-research-parity.yml']
-  push:
-    branches: [main]
-    paths: ['CMakeLists.txt', 'tests/research-*', 'tests/research_*', 'tests/native_continuation_fixed_backing_test.cpp', 'tests/fixtures/research-lazy-division-corpus-v1.json', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'formal/ResearchUniqueAllocationReuseV1.mjs', 'formal/MultiPoolReceiptGenerationBitvectors.smt2', 'verification/receipt_generation_mutations.py', 'compiler/**', 'codegen/**', '.github/workflows/forge-research-parity.yml']
   workflow_dispatch:
 permissions:
   contents: read

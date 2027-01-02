@@ -5,12 +5,7 @@ on:
       - 'runtime/PhysicalReservationLedgerV1.hpp'
       - 'verification/physical_ledger_u64_boundaries_v1.cpp'
       - '.github/workflows/physical-ledger-u64-boundaries.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'runtime/PhysicalReservationLedgerV1.hpp'
-      - 'verification/physical_ledger_u64_boundaries_v1.cpp'
-      - '.github/workflows/physical-ledger-u64-boundaries.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

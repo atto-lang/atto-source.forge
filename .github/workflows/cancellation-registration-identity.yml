@@ -1,7 +1,6 @@
 name: Cancellation registration identity
 on:
-  push:
-    paths: ['formal/CancellationRegistrationIdentity.smt2', '.github/workflows/cancellation-registration-identity.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['formal/CancellationRegistrationIdentity.smt2', '.github/workflows/cancellation-registration-identity.yml']
 permissions:

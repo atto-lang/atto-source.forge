@@ -2,9 +2,6 @@ name: FORGE local native physical vector v2 parity
 on:
   pull_request:
     paths: ['verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/forge-physical-vector-v2.yml', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp']
-  push:
-    branches: [main]
-    paths: ['verification/multi-pool-actual-refinement-v2/continuation_physical_vector.cpp', 'formal/actor-physical-lifecycle-vector-v2.mjs', '.github/workflows/forge-physical-vector-v2.yml', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read

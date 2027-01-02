@@ -2,9 +2,7 @@ name: Native future callback and mixed select (HOST_ONLY)
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativeSelectableI64Future.hpp','verification/select-future-callback-mixed.cpp','.github/workflows/select-future-callback-mixed.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativeSelectableI64Future.hpp','verification/select-future-callback-mixed.cpp','.github/workflows/select-future-callback-mixed.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

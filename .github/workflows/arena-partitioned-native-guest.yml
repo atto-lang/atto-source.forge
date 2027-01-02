@@ -2,9 +2,7 @@ name: Forge partitioned native arena policy guest
 on:
   pull_request:
     paths: ['compiler/**','codegen/**','runtime/**','CMakeLists.txt','stdlib/policy/core/arena_limits.atto','stdlib/policy/alloc/arena_lifecycle.atto','tests/fixtures/arena-quota-lifecycle-guest.atto','.github/workflows/arena-partitioned-native-guest.yml']
-  push:
-    branches: [main, 'test/arena-partitioned-native-guest-20261203']
-    paths: ['compiler/**','codegen/**','runtime/**','CMakeLists.txt','stdlib/policy/core/arena_limits.atto','stdlib/policy/alloc/arena_lifecycle.atto','tests/fixtures/arena-quota-lifecycle-guest.atto','.github/workflows/arena-partitioned-native-guest.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

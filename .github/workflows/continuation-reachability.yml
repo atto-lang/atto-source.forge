@@ -5,12 +5,7 @@ on:
       - 'formal/ContinuationPinProtocol.smt2'
       - 'formal/verify_continuation_reachability.rs'
       - '.github/workflows/continuation-reachability.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ContinuationPinProtocol.smt2'
-      - 'formal/verify_continuation_reachability.rs'
-      - '.github/workflows/continuation-reachability.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

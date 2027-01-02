@@ -4,11 +4,7 @@ on:
     paths:
       - 'verification/formal/admission-rollback-epoch.mjs'
       - '.github/workflows/admission-rollback-epoch.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'verification/formal/admission-rollback-epoch.mjs'
-      - '.github/workflows/admission-rollback-epoch.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

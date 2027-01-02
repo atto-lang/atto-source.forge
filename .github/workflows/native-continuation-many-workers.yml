@@ -2,9 +2,7 @@ name: Actual continuation many-worker histories
 on:
   pull_request:
     paths: ['tests/native_continuation_many_workers.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-many-workers.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_many_workers.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-many-workers.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

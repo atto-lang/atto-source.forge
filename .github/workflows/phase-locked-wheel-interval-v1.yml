@@ -2,9 +2,7 @@ name: Forge periodic wheel interval (HOST_ONLY)
 on:
   pull_request:
     paths: ['runtime/PhaseLockedWheelIntervalV1.hpp', 'verification/phase_locked_wheel_interval_v1_test.cpp', 'runtime/PhaseLockedReleaseV1.hpp', 'shared/oreslang/runtime/NativeTimerWheel*', '.github/workflows/phase-locked-wheel-interval-v1.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/PhaseLockedWheelIntervalV1.hpp', 'verification/phase_locked_wheel_interval_v1_test.cpp', 'runtime/PhaseLockedReleaseV1.hpp', 'shared/oreslang/runtime/NativeTimerWheel*', '.github/workflows/phase-locked-wheel-interval-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

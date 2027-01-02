@@ -1,10 +1,5 @@
 name: Forge actor coverage lifecycle exact-head host tests
 on:
-  push:
-    paths:
-      - 'runtime/**'
-      - 'verification/coverage_scheduler*'
-      - '.github/workflows/coverage-scheduler-lifecycle.yml'
   pull_request:
     paths:
       - 'runtime/**'

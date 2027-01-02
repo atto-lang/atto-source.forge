@@ -1,7 +1,6 @@
 name: Index query depth reference
 on:
-  push:
-    paths: ['formal/index-query-depth-v1/**', '.github/workflows/index-query-depth.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['formal/index-query-depth-v1/**', '.github/workflows/index-query-depth.yml']
 permissions:

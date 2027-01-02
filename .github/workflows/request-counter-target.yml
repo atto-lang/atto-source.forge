@@ -4,11 +4,7 @@ on:
     paths:
       - 'verification/request-counter-boundary.cpp'
       - '.github/workflows/request-counter-target.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'verification/request-counter-boundary.cpp'
-      - '.github/workflows/request-counter-target.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

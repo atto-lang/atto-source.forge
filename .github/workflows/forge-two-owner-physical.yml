@@ -2,9 +2,6 @@ name: forge native two-owner physical retirement
 on:
   pull_request:
     paths: ['verification/multi-pool-actual-refinement-v2/two_owner_physical.cpp', '.github/workflows/forge-two-owner-physical.yml', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp']
-  push:
-    branches: [main]
-    paths: ['verification/multi-pool-actual-refinement-v2/two_owner_physical.cpp', '.github/workflows/forge-two-owner-physical.yml', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', 'runtime/MultiPoolScopedAllocationV1.hpp', 'runtime/MultiPoolReservationLedgerV1.hpp']
   workflow_dispatch:
 permissions:
   contents: read

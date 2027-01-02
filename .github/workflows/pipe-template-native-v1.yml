@@ -5,12 +5,7 @@ on:
       - 'compiler/pipe_template*_v1.hpp'
       - 'verification/pipe_template*_witness.cpp'
       - '.github/workflows/pipe-template-native-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'compiler/pipe_template*_v1.hpp'
-      - 'verification/pipe_template*_witness.cpp'
-      - '.github/workflows/pipe-template-native-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

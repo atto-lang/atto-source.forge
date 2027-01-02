@@ -2,9 +2,7 @@ name: Forge bounded growable Array guests
 on:
   pull_request:
     paths: ['compiler/**','codegen/**','runtime/**','jit/**','CMakeLists.txt','verification/growing-array*','.github/workflows/growing-array-guest-v1.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/**','codegen/**','runtime/**','jit/**','CMakeLists.txt','verification/growing-array*','.github/workflows/growing-array-guest-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
