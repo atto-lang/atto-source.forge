@@ -182,7 +182,7 @@ RESULT_CASES = (
     ("trap-bare", "fnc main(a:int,b:int):Result<int,Error>{^ trap (Integer.div_trunc(a,b));}",
      ((5,2,2,0),(0,1,0,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
     ("trap-bang-tab", "fnc main(a:int,b:int):Result<int,Error>{return trap!\t(Integer.div_trunc(a,b));}",
-     ((7,2,3,0),(-7,3,-2,0),(42,0,0,65538))),
+     ((7,2,3,0),(-7,3,-2,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
     ("trap-flat", "fnc main(a:int,b:int):Result<int,Error>{return trap! trap (Integer.div_trunc(a,b));}",
      ((5,2,2,0),(42,0,0,65538),(-9223372036854775808,-1,0,65537))),
     ("trap-call", "fnc q(a:int,b:int):int{return Integer.div_trunc(a,b);} fnc wrap(a:int,b:int):int{return q(a,b)+1;} fnc main(a:int,b:int):Result<int,Error>{return trap! wrap(a,b);}",
@@ -192,11 +192,23 @@ RESULT_CASES = (
     ("trap-order", "fnc main(a:int):Result<int,Error>{return trap! ((Integer.div_trunc(1,a))+(9223372036854775807+1));}",
      ((0,0,65538),(1,0,65537))),
 )
+# Each row is (arguments..., value, status). All rows of a case run in order in
+# one process, so an error that outlives its own call changes a later row.
+SEQUENCE_CASES = (
+    ("division-recovery", "int", "fnc main(a:int,b:int):int{return Integer.div_trunc(a,b);}",
+     ((42,0,0,65538),(84,2,42,0),(-9223372036854775808,-1,0,65537),(-7,3,-2,0),(42,0,0,65538),
+      (-9223372036854775808,-1,0,65537),(84,2,42,0))),
+    ("trap-division-recovery", "result", "fnc q(a:int,b:int):int{return Integer.div_trunc(a,b);} fnc main(a:int,b:int):Result<int,Error>{return trap! q(a,b);}",
+     ((42,0,0,65538),(84,2,42,0),(-9223372036854775808,-1,0,65537),(-7,3,-2,0),(42,0,0,65538),
+      (-9223372036854775808,-1,0,65537),(84,2,42,0))),
+)
 RESULT_INVALID = (
     ("bang-adjacent-paren", "fnc main():Result<int,Error>{return trap!(Integer.div_trunc(7,2));}", "E_BANG_KEYWORD_WHITESPACE"),
     ("bang-adjacent-number", "fnc main():Result<int,Error>{return trap!42;}", "E_BANG_KEYWORD_WHITESPACE"),
     ("bang-adjacent-keyword", "fnc main():Result<int,Error>{return trap!trap 42;}", "E_BANG_KEYWORD_WHITESPACE"),
     ("bang-adjacent-comment", "fnc main():Result<int,Error>{return trap!//comment\n42;}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("bang-adjacent-block-comment", "fnc main():Result<int,Error>{return trap!/*gap*/ (Integer.div_trunc(84,2));}", "E_BANG_KEYWORD_WHITESPACE"),
+    ("trap-double-bang", "fnc main():Result<int,Error>{return trap!! (Integer.div_trunc(84,2));}", "E_BANG_KEYWORD_WHITESPACE"),
     ("copy-double-bang-adjacent", "fnc main():int{return copy!!42;}", "E_BANG_KEYWORD_WHITESPACE"),
     ("ok-bool", "fnc main():Result<int,Error>{return Ok(false);}", "Boolean is not an int"),
     ("err-numeric", "fnc main():Result<int,Error>{return Err(65538);}", "Err requires typed Error payload lowering"),
@@ -244,7 +256,9 @@ POSITIVE = (
       "contracts/numeric-parity-v1/215-checked-literal-quotient-endpoints.atto").read_text(encoding="utf8").removesuffix("\n"), ((42,),)),
     ("signed-division", "fnc main(a:int,b:int):int{return Integer.div_trunc(a,b);}",
      ((5,2,2),(-5,2,-2),(5,-2,-2),(-5,-2,2),(9007199254740993,1,9007199254740993),
-      (-9223372036854775808,1,-9223372036854775808),(9223372036854775807,3,3074457345618258602))),
+      (-9223372036854775808,1,-9223372036854775808),(9223372036854775807,3,3074457345618258602),
+      (0,-1,0),(-9223372036854775808,2,-4611686018427387904),
+      (9223372036854775807,-1,-9223372036854775807))),
     ("division-precedence", "fnc main(a:int):int{return 2+Integer.div_trunc(a,3)*4;}", ((8,10),(-8,-6))),
     ("division-lazy", "fnc main(a:int):int{return a eq 0 ? 42 : Integer.div_trunc(84,a);}", ((0,42),(2,42),(-2,-42))),
     ("division-third-argument", "fnc q(a:int,b:int,c:int):int{return Integer.div_trunc(a,b)+c;} fnc main(a:int,b:int,c:int):int{return q(a,b,c);}",
@@ -524,7 +538,26 @@ extern struct result_pair oresforge_entry_checked(PARAMS);
 int main(int argc,char **argv) {
  int checked = argc>1 && strcmp(argv[1],"--checked")==0;
  int effect = argc>1 && strcmp(argv[1],"--effect")==0;
- if (checked || effect) { --argc; ++argv; }
+ int sequence = argc>1 && strcmp(argv[1],"--sequence")==0;
+ if (checked || effect || sequence) { --argc; ++argv; }
+ if (sequence) {
+  /* Each group of COUNT arguments is one call; all calls share this process. */
+  if (COUNT==0 || argc<2) return 2;
+  for (int first=1; first<argc; first+=COUNT) {
+   int64_t v[4]={0,0,0,0};
+   (void)v;
+   if (argc-first<COUNT) return 2;
+   for (int i=0;i<COUNT;i++) {
+    char *end=0;errno=0;
+    const long long val=strtoll(argv[first+i],&end,10);
+    if(errno||!*argv[first+i]||*end)return 3;
+    v[i]=(int64_t)val;
+   }
+   const struct result_pair result=oresforge_entry_checked(ARGS);
+   if(printf("%" PRId64 " %" PRIu64 "\n",result.value,result.status)<0)return 4;
+  }
+  return fflush(stdout)==0?0:5;
+ }
  if (argc!=COUNT+1)return 2;
  int64_t v[4]={0,0,0,0};
  (void)v; /* zero-argument native entries do not consume the array */
@@ -751,6 +784,16 @@ def main():
                 require(wrong.returncode==1 and not wrong.stdout and b"requires run-result-calls" in wrong.stderr,
                         "Result must not leak through scalar host API")
                 positives+=1
+        for label,kind,source,rows in SEQUENCE_CASES:
+            count=len(rows[0])-2
+            require(0<count<=4 and all(len(row)==count+2 for row in rows),
+                    "malformed sequence vector arity "+label)
+            _,exe,_=build(compiler,cc,root,label,source,count,result_entry=kind=="result")
+            expected="".join(str(row[-2])+" "+str(row[-1])+"\n" for row in rows).encode()
+            native=execute([str(exe),"--sequence",*(str(value) for row in rows for value in row[:-2])],root)
+            require((native.returncode,native.stdout,native.stderr)==(0,expected,b""),
+                    "error state outlived its call "+label+": "+repr(native.stdout))
+            positives+=len(rows)
         file,exe,_=build(compiler,cc,root,"trap-depth",
             "fnc recurse(n:int):int{return recurse(n);} fnc main(n:int):Result<int,Error>{return trap! recurse(n);}",
             1,result_entry=True)
