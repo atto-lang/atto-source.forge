@@ -99,7 +99,8 @@ public:
 inline int run(int argc, char **argv) {
 #if defined(__linux__) && defined(__x86_64__) && !defined(ATTO_TENANT_ONLY)
     const bool session = argc == 7 && View(argv[1]) == "--native-session-v1";
-    if (argc != 7 || (!session && View(argv[1]) != "--native-dep-v1") || View(argv[2]) != "regular")
+    const bool buffer = argc == 8 && View(argv[7]) == "bytes->bytes";
+    if ((!buffer && argc != 7) || (!session && View(argv[1]) != "--native-dep-v1") || View(argv[2]) != "regular")
         return 1;
     try {
         View package(argv[3]), symbol(argv[4]), hash(argv[5]);
@@ -138,7 +139,11 @@ inline int run(int argc, char **argv) {
             require(parameter != alias);
             r.take(")");
         } else require(type == ")");
-        for (auto word : {":","int","{","return"}) r.take(word);
+        require(!buffer || bytes);
+        r.take(":");
+        r.take(buffer ? "Bytes" : "int");
+        r.take("{");
+        r.take("return");
         require(r.name() == alias);
         r.take(".");
         require(r.name() == symbol);
@@ -162,7 +167,8 @@ inline int run(int argc, char **argv) {
                      " leaq .Lpkg(%rip),%rdx\n leaq .Lsym(%rip),%rcx\n"
                      " leaq .Lhash(%rip),%r8\n";
         if (bytes) {
-            std::cout << " jmp atto_native_launch_bytes@PLT\n";
+            std::cout << (buffer ? " jmp atto_native_launch_buffer@PLT\n"
+                                 : " jmp atto_native_launch_bytes@PLT\n");
         } else {
             std::cout << " movabsq $" << std::to_string(a)
                       << ",%r9\n movabsq $" << std::to_string(b)

@@ -28,6 +28,9 @@ class StructValues {
   };
   std::unordered_map<Name,Formals> shapes;
   std::vector<Member> members;
+  // Member storage is fixed before the first body is checked. Track the
+  // selected specialization, so overloads can delegate to one another.
+  std::unordered_set<const Member*> active;
   Program ir;
   unsigned work = 0;
   std::size_t replay_bytes = 0;
@@ -170,7 +173,7 @@ class StructValues {
       for (const auto& v:vars) substitutions.erase(v);
     }
   }
-  void signature(const Name& owner,const Name& name,const std::vector<Name>& vars) {
+  void signature(const Name& owner,const Name& name,const std::vector<Name>& vars,bool owner_header=false) {
     if (members.size()>=128) p.error("E_SOURCE_LIMIT: too many specializations");
     Formals params;
     std::unordered_set<Name> inferred;
@@ -200,6 +203,7 @@ class StructValues {
       need(":"); result=type();
       if (!scalar(result)) p.error("E_TYPE: expected scalar return");
     }
+    if (owner_header) { need(":"); need("self"); }
     for (const auto& m:members) {
       if (m.owner!=owner || m.name!=name || m.params.size()!=params.size()) continue;
       if (std::equal(params.begin(),params.end(),m.params.begin(),
@@ -286,6 +290,8 @@ class StructValues {
     return product(owner,std::move(slots));
   }
   Value body(const Member& m,Env env,const Value& receiver) {
+    if (!active.insert(&m).second) p.error("E_STRUCT_INIT: constructor delegation cycle");
+    if (active.size()>32) p.error("E_SOURCE_LIMIT: constructor delegation depth");
     replay_bytes+=m.bytes;
     if (replay_bytes>8*1024*1024) p.error("E_SOURCE_LIMIT: struct body replay");
     auto resume=mark();
@@ -295,6 +301,11 @@ class StructValues {
     if (!m.name.empty()) {
       env.emplace("self",receiver);
       need("return"); result=expr(env,false); require(result,m.result); need(";");
+    } else if (take("constructor")) {
+      // Forward checked parameter values. A delegating body cannot write
+      // fields or observe the still-uninitialized receiver.
+      result=call(env,receiver,"",false);
+      need(";");
     } else if (take("if")) {
       need("(");
       auto cond=expr(env,false);
@@ -313,6 +324,7 @@ class StructValues {
       result=cond.flag ? yes : no;
     } else result=assignments(m.owner,env);
     need("}"); restore(resume);
+    active.erase(&m);
     return result;
   }
   struct Argument { Name label; Value value; };
@@ -385,7 +397,7 @@ class StructValues {
     }
     return body(*best,std::move(env),receiver);
   }
-  Value call(const Env& env,const Value& receiver,const Name& name) {
+  Value call(const Env& env,const Value& receiver,const Name& name,bool main=true) {
     need("(");
     std::vector<Argument> args;
     bool named=false;
@@ -405,7 +417,7 @@ class StructValues {
         Value v;
         if (take("omit") || take("_")) v.type="<hole>";
         else if (at("Some") || at("None")) v=option_literal();
-        else v=expr(env,true);
+        else v=expr(env,main);
         args.push_back({label,std::move(v)});
       } while (take(","));
       need(")");
@@ -463,7 +475,13 @@ class StructValues {
  public:
   explicit StructValues(Parser& parser):p(parser) {}
   Program parse() {
-    while (take("define")) declaration();
+    while (at("define") || at("constructor")) {
+      if (take("define")) declaration();
+      else {
+        need("constructor"); need("("); auto owner=type(); need(")");
+        signature(owner,"",{},true);
+      }
+    }
     checking=true;
     for (const auto& m:members) {
       if (!shapes.contains(m.owner)) p.error("E_TYPE: unknown member owner");

@@ -7,6 +7,7 @@
 #include "compiler/readonly_native.hpp"
 #include "compiler/sequence_native.hpp"
 #include "compiler/growing_array_native.hpp"
+#include "compiler/bounded_fp64.hpp"
 #include "../shared/oreslang/backend/CountedReadyGuest.hpp"
 #include "compiler/actor_subset.hpp"
 #include "compiler/call_native.hpp"
@@ -316,6 +317,14 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+    if (argc == 4 && std::string_view(argv[1]) == "emit-bounded-fp64-asm-v1") {
+      if (oresforge::parse_arch(argv[2]) != oresforge::Arch::X86_64)
+        throw std::runtime_error("E_UNSUPPORTED: FP64 requires SysV x86_64");
+      const auto code = oresforge::bounded_fp64::Parser::compile(
+          read_regular_source(argv[3], 65536, "E_SOURCE_LIMIT: FP64 source"));
+      std::cout << code;
+      return 0;
+    }
     if (argc==4 && (std::string(argv[1])=="emit-growing-array-asm-v1" || std::string(argv[1])=="emit-growing-array-host-backed-v1")) {
       if(!std::string_view(argv[3]).ends_with(".atto"))throw std::runtime_error("E_SEQUENCE_PROFILE: expected .atto");
       std::cout<<oresforge::growing_array_native::Parser::compile(read_file(argv[3]),oresforge::parse_arch(argv[2]),std::string(argv[1])=="emit-growing-array-host-backed-v1");
@@ -435,7 +444,7 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run <file.atto|file.ores> [machine-i64-args...] | ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
+    std::cerr<<"usage: oresforge emit-bounded-fp64-asm-v1 x86_64 <file.atto> | check <file.atto|file.ores> | run <file.atto|file.ores> [machine-i64-args...] | ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
