@@ -862,7 +862,9 @@ class Parser {
     // closure lowering before any guest execution can be admitted.
     if (tok_.text==":" && source_.substr(tok_.offset,2)=="::")
       error("FORGE_COMMA_BODY_UNSUPPORTED: typed comma body requires checked lexical lowering");
-    expect("{");
+    // Return-first begin/end shares the existing checked scalar body.
+    const bool begin_body=prefix && take("begin");
+    if (!begin_body) expect("{");
     aggregate_types_.clear();
     aggregate_locals_.clear();
     literal_int_locals_.clear(); literal_bool_locals_.clear();
@@ -943,7 +945,12 @@ class Parser {
       if (tok_.text=="^") error("single caret is only a return statement; integer XOR uses ^^");
       expect(";");
     }
-    expect("}");
+    if (begin_body) {
+      expect("end");
+      if (!take(".")) take(";");
+    } else {
+      expect("}");
+    }
     aggregate_types_.clear();
     aggregate_locals_.clear();
     literal_int_locals_.clear(); literal_bool_locals_.clear();
