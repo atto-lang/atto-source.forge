@@ -2,9 +2,6 @@ name: Actual select claim/cancel ThreadSanitizer (HOST_ONLY)
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativeSelectContinuationFence.hpp','verification/native_select_continuation_multi_owner_test.cpp','verification/retirement_tsan_control.c','verification/select-claim-cancel-tsan.sh','.github/workflows/select-claim-cancel-tsan.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativeSelectContinuationFence.hpp','verification/native_select_continuation_multi_owner_test.cpp','verification/retirement_tsan_control.c','verification/select-claim-cancel-tsan.sh','.github/workflows/select-claim-cancel-tsan.yml']
   workflow_dispatch:
 permissions:
   contents: read

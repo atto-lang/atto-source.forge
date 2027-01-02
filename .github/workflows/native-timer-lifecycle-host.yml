@@ -10,17 +10,6 @@ on:
       - 'verification/native_timer_wheel_storage_test.c'
       - 'verification/native_timer_wheel_refinement_test.c'
       - '.github/workflows/native-timer-lifecycle-host.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'shared/oreslang/runtime/NativeTimerWheel.c'
-      - 'shared/oreslang/runtime/NativeTimerWheel.h'
-      - 'shared/oreslang/runtime/NativeTimerWheelImpl.inc'
-      - 'verification/native_timer_wheel_noalloc_test.c'
-      - 'verification/native_timer_wheel_lifecycle_test.c'
-      - 'verification/native_timer_wheel_storage_test.c'
-      - 'verification/native_timer_wheel_refinement_test.c'
-      - '.github/workflows/native-timer-lifecycle-host.yml'
   workflow_dispatch:
 permissions:
   contents: read

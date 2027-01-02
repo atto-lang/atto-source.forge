@@ -2,9 +2,6 @@ name: Forge qualified scalar separate-object parity
 on:
   pull_request:
     paths: ['compiler/call_native.*', 'tests/qualified_*_driver.cpp', 'verification/qualified_native_link.py', 'verification/formal/qualified-outcome-gate.smt2', '.github/workflows/qualified-native-link.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/call_native.*', 'tests/qualified_*_driver.cpp', 'verification/qualified_native_link.py', 'verification/formal/qualified-outcome-gate.smt2', '.github/workflows/qualified-native-link.yml']
   workflow_dispatch:
 permissions:
   contents: read

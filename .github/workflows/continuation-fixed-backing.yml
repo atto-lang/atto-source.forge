@@ -2,9 +2,7 @@ name: Native fixed continuation backing parity
 on:
   pull_request:
     paths: ['tests/native_continuation_fixed_backing_test.cpp','shared/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-fixed-backing.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_fixed_backing_test.cpp','shared/oreslang/runtime/NativeSelectContinuationFence.hpp','.github/workflows/continuation-fixed-backing.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

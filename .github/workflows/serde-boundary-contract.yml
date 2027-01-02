@@ -1,7 +1,6 @@
 name: Sealed serialization boundary policy (static only)
 
 on:
-  push:
   pull_request:
   workflow_dispatch:
 

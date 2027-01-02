@@ -2,9 +2,6 @@ name: Forge dense array native AOT
 on:
   pull_request:
     paths: ["array-aot/**",".github/workflows/dense-forge.yml"]
-  push:
-    branches: [main]
-    paths: ["array-aot/**",".github/workflows/dense-forge.yml"]
   workflow_dispatch:
 permissions:
   contents: read

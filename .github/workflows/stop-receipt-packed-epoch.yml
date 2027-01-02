@@ -5,12 +5,6 @@ on:
       - 'formal/StopReceiptPackedEpoch.smt2'
       - '.github/workflows/stop-receipt-packed-epoch.yml'
       - 'verification/stop-receipt-reclaim-cas.cpp'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/StopReceiptPackedEpoch.smt2'
-      - '.github/workflows/stop-receipt-packed-epoch.yml'
-      - 'verification/stop-receipt-reclaim-cas.cpp'
   workflow_dispatch:
 permissions:
   contents: read

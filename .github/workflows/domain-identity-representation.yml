@@ -4,11 +4,6 @@ on:
     paths:
       - formal/DomainIdentityRepresentation.smt2
       - .github/workflows/domain-identity-representation.yml
-  push:
-    branches: [main]
-    paths:
-      - formal/DomainIdentityRepresentation.smt2
-      - .github/workflows/domain-identity-representation.yml
   workflow_dispatch:
 permissions:
   contents: read

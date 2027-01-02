@@ -5,12 +5,7 @@ on:
       - core/perf_policy.atto
       - verification/formal/perf-policy-arithmetic-contract.smt2
       - .github/workflows/perf-policy-arithmetic-proof.yml
-  push:
-    branches: [main]
-    paths:
-      - core/perf_policy.atto
-      - verification/formal/perf-policy-arithmetic-contract.smt2
-      - .github/workflows/perf-policy-arithmetic-proof.yml
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

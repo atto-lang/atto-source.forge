@@ -2,9 +2,7 @@ name: Actual cleanup DAG independent path oracle
 on:
   pull_request:
     paths: ['compiler/native_cleanup_dag_bound.hpp','compiler/native_stack_envelope.hpp','tests/native_cleanup_dag_path_oracle.cpp','.github/workflows/native-cleanup-dag-path.yml']
-  push:
-    branches: [main]
-    paths: ['compiler/native_cleanup_dag_bound.hpp','compiler/native_stack_envelope.hpp','tests/native_cleanup_dag_path_oracle.cpp','.github/workflows/native-cleanup-dag-path.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

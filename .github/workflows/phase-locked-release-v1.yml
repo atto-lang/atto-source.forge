@@ -5,12 +5,7 @@ on:
       - 'runtime/PhaseLockedReleaseV1.hpp'
       - 'verification/phase_locked_release_v1_test.cpp'
       - '.github/workflows/phase-locked-release-v1.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'runtime/PhaseLockedReleaseV1.hpp'
-      - 'verification/phase_locked_release_v1_test.cpp'
-      - '.github/workflows/phase-locked-release-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

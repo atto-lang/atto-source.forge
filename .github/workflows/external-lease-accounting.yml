@@ -6,13 +6,7 @@ on:
       - 'verification/formal/replay_external_lease_accounting.py'
       - 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp'
       - '.github/workflows/external-lease-accounting.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'verification/formal/external_lease_accounting.smt2'
-      - 'verification/formal/replay_external_lease_accounting.py'
-      - 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp'
-      - '.github/workflows/external-lease-accounting.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,7 @@ name: Native left-right multiwriter (host only)
 on:
   pull_request:
     paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/left_right_multiwriter.cpp', '.github/workflows/left-right-multiwriter.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/left_right_multiwriter.cpp', '.github/workflows/left-right-multiwriter.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

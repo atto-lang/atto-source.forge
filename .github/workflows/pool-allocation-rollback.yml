@@ -2,9 +2,7 @@ name: Actual pool allocation rollback (HOST_ONLY)
 on:
   pull_request:
     paths: ['runtime/PoolRetirementRegistryV1.hpp','runtime/ActorPooledIoV1.hpp','runtime/ActorRetirementLedgerV1.hpp','verification/pool_allocation_rollback_test.cpp','.github/workflows/pool-allocation-rollback.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/PoolRetirementRegistryV1.hpp','runtime/ActorPooledIoV1.hpp','runtime/ActorRetirementLedgerV1.hpp','verification/pool_allocation_rollback_test.cpp','.github/workflows/pool-allocation-rollback.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

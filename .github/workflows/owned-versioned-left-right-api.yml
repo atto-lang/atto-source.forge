@@ -2,9 +2,7 @@ name: Reusable owned native left-right snapshot API
 on:
   pull_request:
     paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/owned_versioned_left_right_snapshot_v1_test.cpp', '.github/workflows/owned-versioned-left-right-api.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/*LeftRightSnapshotV1.h', 'tests/owned_versioned_left_right_snapshot_v1_test.cpp', '.github/workflows/owned-versioned-left-right-api.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -2,9 +2,7 @@ name: Inductive physical multi-pool phase proof
 on:
   pull_request:
     paths: ['formal/MultiPoolPhysicalPhaseInduction.smt2', '.github/workflows/physical-vector-induction.yml']
-  push:
-    branches: [main]
-    paths: ['formal/MultiPoolPhysicalPhaseInduction.smt2', '.github/workflows/physical-vector-induction.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

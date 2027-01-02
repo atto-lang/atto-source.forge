@@ -2,8 +2,6 @@ name: Closed signed-i64 value-loop native differential
 on:
   pull_request:
     paths: ['include/atto/**', 'tools/forge_scalar.cpp', 'CMakeLists.txt', 'tests/value-recur-native.mjs', '.github/workflows/value-recur-native.yml']
-  push:
-    paths: ['include/atto/**', 'tools/forge_scalar.cpp', 'CMakeLists.txt', 'tests/value-recur-native.mjs', '.github/workflows/value-recur-native.yml']
   workflow_dispatch:
 permissions:
   contents: read

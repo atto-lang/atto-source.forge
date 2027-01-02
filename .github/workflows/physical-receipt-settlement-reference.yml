@@ -2,9 +2,7 @@ name: Immutable receipt settlement reference
 on:
   pull_request:
     paths: ['formal/PhysicalReceiptSettlement.smt2','.github/workflows/physical-receipt-settlement-reference.yml']
-  push:
-    branches: [main]
-    paths: ['formal/PhysicalReceiptSettlement.smt2','.github/workflows/physical-receipt-settlement-reference.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

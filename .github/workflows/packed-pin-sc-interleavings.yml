@@ -2,9 +2,7 @@ name: Packed pin bounded SC interleavings
 on:
   pull_request:
     paths: ['verification/packed_pin_sc_interleavings.py', '.github/workflows/packed-pin-sc-interleavings.yml']
-  push:
-    branches: [main]
-    paths: ['verification/packed_pin_sc_interleavings.py', '.github/workflows/packed-pin-sc-interleavings.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

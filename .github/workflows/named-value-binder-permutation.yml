@@ -2,9 +2,7 @@ name: Named value binder permutation reference
 on:
   pull_request:
     paths: ['formal/named-value-binder-*.smt2','formal/verify-named-value-binder.mjs','.github/workflows/named-value-binder-permutation.yml']
-  push:
-    branches: [main]
-    paths: ['formal/named-value-binder-*.smt2','formal/verify-named-value-binder.mjs','.github/workflows/named-value-binder-permutation.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

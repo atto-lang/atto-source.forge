@@ -2,9 +2,7 @@ name: Bounded native Array host storage
 on:
   pull_request:
     paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
-  push:
-    branches: [main]
-    paths: ['verification/bounded-array-v1/**','.github/workflows/bounded-array-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

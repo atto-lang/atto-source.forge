@@ -2,9 +2,7 @@ name: Native continuation owned backing
 on:
   pull_request:
     paths: ['runtime/ContinuationBackingV1.hpp','runtime/MultiPool*','verification/continuation_backing_v1.cpp','.github/workflows/continuation-backing-native.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/ContinuationBackingV1.hpp','runtime/MultiPool*','verification/continuation_backing_v1.cpp','.github/workflows/continuation-backing-native.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -6,12 +6,7 @@ on:
       - 'tests/socket_broker_v1.cpp'
       - 'CMakeLists.txt'
       - '.github/workflows/socket-broker-v1.yml'
-  push:
-    paths:
-      - 'include/atto/socket_broker_v1.hpp'
-      - 'tests/socket_broker_v1.cpp'
-      - 'CMakeLists.txt'
-      - '.github/workflows/socket-broker-v1.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

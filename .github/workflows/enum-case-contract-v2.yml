@@ -1,10 +1,5 @@
 name: Enum case overload static ABI v2
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'contracts/v2/**'
-      - '.github/workflows/enum-case-contract-v2.yml'
   pull_request:
     paths:
       - 'contracts/v2/**'

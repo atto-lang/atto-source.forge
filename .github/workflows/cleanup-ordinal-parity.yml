@@ -2,9 +2,7 @@ name: Cleanup capture ordinal parity
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/CleanupCaptureMap.hpp','tests/cleanup_capture_map_parity.cpp','.github/workflows/cleanup-ordinal-parity.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/CleanupCaptureMap.hpp','tests/cleanup_capture_map_parity.cpp','.github/workflows/cleanup-ordinal-parity.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

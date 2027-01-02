@@ -2,9 +2,7 @@ name: Actual continuation allocator lifetime
 on:
   pull_request:
     paths: ['tests/native_continuation_allocator_lifetime.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-allocator-lifetime.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_allocator_lifetime.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-allocator-lifetime.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

@@ -4,11 +4,7 @@ on:
     paths:
       - formal/StackCleanupReservation.smt2
       - .github/workflows/stack-cleanup-reservation.yml
-  push:
-    branches: [main]
-    paths:
-      - formal/StackCleanupReservation.smt2
-      - .github/workflows/stack-cleanup-reservation.yml
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

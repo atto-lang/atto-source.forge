@@ -4,11 +4,7 @@ on:
     paths:
       - 'formal/ContinuationAtomicAdmission.smt2'
       - '.github/workflows/continuation-atomic-admission.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'formal/ContinuationAtomicAdmission.smt2'
-      - '.github/workflows/continuation-atomic-admission.yml'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

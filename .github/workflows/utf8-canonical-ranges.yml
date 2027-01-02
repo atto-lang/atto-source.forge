@@ -2,9 +2,7 @@ name: UTF8 scalar range proof and mutants
 on:
   pull_request:
     paths: ['verification/formal/utf8-canonical-ranges.smt2','verification/formal/verify-utf8-canonical-ranges.mjs','.github/workflows/utf8-canonical-ranges.yml']
-  push:
-    branches: [main]
-    paths: ['verification/formal/utf8-canonical-ranges.smt2','verification/formal/verify-utf8-canonical-ranges.mjs','.github/workflows/utf8-canonical-ranges.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

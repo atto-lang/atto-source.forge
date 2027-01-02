@@ -2,9 +2,6 @@ name: Forge compiled cohort retirement
 on:
   pull_request:
     paths: ['verification/scalar_actor_stage0_guest.cpp','.github/workflows/forge-compiled-cohort-retirement.yml','verification/scalar_actor_stage0_native.py','compiler/**','runtime/**']
-  push:
-    branches: [main]
-    paths: ['verification/scalar_actor_stage0_guest.cpp','.github/workflows/forge-compiled-cohort-retirement.yml','verification/scalar_actor_stage0_native.py','compiler/**','runtime/**']
   workflow_dispatch:
 permissions:
   contents: read

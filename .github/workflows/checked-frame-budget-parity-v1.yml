@@ -2,9 +2,7 @@ name: Checked frame budget parity v1
 on:
   pull_request:
     paths: ['runtime/ActorCheckedFrameBudget.hpp', 'verification/actor_checked_frame_budget_parity_v1.cpp', '.github/workflows/checked-frame-budget-parity-v1.yml']
-  push:
-    branches: [main]
-    paths: ['runtime/ActorCheckedFrameBudget.hpp', 'verification/actor_checked_frame_budget_parity_v1.cpp', '.github/workflows/checked-frame-budget-parity-v1.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

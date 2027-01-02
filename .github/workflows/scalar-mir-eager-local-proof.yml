@@ -2,9 +2,7 @@ name: Scalar MIR eager local symbolic proof
 on:
   pull_request:
     paths: ['formal/ScalarMirEagerLocalOrder.smt2', '.github/workflows/scalar-mir-eager-local-proof.yml']
-  push:
-    branches: [main]
-    paths: ['formal/ScalarMirEagerLocalOrder.smt2', '.github/workflows/scalar-mir-eager-local-proof.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

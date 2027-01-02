@@ -6,13 +6,6 @@ on:
       - 'runtime/CarrierTopologyPlan.hpp'
       - 'verification/carrier_probe_reconfiguration_test.cpp'
       - '.github/workflows/carrier-probe-reconfiguration.yml'
-  push:
-    branches: [main]
-    paths:
-      - 'runtime/CarrierProbePolicy.hpp'
-      - 'runtime/CarrierTopologyPlan.hpp'
-      - 'verification/carrier_probe_reconfiguration_test.cpp'
-      - '.github/workflows/carrier-probe-reconfiguration.yml'
   workflow_dispatch:
 permissions:
   contents: read

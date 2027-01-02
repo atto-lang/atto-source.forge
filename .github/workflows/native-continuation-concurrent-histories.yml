@@ -2,9 +2,7 @@ name: Actual continuation concurrent history qualification
 on:
   pull_request:
     paths: ['tests/native_continuation_concurrent_histories.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-concurrent-histories.yml']
-  push:
-    branches: [main]
-    paths: ['tests/native_continuation_concurrent_histories.cpp', 'shared/oreslang/runtime/NativeSelectContinuationFence.hpp', '.github/workflows/native-continuation-concurrent-histories.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

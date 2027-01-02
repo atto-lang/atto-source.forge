@@ -2,9 +2,7 @@ name: Native combination advisory wait
 on:
   pull_request:
     paths: ['shared/oreslang/runtime/NativePolicyCombinationWait.hpp','verification/native_policy_combination_wait_test.cpp','shared/oreslang/runtime/NativeSelectableI64Channel.hpp','.github/workflows/native-policy-combination-wait.yml']
-  push:
-    branches: [main]
-    paths: ['shared/oreslang/runtime/NativePolicyCombinationWait.hpp','verification/native_policy_combination_wait_test.cpp','shared/oreslang/runtime/NativeSelectableI64Channel.hpp','.github/workflows/native-policy-combination-wait.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

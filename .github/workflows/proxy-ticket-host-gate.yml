@@ -2,8 +2,7 @@ name: Forge C++20 host per-message mailbox ticket model
 on:
   pull_request:
     paths: ['include/atto/proxy_receipt_gate_v1.hpp', 'include/atto/proxy_mailbox_ticket_v1.hpp', 'tests/proxy_receipt_gate_v1.cpp', 'tests/proxy_mailbox_ticket_v1.cpp', '.github/workflows/proxy-ticket-host-gate.yml']
-  push:
-    paths: ['include/atto/proxy_receipt_gate_v1.hpp', 'include/atto/proxy_mailbox_ticket_v1.hpp', 'tests/proxy_receipt_gate_v1.cpp', 'tests/proxy_mailbox_ticket_v1.cpp', '.github/workflows/proxy-ticket-host-gate.yml']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:

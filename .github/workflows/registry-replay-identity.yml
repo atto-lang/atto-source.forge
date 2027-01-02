@@ -1,7 +1,6 @@
 name: Registry replay identity history
 on:
-  push:
-    paths: ['formal/RegistryReplayIdentity.smt2', '.github/workflows/registry-replay-identity.yml']
+  workflow_dispatch:
   pull_request:
     paths: ['formal/RegistryReplayIdentity.smt2', '.github/workflows/registry-replay-identity.yml']
 permissions:
