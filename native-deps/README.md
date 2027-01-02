@@ -1,6 +1,6 @@
 # Native AOT preview
 
-On Linux x86-64 the opt-in command below emits System V assembly. It parses
+The opt-in command emits Linux System V AMD64 or AAPCS64 assembly. It parses
 one native import and a single return call with two signed i64 literals or a Bytes parameter.
 The package, symbol and lowercase SHA-256 must come from the trusted host.
 
@@ -13,7 +13,7 @@ The emitter has no LLVM dependency. The C launcher is the common process ABI
 from atto-source.llvm PR 2547. It rechecks the grant and replaces the guest
 process with the trusted package manager. This mode is for regular hosted
 builds only. Never give a tenant access to the executable, host arguments
-or launcher. Sealed images and non-x86-64 targets are outside this profile.
+or launcher. This hosted preview excludes sealed images and other targets.
 
 Run sh tests/native_dependency.sh to exercise the independent compiler entry
 point and check signed bounds, tenant rejection and the generated machine
@@ -79,7 +79,7 @@ and atto-platform-conformance/native-session-v1 for the real SQLite worker.
 
 ### One-shot Bytes results
 
-Linux x86-64 regular hosts can explicitly append the quoted signature
+Linux x86-64 and AArch64 regular hosts can explicitly append the quoted signature
 `'bytes->bytes'` after the source path to --native-dep-v1. This requires
 a single Bytes argument and a Bytes return. The emitter tail-calls
 atto_native_launch_buffer. Link the matching atto-source.llvm/native-deps/launch.c.
