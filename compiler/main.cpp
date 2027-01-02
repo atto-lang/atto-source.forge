@@ -220,6 +220,16 @@ int main(int argc,char** argv) {
       std::cout.flush();
       return 0;
     }
+#ifdef ATTO_FORGE_HOSTED_COUNTER
+    if (argc>1 && std::string_view(argv[1])=="emit-counter-rust-v1") {
+      if (argc!=3 || !std::string_view(argv[2]).ends_with(".atto"))
+        throw std::runtime_error("usage: oresforge emit-counter-rust-v1 <file.atto>");
+      const auto source=read_regular_source(argv[2],262144,"counter source exceeds limit");
+      const int status=forge_counter_command(source.data(),source.size(),3);
+      if (!status) throw std::runtime_error("expected a hosted counter program");
+      return status==1 ? 0 : 1;
+    }
+#endif
     if ((argc>=3 && std::string_view(argv[1])=="run") ||
         (argc==3 && (std::string_view(argv[1])=="ir" || std::string_view(argv[1])=="check"))) {
       const auto source=read_file(argv[2]);

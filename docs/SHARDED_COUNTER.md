@@ -11,8 +11,13 @@ Call `counter.add(1u64)` with a typed delta and `value_u64(counter)` to
 read the unsigned sum. The [guest test](../fixtures/sharded-counter/u64.atto) covers wraparound
 and concurrent updates while shrinking.
 
-The normal Forge `run` command interprets the checked register program.
-It calls the shared C++20 atomic storage through a small host interface.
+The existing Forge `run` command interprets the checked register program
+for comparison. Only the compiled executable exercises native guest code.
+`emit-counter-rust-v1` lowers that same checked program to Rust source for
+ahead-of-time compilation. Each Atto function and task becomes a native
+function. Calls to the library, conditional branches and counted loops use
+direct calls, `if` and `while`. Both paths use the shared scoped worker
+scheduler and the same C++20 atomic storage through a small host interface.
 Native Unix builds enable this frontend automatically with Rust 1.88 or
 newer. CMake invokes rustc directly with no Cargo dependencies. Set
 `ATTO_FORGE_HOSTED_COUNTER=OFF` to retain the C++-only scalar build and
@@ -22,7 +27,11 @@ its existing import denial.
 cmake -S . -B build -DATTO_FORGE_HOSTED_COUNTER=ON -DBUILD_TESTING=ON
 cmake --build build --target oresforge atto_sharded_counter_test
 build/oresforge run fixtures/sharded-counter/tasks.atto
-ctest --test-dir build -R '^(forge_counter_guest|sharded_counter_host)$' --output-on-failure
+build/oresforge emit-counter-rust-v1 fixtures/sharded-counter/tasks.atto > build/tasks.rs &&
+  rustc --edition=2024 -O --extern forge_counter_runtime=build/libforge_counter_runtime.rlib \
+    build/tasks.rs -o build/tasks &&
+  ATTO_COUNTER_WORKERS=2 build/tasks
+ctest --test-dir build -R '^(forge_counter_guest|forge_counter_native|sharded_counter_host)$' --output-on-failure
 ```
 
 The task program prints `0|8042|3.75`. The shared CLI tests also execute
@@ -35,5 +44,11 @@ The pool size stays fixed within a run. Explicit counter resizing remains
 available while workers execute. Read after awaiting all tasks for the final
 total. During writes a read can combine samples from different instants.
 
-This profile does not admit general library graphs, tenant execution or
-ahead-of-time object emission.
+Use the same Rust toolchain and native target for the generated source and
+the runtime archive. The archive bundles the C++ counter cells. Once linked,
+the guest runs without Forge, a source tree or an interpreter. A rejected
+input produces no Rust source on stdout. A runtime failure drains outstanding
+tasks and discards buffered guest output.
+
+The emitter is specific to this closed module graph. General library graphs,
+tenant execution and cross compilation are outside the hosted profile.

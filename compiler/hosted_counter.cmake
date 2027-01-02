@@ -34,13 +34,33 @@ set(counter_archive "${CMAKE_CURRENT_BINARY_DIR}/libforge_counter_frontend.a")
 add_custom_command(OUTPUT "${counter_archive}"
   COMMAND "${ATTO_COUNTER_RUSTC}" --edition=2024 --crate-type=staticlib -Dwarnings -O
     "${CMAKE_CURRENT_SOURCE_DIR}/compiler/hosted_counter.rs" -o "${counter_archive}"
-  DEPENDS compiler/hosted_counter.rs ${counter_inputs} VERBATIM)
+  DEPENDS compiler/hosted_counter.rs compiler/counter_cells.rs compiler/counter_emit.rs
+          ${counter_inputs} VERBATIM)
 add_custom_target(forge_counter_frontend DEPENDS "${counter_archive}")
 add_dependencies(oresforge forge_counter_frontend)
-target_sources(oresforge PRIVATE compiler/hosted_counter.cpp)
+add_library(forge_counter_cells STATIC compiler/hosted_counter.cpp)
+target_compile_features(forge_counter_cells PRIVATE cxx_std_20)
+target_include_directories(forge_counter_cells PRIVATE include)
 target_compile_definitions(oresforge PRIVATE ATTO_FORGE_HOSTED_COUNTER=1)
 target_include_directories(oresforge PRIVATE include)
-target_link_libraries(oresforge PRIVATE "${counter_archive}" Threads::Threads ${CMAKE_DL_LIBS} m)
+target_link_libraries(oresforge PRIVATE "${counter_archive}" forge_counter_cells Threads::Threads ${CMAKE_DL_LIBS} m)
+
+# A separate rlib bundles the cell archive and scoped scheduler. Compiled
+# programs do not link the CLI or the register interpreter.
+set(counter_rlib "${CMAKE_CURRENT_BINARY_DIR}/libforge_counter_runtime.rlib")
+set(counter_stdlib stdc++)
+if(APPLE OR "c++" IN_LIST CMAKE_CXX_IMPLICIT_LINK_LIBRARIES)
+  set(counter_stdlib c++)
+endif()
+add_custom_command(OUTPUT "${counter_rlib}"
+  COMMAND "${ATTO_COUNTER_RUSTC}" --edition=2024 --crate-type=rlib --crate-name forge_counter_runtime
+    -Dwarnings -O "${CMAKE_CURRENT_SOURCE_DIR}/compiler/counter_runtime.rs"
+    "-Lnative=$<TARGET_FILE_DIR:forge_counter_cells>" -lstatic=forge_counter_cells
+    "-ldylib=${counter_stdlib}" -o "${counter_rlib}"
+  DEPENDS compiler/counter_runtime.rs compiler/counter_cells.rs forge_counter_cells
+          ${counter_inputs} VERBATIM)
+add_custom_target(forge_counter_runtime DEPENDS "${counter_rlib}")
+add_dependencies(oresforge forge_counter_runtime)
 
 if(BUILD_TESTING)
   set(counter_contract "${CMAKE_CURRENT_BINARY_DIR}/forge_counter_contract")
@@ -51,4 +71,13 @@ if(BUILD_TESTING)
   add_test(NAME forge_counter_guest
     COMMAND "${CMAKE_COMMAND}" -E env "COUNTER_COMPILER=$<TARGET_FILE:oresforge>" "${counter_contract}")
   set_tests_properties(forge_counter_guest PROPERTIES FIXTURES_REQUIRED forge_counter_contract TIMEOUT 60)
+  set(counter_native_test "${CMAKE_CURRENT_BINARY_DIR}/forge_counter_native_test")
+  add_test(NAME build_forge_counter_native
+    COMMAND "${ATTO_COUNTER_RUSTC}" --edition=2024 -Dwarnings
+      "${CMAKE_CURRENT_SOURCE_DIR}/tests/hosted_counter_native.rs" -o "${counter_native_test}")
+  set_tests_properties(build_forge_counter_native PROPERTIES FIXTURES_SETUP counter_native)
+  add_test(NAME forge_counter_native
+    COMMAND "${counter_native_test}" "$<TARGET_FILE:oresforge>" "${ATTO_COUNTER_RUSTC}"
+      "${counter_rlib}" "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/sharded-counter")
+  set_tests_properties(forge_counter_native PROPERTIES FIXTURES_REQUIRED counter_native TIMEOUT 300)
 endif()
