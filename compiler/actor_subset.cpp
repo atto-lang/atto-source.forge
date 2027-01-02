@@ -1,4 +1,5 @@
 #include "compiler/actor_subset.hpp"
+#include "include/atto/primitive_spelling.hpp"
 #include "runtime/actor_stackless.hpp"
 #include <array>
 #include <bit>
@@ -71,7 +72,8 @@ std::vector<Token> tokenize(std::string_view text) {
                                         std::to_string(i));
         }
         if (out.size() == 8192) throw std::invalid_argument("actor token budget");
-        out.push_back({std::string(text.substr(start, i - start)), start});
+        out.push_back({std::string(atto::forge::resolve_type_word(
+            text.substr(start, i - start), !out.empty() && out.back().value == ".")), start});
     }
     out.push_back({"<eof>", text.size()});
     return out;
@@ -97,7 +99,7 @@ class Parser final {
         if (s.empty() || !alpha(static_cast<unsigned char>(s.front())))
             reject("expected actor identifier");
         if (s == "any" || s == "unknown" || s == "async" ||
-            s == "self" || s == "int" || s == "pub" || s == "fnc" ||
+            s == "self" || atto::forge::primitive_name(s) || s == "pub" || s == "fnc" ||
             s == "actor" || s == "state" || s == "define" || s == "as" ||
             s == "end" || s == "return" || s == "if" || s == "then" ||
             s == "else" || s == "fi" || s == "on_message")

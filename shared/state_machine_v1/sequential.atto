@@ -1,0 +1,26 @@
+define state_machine Order as
+    initial state Pending { int cart; }
+    state Paid { int receipt; int cart; }
+    state Packed { int receipt; int tag; }
+    terminal state Shipped { int receipt; int tag; }
+    transition pay_card: Pending -> Paid;
+    transition pay_cash: Pending -> Paid;
+    transition express: Paid -> Packed;
+    transition regular: Paid -> Packed;
+    transition ship: Packed -> Shipped;
+end
+fnc main(card:int, decision:int, cash:int):int {
+    const pending = Order.Pending(decision);
+    const paid = if decision eq 0 then
+        Order.pay_card(take! pending, card);
+    else
+        Order.pay_cash(take! pending, cash);
+    fi;
+    const packed = if card eq 0 then
+        Order.express(take! paid, cash);
+    else
+        Order.regular(take! paid, decision);
+    fi;
+    const shipped = Order.ship(take! packed);
+    return shipped.receipt;
+}

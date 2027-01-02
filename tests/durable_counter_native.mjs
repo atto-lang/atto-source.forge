@@ -8,7 +8,7 @@ const dir=mkdtempSync(join(tmpdir(),'atto-forge-durable-'));
 const source=`define durable actor Counter as
     state count: int = 0;
     receive(ActorMail<int> mail) -> void {
-        self.count = self.count + mail.value;
+        self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });
     }
 end
 `;
@@ -22,7 +22,7 @@ function compile(text,mode=true,ok=true){
   const r=run(compiler,[...(mode?['--durable-counter-actor-v1']:[]),input,'-o',output]);
   assert.equal(r.status,ok?0:2,r.stderr);
   assert.equal(existsSync(output),ok);
-  if(!ok){assert.ok(r.stderr.trim());if(mode)assert.match(r.stderr,/E_DURABLE_COUNTER_ACTOR_ABI/);return;}
+  if(!ok){assert.ok(r.stderr.trim());if(mode)assert.match(r.stderr,/E_DURABLE_COUNTER_ACTOR_ABI|E_SEALED/);return r.stderr;}
   return readFileSync(output);
 }
 function metadata(field) {
@@ -80,16 +80,24 @@ try{
     source.replace('durable actor','persistent actor'),
     source.replace('= 0;','= 1;'),
     source.replace('state count','pub state count'),
-    source.replace('self.count + mail.value','self.count - mail.value'),
+    source.replace('s.count + mail.value','s.count - mail.value'),
     source.replace('mail.value','9'),
     source.replace('ActorMail<int>','ActorMail<bool>'),
-    source.replace('self.count =','self.unknown ='),
+    source.replace('s.count =','s.unknown ='),
     source.replace('receive(','pub receive('),
-    source.replace('self.count = self.count + mail.value;','self.count = self.count + mail.value; self.count = 0;'),
+    source.replace('+ mail.value;','+ mail.value; s.count = 0;'),
+    source.replace('critical-write','critical-read'),source.replaceAll('s.count','mail.count'),
+    source.replace('|s|','|mail|'),source.replace('|s|','|other|'),
     source+'\npub fnc main()->int {return 0;}',
     source+'//\u0000',
     source.replaceAll('count','self')
   ])compile(bad,true,false);
+  // Every actor reaches its state through handle_state, durable ones included.
+  const guarded='self.handle_state(critical-write |s| -> { s.count = s.count + mail.value; });';
+  assert.ok(source.includes(guarded));
+  for(const direct of ['self.count = self.count + mail.value;',guarded+' self.count = 0;',guarded.replace('= s.count','= self.count')])
+    assert.match(compile(source.replace(guarded,direct),true,false),/E_SEALED/);
+  assert.deepEqual(compile(source),compile(source.replace('self.handle_state','handle_state').replaceAll('s.count','state_.count').replace('|s|','|state_|')));
   compile(source,false,false);
   console.log('FORGE_NATIVE_DURABLE_SCHEMA_AND_244_TRANSITIONS_PASS');
   console.log('FORGE_DESCRIPTOR_HEX='+metadata('count').toString('hex'));

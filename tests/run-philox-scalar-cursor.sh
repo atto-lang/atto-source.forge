@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
-test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = 70a92c497bb09d39cd9127371ba62c7257d5f290
-test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = 3b9c79ac74a3253d364edc9ad0440cc47170c1ff
-test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = 0dbc72ee818c6dee0d2e317a79310f388738f562
+test "$(git hash-object tests/fixtures/philox-cursor-normal.atto)" = 5442c7c82ed8b48eef6958d34babb7f0f3a8a19e
+test "$(git hash-object tests/fixtures/philox-cursor-carry.atto)" = 7f2d92ff1257950eb708166e53c4d842a9e05401
+test "$(git hash-object tests/fixtures/philox-cursor-terminal.atto)" = 3e58b54643067488f6ad1281a43d6ed86060867a
 work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/philox-cursor.XXXXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 cmake -S . -B "$work/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release

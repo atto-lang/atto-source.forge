@@ -13,9 +13,10 @@ pub fnc main(i128 a, i128 b): i128 {
 The two parameters must be named `a` and `b`. Choose a single type from
 `i128`, `u128`, `i256` and `u256` for both parameters and the result.
 Use one return expression with at least one operation. The profile accepts
-parentheses, addition, subtraction, multiplication, division and named
-remainder. Multiplication and division bind tighter than addition and
-subtraction. Binary operators at equal precedence associate to the left.
+parentheses, addition, subtraction, multiplication, and named whole-number
+division and remainder: `Integer.div_trunc(x, y)` and `Integer.rem(x, y)`.
+`/` is refused with `E_INT_DIVISION`, because `/` on two integers gives a
+`double`. Multiplication binds tighter than addition and subtraction. Binary operators at equal precedence associate to the left.
 The compiler rejects sources over 4,096 bytes, nesting deeper than 32
 and more than 32 operations. There are no implicit conversions.
 

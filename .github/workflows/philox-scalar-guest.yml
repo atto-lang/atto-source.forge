@@ -27,8 +27,8 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED_HEAD"
           git rev-parse 'HEAD^{tree}'
-          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 87e0e295357af9839ed45a8fa628abdfa2930495
-          test "$(git hash-object tests/fixtures/philox-word-at-budgeted.atto)" = c744a1ac5e4eedeb2f86e5db64591a3ca3f6b80a
+          test "$(git hash-object tests/fixtures/philox-word-at-v1.atto)" = 500cbc027458e0b548e4b2118e6050b7ba016f54
+          test "$(git hash-object tests/fixtures/philox-word-at-budgeted.atto)" = c0e74b7237e77559d21c06b9f655d9f5cf765290
           cmake -S . -B "$RUNNER_TEMP/build" -DBUILD_TESTING=OFF -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
           sha256sum "$RUNNER_TEMP/build/oresforge"

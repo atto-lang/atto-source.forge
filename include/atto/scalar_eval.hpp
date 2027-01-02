@@ -91,8 +91,9 @@ struct Evaluated {
       else if(n.op==Op::refine){
         if(x<n.value||x>n.upper)return {{},EvalError::refinement_violation};
         value=x;
-      }else{
-        if(n.op==Op::bnot)return {{},EvalError::invalid_ast};
+      }
+      else if(n.op==Op::bnot)value=bit_not(x);
+      else{
         auto b=self(self,n.right);if(!b.ok())return b;
         const auto y=*b.value;
         switch(n.op){
@@ -106,6 +107,15 @@ struct Evaluated {
           case Op::div:
             if(y==0)return {{},EvalError::divide_by_zero};
             value=checked_div(x,y);break;
+          case Op::rem:
+            if(y==0)return {{},EvalError::divide_by_zero};
+            value=checked_rem(x,y);break;
+          case Op::shl: case Op::lshr: case Op::ashr:
+            if(y<0||y>63)return {{},EvalError::shift_distance};
+            value=n.op==Op::shl?shl_i64(x,y):n.op==Op::lshr?lshr_i64(x,y):ashr_i64(x,y);break;
+          case Op::band:value=bit_and(x,y);break;
+          case Op::bor:value=bit_or(x,y);break;
+          case Op::bxor:value=bit_xor(x,y);break;
           default:return {{},EvalError::invalid_ast};
         }
       }

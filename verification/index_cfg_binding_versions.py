@@ -127,10 +127,10 @@ int main(){Outcome o{};oresforge_entry_effect(&o);std::cout<<o.value<<' '<<o.tag
                 need(rejected.returncode != 0 and not rejected.stdout,"mutable names exported")
                 cases += 1
     for body,expect,joins in (
-        ("let int x = 42; if false then set x = 1 / 0; fi return x;",(42,0,0),1),
-        ("let int x = 42; if true then set x = 1 / 0; fi return x;",(0,0,65538),1),
+        ("let int x = 42; if false then set x = Integer.div_trunc(1, 0); fi return x;",(42,0,0),1),
+        ("let int x = 42; if true then set x = Integer.div_trunc(1, 0); fi return x;",(0,0,65538),1),
         ("let int x = 9223372036854775807; if true then set x = x+1; fi return x;",(0,0,65537),1),
-        ("let int x = 1 / 0; if true then set x = 42; fi return x;",(0,0,65538),1),
+        ("let int x = Integer.div_trunc(1, 0); if true then set x = 42; fi return x;",(0,0,65538),1),
         ("const int x = 40; const int y = x+2; return y;",(42,0,0),0),
         ("let int x = 40; const int old = x; if true then set x = x+2; fi return x-old;",(2,0,0),1),
     ):

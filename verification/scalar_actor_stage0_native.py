@@ -1,4 +1,4 @@
-"""Compile closed legacy stage-0 source to C++, then link real native heap/frames.
+"""Compile closed stage-0 source to C++, then link real native heap/frames.
 No production compiler CLI, general actor syntax or suspension claim.
 """
 import argparse
@@ -27,12 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
     run([a.cxx, '-std=c++20', *flags, *link_flags, '-I.', 'compiler/actor_source.cpp',
          'verification/scalar_actor_stage0_emit.cpp', '-o', str(emitter)])
     run([a.cc, '-std=c11', *flags, '-c', 'runtime/arena/ActorOwnedI64Heap.c', '-o', str(heap)])
-    def source(initial, op):
-        return f'define actor Counter as let int total: {initial} receive(int msg) -> int :: total = total {op} msg; return total; end end\n'
     def sealed_source(initial, op):
-        return f'define actor Counter as state {{ let int total: {initial}; }} receive(int msg) -> int :: return state_w(|s| -> {{ s.total = s.total {op} msg; return s.total; }}); end end\n'
+        return f'define actor Counter as state {{ let int total: {initial}; }} receive(ActorMail<int> msg) -> int :: return state_w(|s| -> {{ s.total = s.total {op} msg.value; return s.total; }}); end end\n'
     def read_source():
-        return 'define actor Counter as state { let int total: 42; } receive(int msg) -> int :: return state_ro(|s| -> s.total); end end\n'
+        return 'define actor Counter as state { let int total: 42; } receive(ActorMail<int> msg) -> int :: return state_ro(|s| -> s.total); end end\n'
     def boundary(cpp, label, initial, expected, overflow, protected, readonly, mutation=False):
         binary = work / (label + '-fuel-boundary')
         macros = [f'-D{k}={v}' for k,v in zip(
@@ -47,12 +45,10 @@ with tempfile.TemporaryDirectory() as tmp:
             got = subprocess.run([str(binary)], capture_output=True, timeout=10)
             if got.returncode != 1 or b'EMITTED_FUEL_BOUNDARY_FAIL' not in got.stderr or b'ERROR: AddressSanitizer' in got.stderr or b'runtime error:' in got.stderr:
                 raise RuntimeError('mutation was not rejected by semantic witness: ' + label)
-    for label, initial, op, expected in [('add', 37, '+', [39,38,42,40,'INT64_MAX']),
-                                          ('sub', 47, '-', [45,46,42,44,'INT64_MIN']),
-                                          ('sealed_add', 37, '+', [39,38,42,40,'INT64_MAX']),
+    for label, initial, op, expected in [('sealed_add', 37, '+', [39,38,42,40,'INT64_MAX']),
                                           ('sealed_sub', 47, '-', [45,46,42,44,'INT64_MIN'])]:
         src = work / (label + '.atto')
-        src.write_text((sealed_source if label.startswith('sealed_') else source)(initial, op), encoding='ascii')
+        src.write_text(sealed_source(initial, op), encoding='ascii')
         cpp = work / (label + '.cpp')
         with cpp.open('wb') as out:
             subprocess.run([str(emitter), str(src)], stdout=out, check=True, timeout=10)
@@ -61,7 +57,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run([a.cxx, '-std=c++20', *flags, *link_flags, '-pthread', '-I.', *macros, str(cpp), str(heap),
              'runtime/scalar_actor.cpp', 'verification/scalar_actor_stage0_guest.cpp', '-o', str(binary)])
         run([str(binary)])
-        boundary(cpp, label, initial, expected[0], expected[4], label.startswith('sealed_'), False)
+        boundary(cpp, label, initial, expected[0], expected[4], True, False)
     # Read-only compiled callback is exercised with the same real actor heap.
     src = work / 'sealed_read.atto'
     src.write_text(read_source(), encoding='ascii')
@@ -83,7 +79,7 @@ with tempfile.TemporaryDirectory() as tmp:
         mutant = work / (name + '.cpp')
         mutant.write_text(original.replace(charge, '  (void)frames;'), encoding='ascii')
         boundary(mutant, name, 37, 39, 'INT64_MAX', True, False, mutation=True)
-    print('EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=5 mutants=2')
+    print('EMITTED_FUEL_BOUNDARY_MATRIX_PASS profiles=3 mutants=2')
     # The canonical aliases must emit byte-identical native code, not just
     # coincidentally produce the same scalar result.
     alias_cases = [
@@ -102,7 +98,7 @@ with tempfile.TemporaryDirectory() as tmp:
                 if got.stdout != expected_cpp:
                     raise RuntimeError('alias changed verified native output')
     for bad in [sealed_source(0, '+').replace('state_w', 'state_ro'),
-                sealed_source(0, '+').replace('s.total = s.total + msg', 'total = total + msg'),
+                sealed_source(0, '+').replace('s.total = s.total + msg.value', 'total = total + msg.value'),
                 sealed_source(0, '+').replace('return s.total;', 'return s;'),
                 sealed_source(0, '+').replace('|s|', '|msg|'),
                 sealed_source(0, '+').replace('return s.total;', 'await msg; return s.total;'),
@@ -113,15 +109,31 @@ with tempfile.TemporaryDirectory() as tmp:
                 sealed_source(0, '+').replace('|s|', '|_|').replace('s.total', '_.total'),
                 sealed_source(0, '+').replace('|s|', '|Counter|').replace('s.total', 'Counter.total'),
                 read_source().replace('state_ro(', 'handle_state(critical-write '),
-                source(2**63, '+'), source(-2**63-1, '-'), source(0, '+') + ' junk',
-                source(0, '+').replace('total + msg','await msg'),
-                source(0, '+').replace('Counter','await'), ' ' * 8193,
-                *[source(0, '+').replace('Counter', word) for word in ('panic', 'raise', 'throw', 'trap')]]:
+                sealed_source(2**63, '+'), sealed_source(-2**63-1, '-'), sealed_source(0, '+') + ' junk',
+                sealed_source(0, '+').replace('s.total + msg.value','await msg'),
+                sealed_source(0, '+').replace('Counter','await'), ' ' * 8193,
+                # receive takes only ActorMail<T>, and the message is its value.
+                sealed_source(0, '+').replace('ActorMail<int> msg', 'int msg'),
+                sealed_source(0, '+').replace('ActorMail<int> msg', 'int msg').replace('msg.value', 'msg'),
+                read_source().replace('ActorMail<int> msg', 'int msg'),
+                sealed_source(0, '+').replace('ActorMail<int>', 'ActorMail<bool>'),
+                sealed_source(0, '+').replace('msg.value', 'msg'),
+                *[sealed_source(0, '+').replace('Counter', word) for word in ('panic', 'raise', 'throw', 'trap')]]:
         src = work / 'denied.atto'
         src.write_text(bad, encoding='ascii')
         result = subprocess.run([str(emitter), str(src)], capture_output=True, timeout=10)
         if result.returncode != 1 or result.stdout or b'actor source:' not in result.stderr:
             raise RuntimeError('invalid source was not rejected before emission')
+    # An actor keeps its fields in a state block, which takes '=' or ':'.
+    src = work / 'field.atto'
+    src.write_text('define actor Counter as let int total: 0; receive(ActorMail<int> msg) -> int :: total = total + msg.value; return total; end end\n', encoding='ascii')
+    result = subprocess.run([str(emitter), str(src)], capture_output=True, timeout=10)
+    if result.returncode != 1 or result.stdout or b'E_ACTOR_FIELD' not in result.stderr:
+        raise RuntimeError('a field outside the state block was not refused')
+    src.write_text(sealed_source(37, '+').replace('total: 37', 'total = 37'), encoding='ascii')
+    result = subprocess.run([str(emitter), str(src)], capture_output=True, check=True, timeout=10)
+    if result.stdout != (work / 'sealed_add.cpp').read_bytes():
+        raise RuntimeError("'=' and ':' must give the same code")
     # Exercise the trusted native heap ABI independently of parser admission.
     # Each denial runs in a fresh process: native invariant failures abort.
     probe = work / 'sealed_heap_probe.c'
@@ -185,4 +197,4 @@ int main(int argc, char** argv) {
         result = subprocess.run([str(binary), mode], capture_output=True, timeout=10)
         if result.returncode != -6 or result.stdout or b'ERROR: AddressSanitizer' in result.stderr or b'runtime error:' in result.stderr:
             raise RuntimeError('expected native invariant abort: ' + mode)
-    print('FORGE_STAGE0_NATIVE: 5 standalone guests, 14 alias emission controls, 22 source denials, 12 heap authority controls PASS')
+    print('FORGE_STAGE0_NATIVE: 5 standalone guests, 14 alias emission controls, 29 source denials, 12 heap authority controls PASS')

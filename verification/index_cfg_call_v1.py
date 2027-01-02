@@ -102,7 +102,7 @@ with tempfile.TemporaryDirectory() as directory:
         ("overflow", "0 - 9223372036854775807 - 1, 0 - 1"),
     )
     for label, args in division_cases:
-        source = ("fnc calculate(int a, int b): int { return a / b; }\n"
+        source = ("fnc calculate(int a, int b): int { return Integer.div_trunc(a, b); }\n"
                   f"pub fnc main(): int {{ return calculate({args}); }}\n")
         unit = "src/division_" + label + ".atto"
         r = run(source, unit)
