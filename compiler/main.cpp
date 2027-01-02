@@ -19,6 +19,7 @@
 #include "compiler/select_arms_v1.hpp"
 #include "compiler/ir.hpp"
 #include "compiler/optimization_cli.hpp"
+#include "compiler/pthreads_option.hpp"
 #include "compiler/alloc_experiment.hpp"
 #include "codegen/native.hpp"
 #include <array>
@@ -57,6 +58,15 @@ std::vector<std::int64_t> call_arguments(int argc,char** argv) {
 }
 }
 int main(int argc,char** argv) {
+  oresforge::cli::Pthreads pthreads;
+  try {
+    pthreads = oresforge::cli::take_pthreads(argc,argv);
+  } catch (const std::exception& error) {
+    std::cerr << error.what() << '\n';
+    return 2;
+  }
+  argc = static_cast<int>(pthreads.arguments.size()) - 1;
+  argv = pthreads.arguments.data();
   if (argc > 1 && (std::string_view(argv[1]) == "--native-dep-v1" ||
                    std::string_view(argv[1]) == "--native-session-v1"))
     return oresforge::native_dependency_v1::run(argc,argv);
