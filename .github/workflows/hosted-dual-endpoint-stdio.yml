@@ -1,7 +1,7 @@
 name: Hosted dual and triple endpoint guest qualification
 on:
   pull_request:
-    paths: ['include/atto/**','contracts/unicode/**','tools/forge_scalar.cpp','runtime/HostedStdout.cpp','CMakeLists.txt','tests/hosted*stdio*v1.sh','tests/fixtures/stdio-dual-endpoint-v1/**','.github/workflows/hosted-dual-endpoint-stdio.yml']
+    paths: ['include/atto/**','contracts/unicode/**','tools/forge_scalar.cpp','runtime/HostedStdout.cpp','runtime/hosted_serial_actor_v1.hpp','runtime/scalar_actor.*','runtime/arena/ActorOwnedI64Heap.*','tests/hosted-serial-actor-v1.sh','CMakeLists.txt','tests/hosted*stdio*v1.sh','tests/fixtures/stdio-dual-endpoint-v1/**','.github/workflows/hosted-dual-endpoint-stdio.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,7 +17,7 @@ jobs:
       - run: |
           set -euo pipefail
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
-          cmake --build build --target forge_scalar -j2
+          cmake --build build --target forge_scalar oresforge_scalar_actor -j2
           test -c /dev/full
           bash tests/hosted_static_stdio_v1.sh build/forge_scalar g++
           bash tests/hosted_expression_stdio_v1.sh build/forge_scalar g++
@@ -25,3 +25,5 @@ jobs:
           bash tests/hosted-dual-endpoint-stdio-v1.sh build/forge_scalar g++
           bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar g++
           bash tests/hosted-triple-endpoint-stdio-v1.sh build/forge_scalar clang++
+          bash tests/hosted-serial-actor-v1.sh build/forge_scalar g++ build/liboresforge_scalar_actor.a
+          bash tests/hosted-serial-actor-v1.sh build/forge_scalar clang++ build/liboresforge_scalar_actor.a
