@@ -107,6 +107,7 @@ class Parser {
       next(true);
       return grouped_getter(false);
     }
+    if (tok_.text=="constructor") return StructValues(*this).parse();
     if (tok_.text=="define") {
       Parser probe(source_);
       probe.next();
