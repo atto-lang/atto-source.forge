@@ -1,4 +1,5 @@
-# i32 never becomes int without a written conversion.
+# int and i32 never become each other without a written conversion
+# (atto-spec decisions/2027-01-01-integer-conversions.md).
 foreach(var SCALAR CXX ROOT OUT_DIR)
   if(NOT DEFINED ${var})
     message(FATAL_ERROR "missing ${var}")
@@ -51,3 +52,31 @@ prints(39 "fnc f(int x): int { return x; } ${m} val int p = (a as int) + c; val 
 prints(20 "${m} val i32 t = a + (1 + 2); val i32 u = a & 3; val i32 v = true ? a : 1; return (t + u + v) as int; }")
 # The conversion does not retype `x`: its own arithmetic stays 32-bit.
 prints(E_I32_OVERFLOW "pub fnc main(): int { val i32 x = 2147483647; val int w = x as int; val y = x + 1; return w; }")
+
+# The other direction, also when the value is known to fit.
+foreach(body
+    "val i32 b = c; return 1;" "val i32 b = c + 1; return 1;" "val i32 b = true ? c : 1; return 1;"
+    "val i32 b = a as int; return 1;" "val k = 3; val i32 b = k; return 1;")
+  rejects(E_IMPLICIT_NARROWING "${m} ${body} }")
+endforeach()
+rejects(E_IMPLICIT_NARROWING "fnc f(i32 x): int { return x as int; } ${m} return f(c); }")
+rejects(E_IMPLICIT_NARROWING "fnc f(int x): i32 { return x; } ${m} return f(1) as int; }")
+
+# Every cast spelling: 9 + 9 + 9 + 7 = 34. Casting an i32 to i32 changes nothing.
+prints(34 "fnc f(i32 x): int { return x as int; } ${m} val i32 p = c as i32; val i32 q = <i32>c; return f(p + q) + f(c::<i32>) + f(a as i32); }")
+prints(16 "${m} return (a + (c as i32)) as int; }")
+prints(8 "fnc f(int x): i32 { return x as i32; } ${m} return f(8) as int; }")
+# Both edges fit, and one past each edge fails when it runs.
+foreach(edge 2147483647 -2147483648)
+  prints(${edge} "pub fnc main(): int { val int w = ${edge}; val i32 n = w as i32; return n as int; }")
+endforeach()
+foreach(past 2147483648 -2147483649)
+  prints(E_I32_OVERFLOW "pub fnc main(): int { val int w = ${past}; val i32 n = w as i32; return 1; }")
+  rejects(E_I32_RANGE "pub fnc main(): int { val i32 n = ${past} as i32; return 1; }")
+endforeach()
+# The conversion does not retype `w`, and an unused result is still checked.
+prints(3000000000 "pub fnc main(): int { val int w = 1500000000; val i32 n = w as i32; return w + w; }")
+# Literals need no conversion.
+prints(-2147483648 "pub fnc main(): int { val i32 low = -2147483648; return low as int; }")
+# `as?` is not supported yet and is refused.
+rejects(E_REFINEMENT_CAST "${m} val b = c as? i32; return 1; }")
