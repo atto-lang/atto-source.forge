@@ -8,6 +8,37 @@
 #include <string_view>
 #include <vector>
 namespace atto::forge::hosted_stdio {
+inline std::optional<std::string> decode_literal(std::string_view token) {
+  if (token.size()<2 || token.front()!='"' || token.back()!='"') return std::nullopt;
+  std::string text;
+  for(std::size_t i=1;i+1<token.size();++i){
+    const char c=token[i];
+    if(static_cast<unsigned char>(c)<32)return std::nullopt;
+    if(c!='\\'){text+=c;continue;}
+    if(++i+1>=token.size())return std::nullopt;
+    switch(token[i]){
+      case 'n':text+='\n';break;case 'r':text+='\r';break;case 't':text+='\t';break;
+      case '\\':text+='\\';break;
+      case 'u':{
+        if(i+4>=token.size()-1)return std::nullopt;
+        unsigned n=0;
+        for(unsigned j=0;j<4;++j){
+          const char h=token[++i];unsigned d;
+          if(h>='0'&&h<='9')d=static_cast<unsigned>(h-'0');
+          else if(h>='a'&&h<='f')d=static_cast<unsigned>(h-'a'+10);
+          else if(h>='A'&&h<='F')d=static_cast<unsigned>(h-'A'+10);
+          else return std::nullopt;
+          n=n*16+d;
+        }
+        // Restricted escape profile: ASCII only; raw Unicode uses lexer validation.
+        if(n>127)return std::nullopt;
+        text+=static_cast<char>(n);break;
+      }
+      default:return std::nullopt;
+    }
+  }
+  return text;
+}
 inline std::optional<std::string> compile(std::string_view source) {
   using scalar::Kind;
   const auto lex = scalar::tokenize(source);
@@ -34,34 +65,8 @@ inline std::optional<std::string> compile(std::string_view source) {
   };
   auto value=[&]()->std::optional<std::string>{
     if(lex.tokens[at].kind==Kind::quoted){
-      const auto token=peek();++at;std::string text;
-      for(std::size_t i=1;i+1<token.size();++i){
-        const char c=token[i];
-        if(static_cast<unsigned char>(c)<32)return std::nullopt;
-        if(c!='\\'){text+=c;continue;}
-        if(++i+1>=token.size())return std::nullopt;
-        switch(token[i]){
-          case 'n':text+='\n';break;case 'r':text+='\r';break;case 't':text+='\t';break;
-          case '\\':text+='\\';break;
-          case 'u':{
-            if(i+4>=token.size()-1)return std::nullopt;
-            unsigned n=0;
-            for(unsigned j=0;j<4;++j){
-              const char h=token[++i];unsigned d;
-              if(h>='0'&&h<='9')d=static_cast<unsigned>(h-'0');
-              else if(h>='a'&&h<='f')d=static_cast<unsigned>(h-'a'+10);
-              else if(h>='A'&&h<='F')d=static_cast<unsigned>(h-'A'+10);
-              else return std::nullopt;
-              n=n*16+d;
-            }
-            // Restricted escape profile: ASCII only; raw Unicode uses lexer validation.
-            if(n>127)return std::nullopt;
-            text+=static_cast<char>(n);break;
-          }
-          default:return std::nullopt;
-        }
-      }
-      return text;
+      const auto token=peek();++at;
+      return decode_literal(token);
     }
     if(word("true"))return "true";
     if(word("false"))return "false";

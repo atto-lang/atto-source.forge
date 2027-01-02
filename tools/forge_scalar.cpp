@@ -1,6 +1,7 @@
 #include "atto/scalar_emit.hpp"
 #include "atto/verified_scalar_frame.hpp"
 #include "atto/hosted_static_stdio_v1.hpp"
+#include "atto/hosted_expression_stdio_v1.hpp"
 #include "atto/list_pattern_guest.hpp"
 #include "atto/closed_recursive_source.hpp"
 #include "atto/durable_counter_emit.hpp"
@@ -170,9 +171,10 @@ int main(int argc, char** argv) {
   const bool durable = scalar_codec || (argc == 5 && std::string(argv[1]) == "--durable-counter-actor-v1");
   const bool list_profile = argc == 5 && std::string(argv[1]) == "--list-pattern-v1";
   const bool hosted_stdio = argc == 5 && std::string(argv[1]) == "--hosted-static-stdio-v1";
-  const int offset = (strict || verified_frame || disable_frame || durable || list_profile || hosted_stdio) ? 1 : 0;
+  const bool expression_stdio = argc == 5 && std::string(argv[1]) == "--hosted-expression-stdio-v1";
+  const int offset = (strict || verified_frame || disable_frame || durable || list_profile || hosted_stdio || expression_stdio) ? 1 : 0;
   if (argc != 4 + offset || std::string(argv[2+offset]) != "-o")
-    return deny("E_USAGE: forge_scalar [--verified-frame-v1|--no-verified-frame-v1|--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1] input.atto -o output.cpp");
+    return deny("E_USAGE: forge_scalar [--verified-frame-v1|--no-verified-frame-v1|--verify=strict|--durable-counter-actor-v1|--durable-scalar-codec-v1|--list-pattern-v1|--hosted-static-stdio-v1|--hosted-expression-stdio-v1] input.atto -o output.cpp");
   const fs::path input(argv[1+offset]), output(argv[3+offset]);
   if (input.extension() != ".atto" || output.extension() != ".cpp")
     return deny("E_PATH: expected .atto and .cpp");
@@ -237,7 +239,14 @@ int main(int argc, char** argv) {
     return deny("E_SOURCE: changing or truncated input");
   }
   std::optional<std::string> generated;
-  if (hosted_stdio) {
+  if (expression_stdio) {
+    try {
+      generated = atto::forge::hosted_expression::compile(source);
+    } catch (const atto::forge::hosted_expression::Rejected& error) {
+      std::cerr << error.code << " byte=" << error.offset << '\n';
+      return 2;
+    }
+  } else if (hosted_stdio) {
     generated = atto::forge::hosted_stdio::compile(source);
     if (!generated) return deny("E_HOSTED_STDIO_PROFILE");
   } else if (list_profile) {
