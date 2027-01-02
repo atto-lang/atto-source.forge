@@ -2336,9 +2336,16 @@ class Parser {
         auto binding=std::find_if(bindings_.begin(),bindings_.end(),[&](const auto& x){return x.first==n;});
         auto decl=std::find_if(mutable_types.begin(),mutable_types.end(),[&](const auto& x){return x.first==n;});
         if(binding==bindings_.end()||decl==mutable_types.end()){
+          const auto name_offset=tokens_[pos_-2].offset;
+          // Only a complete replacement of a fixed binding is E_IMMUTABLE.
+          // A missing or malformed right side stays a syntax error.
+          if(!strict_&&binding!=bindings_.end()){
+            const auto rhs=expr(0);
+            if(!rhs||!take(Kind::semicolon)){fail(ParseError::syntax);return std::nullopt;}
+          }
           fail(strict_?ParseError::verify_unsupported:
                binding==bindings_.end()?ParseError::unbound_local:ParseError::immutable_reassignment);
-          if(!strict_)out_.error_offset=tokens_[pos_-2].offset;
+          if(!strict_)out_.error_offset=name_offset;
           return std::nullopt;
         }
         // Expression parsing may grow the binding vector. Retain an index
