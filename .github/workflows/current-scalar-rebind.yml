@@ -36,7 +36,7 @@ jobs:
           set -euo pipefail
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
-          printf '%s\n' 'fnc change(rebind int n):int{set n=n+1;set n=n*2;return n;} fnc outer(int n):int{return n+change(n);} fnc main():int{return outer(14)-2;}' > "$work/guest.atto"
+          printf '%s\n' 'fnc change(rebind int n):int{set n <- n+1;set n <- n*2;return n;} fnc outer(int n):int{return n+change(n);} fnc main():int{return outer(14)-2;}' > "$work/guest.atto"
           test "$(build/oresforge run "$work/guest.atto")" = 42
           build/oresforge emit-asm x86_64 "$work/guest.atto" > "$work/guest.s"
           printf '%s\n' '#include <stdint.h>' 'extern int64_t oresforge_entry(void);' 'int main(void){return oresforge_entry()==42?0:1;}' > "$work/host.c"
@@ -50,7 +50,7 @@ jobs:
             build/oresforge emit-asm x86_64 "$work/$name.atto" > "$work/$name.s"
           done
           cmp "$work/fixed.s" "$work/marked.s"
-          printf '%s\n' 'fnc bad(int n):int{set n=2;return n;} fnc main():int{return bad(1);}' > "$work/reject.atto"
+          printf '%s\n' 'fnc bad(int n):int{set n <- 2;return n;} fnc main():int{return bad(1);}' > "$work/reject.atto"
           if build/oresforge emit-asm x86_64 "$work/reject.atto" > "$work/reject.s" 2> "$work/reject.log"; then exit 1; fi
           test ! -s "$work/reject.s"
           grep -F E_IMMUTABLE_REBIND "$work/reject.log"

@@ -144,7 +144,7 @@ test -s "$work/immutable.s"
 cmp "$work/expected" "$work/stdout"
 test ! -s "$work/stderr"
 immutable_negative=0
-for body in 'const x = x; return 42;' 'const x = true; return 42;' 'const x = 1; const x = 2; return x;' 'const x = 1; set x = 2; return x;' 'if true then const x = 1; return x; fi return 42;' 'const x = 1; return x();'; do
+for body in 'const x = x; return 42;' 'const x = true; return 42;' 'const x = 1; const x = 2; return x;' 'const x = 1; set x <- 2; return x;' 'if true then const x = 1; return x; fi return 42;' 'const x = 1; return x();'; do
   printf 'pub fnc main(): int { %s }\n' "$body" > "$work/negative.atto"
   status=0
   "$compiler" emit-call-asm x86_64 "$work/negative.atto" > "$work/negative.s" 2> "$work/negative.err" || status=$?

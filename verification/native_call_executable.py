@@ -145,7 +145,7 @@ OPTION_INVALID = (
     ("bool-local-int-return", "fnc main():int{val bool b=true; return b;}", "Boolean is not an int"),
     ("bool-local-int-arithmetic", "fnc main():int{val bool b=true; return b+1;}", "Boolean is not an int"),
     ("bool-local-mutable", "fnc main():int{let bool b=true; return 42;}", "typed Boolean local requires immutable"),
-    ("bool-local-set", "fnc main():int{val bool b=true; set b=false; return 42;}", "scalar update requires a mutable int local"),
+    ("bool-local-set", "fnc main():int{val bool b=true; set b <- false; return 42;}", "scalar update requires a mutable int local"),
     ("bool-local-postfix", "fnc main():int{val bool b=true; if b¬ then return 42; fi return 0;}", "unexpected token"),
     ("bool-local-composite", "fnc main():int{val bool b=true; if b ¬eq true then return 42; fi return 0;}", "unexpected token"),
     ("bool-local-composite-equal", "fnc main():int{val bool b=true; if b ¬= true then return 42; fi return 0;}", "unexpected token"),

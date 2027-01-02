@@ -121,25 +121,25 @@ int main(){Outcome o{};oresforge_entry_effect(&o);std::cout<<o.value<<' '<<o.tag
     for start in (0,7,41,hi-2):
         for a in (False,True):
             for b in (False,True):
-                source = f"pub fnc main(): int {{ let int x = {start}; if {str(a).lower()} then set x = x + 1; fi if {str(b).lower()} then set x = x + 1; fi return x; }}\n"
+                source = f"pub fnc main(): int {{ let int x = {start}; if {str(a).lower()} then set x <- x + 1; fi if {str(b).lower()} then set x <- x + 1; fi return x; }}\n"
                 check(source,(start+int(a)+int(b),0,0),2)
                 rejected = run([compiler,"--index-facts-v1",str(src),"src/versions.atto"])
                 need(rejected.returncode != 0 and not rejected.stdout,"mutable names exported")
                 cases += 1
     for body,expect,joins in (
-        ("let int x = 42; if false then set x = Integer.div_trunc(1, 0); fi return x;",(42,0,0),1),
-        ("let int x = 42; if true then set x = Integer.div_trunc(1, 0); fi return x;",(0,0,65538),1),
-        ("let int x = 9223372036854775807; if true then set x = x+1; fi return x;",(0,0,65537),1),
-        ("let int x = Integer.div_trunc(1, 0); if true then set x = 42; fi return x;",(0,0,65538),1),
+        ("let int x = 42; if false then set x <- Integer.div_trunc(1, 0); fi return x;",(42,0,0),1),
+        ("let int x = 42; if true then set x <- Integer.div_trunc(1, 0); fi return x;",(0,0,65538),1),
+        ("let int x = 9223372036854775807; if true then set x <- x+1; fi return x;",(0,0,65537),1),
+        ("let int x = Integer.div_trunc(1, 0); if true then set x <- 42; fi return x;",(0,0,65538),1),
         ("const int x = 40; const int y = x+2; return y;",(42,0,0),0),
-        ("let int x = 40; const int old = x; if true then set x = x+2; fi return x-old;",(2,0,0),1),
+        ("let int x = 40; const int old = x; if true then set x <- x+2; fi return x-old;",(2,0,0),1),
     ):
         check("pub fnc main(): int {"+body+"}\n",expect,joins)
         cases += 1
     for bad in (
-        "pub fnc main():int{const x=1; if true then set x=42; fi return x;}",
-        "pub fnc main():int{let int x=1; if true then set x=false; fi return x;}",
-        "pub fnc main():int{let int x=1; if true then set missing=42; fi return x;}",
+        "pub fnc main():int{const x=1; if true then set x <- 42; fi return x;}",
+        "pub fnc main():int{let int x=1; if true then set x <- false; fi return x;}",
+        "pub fnc main():int{let int x=1; if true then set missing <- 42; fi return x;}",
         "pub fnc main():int{let int x=1; x=42; return x;}",
     ):
         src.write_text(bad)

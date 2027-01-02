@@ -556,9 +556,8 @@ class Parser {
                 const auto count=matcher_literal();
                 if (count<1 || count>16) fail("receiver loop budget");
                 expect(";");
-                const bool directional=take("set");
-                expect(index);
-                if (directional) expect_update(); else expect("=");
+                if(token_.text==index) needs_arrow(index);
+                expect("set"); expect(index); expect_arrow(index);
                 expect(index); expect("+");
                 expect("1"); expect(")"); expect("{");
                 const auto body=token_;
@@ -907,7 +906,15 @@ class Parser {
     next(); return true;
   }
   void expect(std::string_view s) {if(!take(s))fail("unexpected token");}
-  // After `set name`: the arrow `<-`, or the older `=`. The arrow is two
+  [[noreturn]] void needs_arrow(std::string_view name) {
+    fail(("E_ASSIGN_NEEDS_ARROW: write `set "+std::string(name)+" <- value` to give a variable a new value").c_str());
+  }
+  // After `set name`: a variable takes only the arrow.
+  void expect_arrow(std::string_view name) {
+    if(token_.text=="=") needs_arrow(name);
+    expect_update();
+  }
+  // After `set place`: the arrow `<-`, or `=` for a field. The arrow is two
   // tokens here, because `a<-b` is also a comparison with a negative number.
   void expect_update() {
     if(take("="))return;
@@ -1519,7 +1526,7 @@ class Parser {
       const auto binding=int_locals_.find(name);
       if(binding==int_locals_.end() || !binding->second.writable)
         fail("scalar update requires a mutable int local");
-      expect_update();
+      expect_arrow(name);
       flow.expression=expr(d+1);
       require_integer(flow.expression);
       expect(";");
@@ -1531,6 +1538,8 @@ class Parser {
       flow.after=parse_flow(flows,d+1,allow_bindings);
       binding->second.source=previous;
       flow.falls=flows.at(static_cast<std::size_t>(flow.after)).falls;
+    } else if(!prefixed && int_locals_.contains(token_.text) && peek_next()=="=") {
+      needs_arrow(token_.text);
     } else if(!prefixed && conditional_marker()) {
       if(current_->returns_void) fail("void callable cannot return a value");
       const bool explicit_selector=token_.text.back()=='=';
@@ -1609,7 +1618,8 @@ class Parser {
         const auto binding=int_locals_.find(name);
         if(binding==int_locals_.end() || !binding->second.writable)
           fail("guarded update requires a mutable int local");
-        if(explicit_set)expect_update(); else expect("=");
+        if(!explicit_set) needs_arrow(name);
+        expect_arrow(name);
         const int updated=expr(d+1);
         require_integer(updated);
         expect(";");

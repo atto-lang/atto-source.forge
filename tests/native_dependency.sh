@@ -70,3 +70,21 @@ int atto_native_launch_bytes(int argc, char **argv, const char *package,
 C
 "${CC:-cc}" -std=c17 -Wall -Wextra -Werror "$tmp/bytes.s" "$tmp/check-bytes.c" -o "$tmp/byte-guest"
 "$tmp/byte-guest" probe
+
+printf 'import codecs from "native:reverse"; pub fnc main(Bytes data): Bytes { return codecs.reverse_blocking(data); }\n' > "$input"
+buffer_emit() {
+    "$1" --native-dep-v1 "$2" reverse reverse_blocking "$hash" "$input" 'bytes->bytes'
+}
+reject buffer_emit "$tmp/tenant" regular
+reject buffer_emit "$driver" tenant
+buffer_emit "$driver" regular > "$tmp/buffer.s"
+cat > "$tmp/check-buffer.c" <<'C'
+#include <string.h>
+int atto_native_launch_buffer(int argc, char **argv, const char *package,
+                              const char *symbol, const char *digest) {
+    return !(argc == 2 && !strcmp(argv[1],"probe") && !strcmp(package,"reverse")
+        && !strcmp(symbol,"reverse_blocking") && strlen(digest)==64 && strspn(digest,"0")==64);
+}
+C
+"${CC:-cc}" -std=c17 -Wall -Wextra -Werror "$tmp/buffer.s" "$tmp/check-buffer.c" -o "$tmp/buffer-guest"
+"$tmp/buffer-guest" probe

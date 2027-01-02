@@ -52,6 +52,39 @@ int main(){
 `;
 try{
   const first=compile(source);assert.deepEqual(first,compile(source));
+  const schema='define durable actor Counter as state { let int count: 0; let int limit: 1000; } end';
+  const previous='define durable actor Counter as state count: int = 0; state limit: int = 1000; end';
+  function codec(text,ok=true){
+    const input=join(dir,'schema.atto');
+    writeFileSync(input,text);
+    const output=join(dir,'schema.cpp');
+    rmSync(output,{force:true});
+    const r=run(compiler,['--durable-scalar-codec-v1',input,'-o',output]);
+    assert.equal(r.status,ok?0:2,r.stderr);
+    assert.equal(existsSync(output),ok);
+    if(!ok){assert.ok(r.stderr.trim());return;}
+    return readFileSync(output);
+  }
+  assert.deepEqual(codec(schema),codec(previous));
+  for(const bad of [schema.replace('limit','count'),schema.replace('1000','9223372036854775808'),
+    schema.replace('}',''),schema.replace('1000','load()')])codec(bad,false);
+  const canonical=`define durable actor Counter as
+  state {
+    let int count: 0;
+  }
+  receive(ActorMail<int> mail): void using state.write {
+    self.handle_state(critical-write |s| -> { set s.count += mail.value; });
+  }
+end`;
+  const expanded=canonical.replace('+=','<- s.count +');
+  for(const text of [canonical,expanded])assert.deepEqual(first,compile(text));
+  for(const bad of [
+    canonical.replace(' using state.write',''),canonical.replace('state.write','state.read'),
+    canonical.replace('): void',') -> void'),canonical.replace('set ', ''),
+    canonical.replace('+=','+ ='),expanded.replace('<-','< -'),
+    canonical.replace('critical-write','critical-read'),canonical.replace('s.count','self.count'),
+    expanded.replace('s.count +','s.balance +'),canonical.replace('+=','= s.count +'),
+  ])compile(bad,true,false);
   const renamed=compile(source.replaceAll('count','balance').replaceAll('mail','event'));
   assert.notDeepEqual(first,renamed);
   writeFileSync(join(dir,'driver.cpp'),driver);

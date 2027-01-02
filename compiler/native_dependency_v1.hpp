@@ -96,8 +96,28 @@ public:
     void finish() { skip(); require(input.empty()); }
 };
 
+#if defined(__linux__) && defined(__aarch64__) && !defined(ATTO_TENANT_ONLY)
+// AAPCS64 preserves main's argc and argv in w0 and x1. The fixed launcher
+// tail branch keeps the original link register and stack alignment.
+inline void arm_entry(View package, View symbol, View hash, View plan = {}) {
+    std::cout << ".section .rodata\n.Lpkg: .asciz \"" << package
+              << "\"\n.Lsym: .asciz \"" << symbol << "\"\n.Lhash: .asciz \"" << hash << "\"\n";
+    if (!plan.empty()) std::cout << ".Lplan: .asciz \"" << plan << "\"\n";
+    std::cout << ".text\n.balign 4\n.globl main\n.type main,%function\nmain:\n"
+                 " adrp x2, .Lpkg\n add x2, x2, :lo12:.Lpkg\n"
+                 " adrp x3, .Lsym\n add x3, x3, :lo12:.Lsym\n"
+                 " adrp x4, .Lhash\n add x4, x4, :lo12:.Lhash\n";
+    if (!plan.empty()) std::cout << " adrp x5, .Lplan\n add x5, x5, :lo12:.Lplan\n";
+}
+inline int arm_finish() {
+    std::cout << ".size main,.-main\n.ltorg\n"
+                 ".section .note.GNU-stack,\"\",%progbits\n" << std::flush;
+    return std::cout ? 0 : 1;
+}
+#endif
+
 inline int run(int argc, char **argv) {
-#if defined(__linux__) && defined(__x86_64__) && !defined(ATTO_TENANT_ONLY)
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__)) && !defined(ATTO_TENANT_ONLY)
     const bool session = argc == 7 && View(argv[1]) == "--native-session-v1";
     const bool buffer = argc == 8 && View(argv[7]) == "bytes->bytes";
     if ((!buffer && argc != 7) || (!session && View(argv[1]) != "--native-dep-v1") || View(argv[2]) != "regular")
@@ -115,6 +135,11 @@ inline int run(int argc, char **argv) {
             require(package == "archive_store" && symbol == "session_blocking");
             require(atto_native::handle_plan(source,plan) && !plan.empty() && plan.size() <= 1024 &&
                     plan.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789") == View::npos);
+#if defined(__aarch64__)
+            arm_entry(package, symbol, hash, plan);
+            std::cout << " b atto_native_launch_session\n";
+            return arm_finish();
+#else
             // System V AMD64 leaves argc/argv in edi/rsi. Plan is argument six.
             std::cout << ".section .rodata\n.Lpkg: .asciz \"" << package
                       << "\"\n.Lsym: .asciz \"" << symbol << "\"\n.Lhash: .asciz \"" << hash
@@ -125,6 +150,7 @@ inline int run(int argc, char **argv) {
                          " jmp atto_native_launch_session@PLT\n.size main,.-main\n"
                          ".section .note.GNU-stack,\"\",@progbits\n" << std::flush;
             return std::cout ? 0 : 1;
+#endif
         }
         r.take("import");
         const auto alias = r.name();
@@ -159,6 +185,19 @@ inline int run(int argc, char **argv) {
         for (auto word : {")",";","}"}) r.take(word);
         r.finish();
 
+#if defined(__aarch64__)
+        arm_entry(package, symbol, hash);
+        if (bytes) {
+            std::cout << (buffer ? " b atto_native_launch_buffer\n"
+                                 : " b atto_native_launch_bytes\n");
+        } else {
+            // Only parsed i64 values enter the assembler's literal pool.
+            std::cout << " ldr x5, =" << std::to_string(a)
+                      << "\n ldr x6, =" << std::to_string(b)
+                      << "\n b atto_native_launch\n";
+        }
+        return arm_finish();
+#else
         // System V AMD64: argc/argv stay in edi/rsi. The five-argument
         // byte launcher uses a tail jump, preserving stack alignment.
         std::cout << ".section .rodata\n.Lpkg: .asciz \"" << package
@@ -178,6 +217,7 @@ inline int run(int argc, char **argv) {
         std::cout << ".size main,.-main\n"
                      ".section .note.GNU-stack,\"\",@progbits\n" << std::flush;
         return std::cout ? 0 : 1;
+#endif
     } catch (const std::exception&) {
         std::cerr << "E_NATIVE_SOURCE\n";
         return 1;
