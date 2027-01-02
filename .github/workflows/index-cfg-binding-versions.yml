@@ -37,7 +37,7 @@ jobs:
           set -euo pipefail
           test "$(git rev-parse HEAD)" = "$EXPECTED"
           git log -1 --format='SOURCE_HEAD_TREE %H %T'
-          test "$(git hash-object verification/index_cfg_binding_versions.py)" = aa72fa4efe43c8e22f7ef60e9cad590b67e391ba
+          test "$(git hash-object verification/index_cfg_binding_versions.py)" = ac18d169bee10d09ffc444e339ce981e326e9743
           cmake -S . -B "$RUNNER_TEMP/build" -DCMAKE_CXX_COMPILER="$CXX" -DCMAKE_BUILD_TYPE=Release
           cmake --build "$RUNNER_TEMP/build" --target oresforge --parallel 2
           python3 verification/index_cfg_binding_versions.py "$RUNNER_TEMP/build/oresforge" "$CXX"
