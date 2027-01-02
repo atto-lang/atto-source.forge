@@ -25,12 +25,12 @@ cmp "$tmp/canonical_formal_forward_implicit.s" "$tmp/canonical_formal_forward_ex
 cmp "$tmp/canonical_formal_forward_implicit.arm.s" "$tmp/canonical_formal_forward_explicit.arm.s"
 src="$root/fixtures/canonical-formal-forwarding/canonical_formal_forward_implicit.atto"
 sed 's/process(borrow! data)/process(data)/' "$src" > "$tmp/bare-owner.atto"
-sed 's/borrow! Data/Data/g' "$src" > "$tmp/plain-formal.atto"
-sed 's/borrow! Data/borrow ! Data/g' "$src" > "$tmp/spaced-bang.atto"
-sed 's/borrow! Data/borrow! mut Data/g' "$src" > "$tmp/mutable-formal.atto"
+sed 's/(Data data)/(borrow! Data data)/g' "$src" > "$tmp/legacy-formal.atto"
+sed 's/(Data data)/(borrow ! Data data)/g' "$src" > "$tmp/spaced-bang.atto"
+sed 's/(Data data)/(mut Data data)/g' "$src" > "$tmp/mutable-formal.atto"
 sed 's/calculate(data)/calculate(borrow! mut data)/' "$src" > "$tmp/mutable-actual.atto"
 sed 's/calculate(data)/calculate(other)/' "$src" > "$tmp/unknown-owner.atto"
-for kind in bare-owner plain-formal spaced-bang mutable-formal mutable-actual unknown-owner; do
+for kind in bare-owner legacy-formal spaced-bang mutable-formal mutable-actual unknown-owner; do
   rc=0
   timeout 10s "$compiler" emit-readonly-asm x86_64 "$tmp/$kind.atto" > "$tmp/bad.s" 2> "$tmp/bad.err" || rc=$?
   test "$rc" = 1
