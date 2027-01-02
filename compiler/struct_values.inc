@@ -13,13 +13,15 @@ class StructValues {
     std::shared_ptr<const std::vector<Value>> fields;
     explicit Value(Name t = "", int i = -1) : type(std::move(t)), slot(i) {}
   };
+  struct Cursor { Token token; std::size_t at; };
   struct Formal {
     Name type, name;
     std::optional<Value> fallback, when_none;
+    std::optional<Cursor> default_start;
+    std::size_t default_end=0;
   };
   using Formals = std::vector<Formal>;
   using Env = std::unordered_map<Name,Value>;
-  struct Cursor { Token token; std::size_t at; };
   struct Member {
     Name owner, name, result;
     Formals params;
@@ -28,6 +30,8 @@ class StructValues {
   };
   std::unordered_map<Name,Formals> shapes;
   std::vector<Member> members;
+  using Family=std::vector<const Member*>;
+  std::unordered_map<Name,std::unordered_map<Name,Family>> families;
   // Member storage is fixed before the first body is checked. Track the
   // selected specialization, so overloads can delegate to one another.
   std::unordered_set<const Member*> active;
@@ -111,23 +115,12 @@ class StructValues {
     if (!expected.empty()) require(v,expected);
     return v;
   }
-  Value default_value(const Name& t) {
-    if (option(t)) return option_literal(t,true);
-    if (t=="int") {
-      Value v("int");
-      if (p.tok_.kind!=Kind::Number && !at("-")) p.error("E_TYPE: invalid integer default");
-      v.payload=p.aggregate_integer();
-      return v;
-    }
-    if (t!="bool" || !(at("true") || at("false"))) p.error("E_TYPE: invalid default");
-    return literal();
-  }
   bool punct(std::string_view word) {
     if (p.source_.substr(p.tok_.offset,word.size())!=word) return false;
     for (char c:word) need(std::string_view(&c,1));
     return true;
   }
-  Formal field(const Formals& prior,bool formal=false) {
+  Formal field(const Formals& prior,bool formal=false,Name label={}) {
     if (prior.size()>=32) p.error("E_SOURCE_LIMIT: too many slots");
     Name t;
     if (formal && take("Option")) {
@@ -136,9 +129,9 @@ class StructValues {
       t+="?";
     } else {
       t=type();
-      if (formal && scalar(t) && take("?")) t+="?";
+      if (formal && scalar(t) && p.source_.substr(p.tok_.offset,3)!="?" "?=" && take("?")) t+="?";
     }
-    Formal f{t,id(),{}, {}};
+    Formal f{t,label.empty()?id():label,{},{},{},0};
     if (find(prior,f.name)!=prior.size()) p.error("E_DUPLICATE: duplicate slot");
     return f;
   }
@@ -180,16 +173,39 @@ class StructValues {
     need("(");
     if (!take(")")) {
       do {
+        // Probe the label delimiter before committing to a type spelling.
+        Name label;
+        bool optional=false;
+        if (p.tok_.kind==Kind::Word) {
+          auto saved=mark();
+          p.next(); take("?");
+          bool first=at(":");
+          restore(saved);
+          if (first) { label=id(); optional=take("?"); need(":"); }
+        }
         inferred.emplace(p.tok_.text);
-        auto f=field(params,true);
-        bool optional=at("?") && p.source_.substr(p.tok_.offset,2)!="?=" &&
-                      p.source_.substr(p.tok_.offset,2)!="??" && take("?");
+        auto f=field(params,true,label);
+        if (label.empty())
+          optional=at("?") && p.source_.substr(p.tok_.offset,2)!="?=" &&
+                   p.source_.substr(p.tok_.offset,2)!="??" && take("?");
         if (option(f.type) && p.source_.substr(p.tok_.offset,3)!="?" "?=" &&
             (punct("?=") || punct("??")))
-          f.when_none=default_value(f.type);
+          f.when_none=option_literal(f.type,true);
         if (optional) {
-          if (punct("?" "?=")) f.fallback=default_value(f.type);
-          else if (option(f.type)) f.fallback=Value(f.type);
+          if (punct("?" "?=")) {
+            if (option(f.type)) f.fallback=option_literal(f.type,true);
+            else {
+              if (!scalar(f.type)) p.error("E_TYPE: scalar default required");
+              Env prior;
+              for (const auto& arg:params) prior.emplace(arg.name,Value(arg.type));
+              f.default_start=mark();
+              bool previous=checking;
+              checking=true;
+              require(expr(prior,false),f.type);
+              checking=previous;
+              f.default_end=p.tok_.offset;
+            }
+          } else if (option(f.type)) f.fallback=Value(f.type);
           else p.error("E_TYPE: missing scalar omission default");
         }
         params.push_back(std::move(f));
@@ -329,12 +345,10 @@ class StructValues {
   }
   struct Argument { Name label; Value value; };
   Value resolve(const Value& receiver,const Name& name,const std::vector<Argument>& args) {
-    std::vector<const Member*> group;
-    for (const auto& m:members) {
-      charge();
-      if (m.owner==receiver.type && m.name==name) group.push_back(&m);
-    }
-    if (group.empty()) p.error("E_TYPE: unknown member");
+    auto owner=families.find(receiver.type);
+    if (owner==families.end() || !owner->second.contains(name)) p.error("E_TYPE: unknown member");
+    const auto& group=owner->second.at(name);
+    for (std::size_t i=0;i<group.size();++i) charge();
     // A named argument must denote the same slot across all declarations
     // containing that slot. A shorter overload may lack it entirely.
     std::vector<std::size_t> slots;
@@ -370,7 +384,7 @@ class StructValues {
         if (params[j].type!=t && !(t=="None" && option(params[j].type))) typed=false;
       }
       for (std::size_t i=0;i<params.size();++i)
-        if (!bound[i] && !params[i].fallback) legal=false;
+        if (!bound[i] && !params[i].fallback && !params[i].default_start) legal=false;
       if (!legal) continue;
       if (!typed) { mismatch=true; continue; }
       bool full=std::all_of(bound,bound+params.size(),[](bool b){return b;});
@@ -390,8 +404,17 @@ class StructValues {
     }
     for (const auto& f:best->params) {
       if (env.contains(f.name)) continue;
-      auto v=f.fallback.value();
-      if (v.type=="int") v=emit({Op::Constant,v.payload.value()});
+      Value v;
+      if (f.default_start) {
+        auto saved=mark();
+        replay_bytes+=f.default_end-f.default_start->token.offset;
+        if (replay_bytes>8*1024*1024) p.error("E_SOURCE_LIMIT: struct default replay");
+        restore(*f.default_start);
+        v=expr(env,false);
+        require(v,f.type);
+        if (p.tok_.offset!=f.default_end) p.error("E_SYNTAX: invalid default");
+        restore(saved);
+      } else v=f.fallback.value();
       v.omitted=true;
       env.emplace(f.name,std::move(v));
     }
@@ -445,6 +468,7 @@ class StructValues {
       return product(name,std::move(values));
     }
     auto it=env.find(name);
+    if (it==env.end() && name=="self") p.error("E_STRUCT_INIT: self unavailable during construction");
     if (it==env.end()) p.error("E_TYPE: unknown binding");
     Value v=it->second;
     if (!take(".")) return v;
@@ -482,6 +506,8 @@ class StructValues {
         signature(owner,"",{},true);
       }
     }
+    // No further insertions can invalidate pointers after declaration collection.
+    for (const auto& m:members) families[m.owner][m.name].push_back(&m);
     checking=true;
     for (const auto& m:members) {
       if (!shapes.contains(m.owner)) p.error("E_TYPE: unknown member owner");
