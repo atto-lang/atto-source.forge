@@ -35,6 +35,25 @@ std::string read_file(const char* path) {
   return read_regular_source(path, 1024u * 1024u,
                              "source exceeds 1 MiB bootstrap limit");
 }
+using atto::state_machine_v1::ProgramParser;
+void check_source(const std::string& source) {
+  if (ProgramParser::starts_machine(source))
+    (void)oresforge::lower_machine_v1(source);
+  else
+    (void)oresforge::interpret(oresforge::parse_source(source));
+}
+std::vector<std::int64_t> call_arguments(int argc,char** argv) {
+  std::vector<std::int64_t> args;
+  for (int i=3;i<argc;++i) {
+    const std::string_view text(argv[i]);
+    std::int64_t value=0;
+    const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size())
+      throw std::runtime_error("invalid callable i64 argument");
+    args.push_back(value);
+  }
+  return args;
+}
 }
 int main(int argc,char** argv) {
   if (argc > 1 && (std::string_view(argv[1]) == "--native-dep-v1" ||
@@ -50,10 +69,7 @@ int main(int argc,char** argv) {
       return 2;
     }
     try {
-      // Existing stage-0 check semantics: evaluate bounded, pure, closed
-      // constant IR to check arithmetic; no runtime or actor entry, no output.
-      const auto program=oresforge::parse_source(read_file(argv[3]));
-      (void)oresforge::interpret(program);
+      check_source(read_file(argv[3]));
       return 0;
     } catch (const std::exception& e) {
       // Legacy errors do not distinguish unsupported from semantic rejection.
@@ -201,16 +217,22 @@ int main(int argc,char** argv) {
       return 0;
     }
     // Check the actual stage-0 scalar guest without publishing a result.
-    // This subset is pure and zero-argument, so checked interpretation also
-    // rejects constant arithmetic overflow, unlike an IR-only syntax check.
-    if (argc==3 && std::string(argv[1])=="check") {
-      auto program=oresforge::parse_source(read_file(argv[2]));
-      (void)oresforge::interpret(program);
+    if (argc==3 && std::string_view(argv[1])=="check") {
+      check_source(read_file(argv[2]));
       return 0;
     }
-    if (argc==3 && (std::string(argv[1])=="run" || std::string(argv[1])=="ir")) {
-      auto program=oresforge::parse_source(read_file(argv[2]));
-      if (std::string(argv[1])=="run") std::cout<<oresforge::interpret(program)<<'\n';
+    if ((argc>=3 && std::string_view(argv[1])=="run") ||
+        (argc==3 && std::string_view(argv[1])=="ir")) {
+      const auto source=read_file(argv[2]);
+      const bool run=std::string_view(argv[1])=="run";
+      if (run && ProgramParser::starts_machine(source)) {
+        const auto module=oresforge::lower_machine_v1(source);
+        std::cout<<oresforge::calls::interpret(module,call_arguments(argc,argv))<<'\n';
+        return std::cout.flush() ? 0 : 2;
+      }
+      if (argc!=3) throw std::runtime_error("scalar main takes no arguments");
+      auto program=oresforge::parse_source(source);
+      if (run) std::cout<<oresforge::interpret(program)<<'\n';
       else {
         // Today all admitted source expressions are compile-time i64 values.
         // Structural IR verification alone misses overflow: do not publish
@@ -270,15 +292,7 @@ int main(int argc,char** argv) {
       auto program=std::string_view(argv[1])=="run-machine-v1"
         ? oresforge::lower_machine_v1(read_file(argv[2]))
         : oresforge::calls::parse(read_file(argv[2]));
-      std::vector<std::int64_t> args;
-      for (int i=3;i<argc;++i) {
-        const std::string_view text(argv[i]);
-        std::int64_t value=0;
-        const auto parsed=std::from_chars(text.data(),text.data()+text.size(),value);
-        if(parsed.ec!=std::errc{} || parsed.ptr!=text.data()+text.size())
-          throw std::runtime_error("invalid callable i64 argument");
-        args.push_back(value);
-      }
+      const auto args=call_arguments(argc,argv);
       if(std::string(argv[1])=="run-effect-calls") {
         const auto result=oresforge::calls::interpret_effect(program,args);
         std::cout<<result.value<<' '<<result.tag<<' '<<static_cast<std::uint64_t>(result.effect)<<'\n';
@@ -403,12 +417,15 @@ int main(int argc,char** argv) {
     }
     if (argc==4 && std::string(argv[1])=="emit-asm") {
       auto target=oresforge::parse_arch(argv[2]);
-      auto program=oresforge::parse_source(read_file(argv[3]));
-      std::cout<<oresforge::emit_asm(program,target);
+      const auto source=read_file(argv[3]);
+      if (ProgramParser::starts_machine(source))
+        std::cout<<oresforge::calls::emit_asm(oresforge::lower_machine_v1(source),target);
+      else
+        std::cout<<oresforge::emit_asm(oresforge::parse_source(source),target);
       std::cout.flush();
       return 0;
     }
-    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run|ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
+    std::cerr<<"usage: oresforge check <file.atto|file.ores> | run <file.atto|file.ores> [machine-i64-args...] | ir <file.atto|file.ores> | emit-asm <arch> <file.atto|file.ores> | run-runtime <file.atto|file.ores> [i64-args...] | ir-runtime <file.atto|file.ores> | emit-runtime-asm <arch> <file.atto|file.ores> | run-calls|run-result-calls|run-option-calls|run-effect-calls <file.atto|file.ores> [i64-args...] | emit-readonly-asm <arch> <file.atto> | emit-growing-array-asm-v1 x86_64 <file.atto> | emit-sequence-asm x86_64 <file.atto> | emit-sequence-heap32-asm-v1 x86_64 <file.atto> | emit-call-asm-args x86_64 <file.atto> <1..4> | emit-call-asm x86_64 <file.atto|file.ores> | emit-stack-guarded-call-asm-v1 x86_64 <file.atto|file.ores> | ir-alloc <file.atto|file.ores> | emit-alloc-asm x86_64 <file.atto|file.ores> | run-machine-v1 <file.atto> <i64>... | emit-machine-asm-v1 x86_64 <file.atto> | machine-graph-v1 <file.atto> | --select-arms-v1 run <file.atto> | --select-arms-v1 emit-asm <arch> <file.atto> | actor-ir <file.atto> | run-actor-main <file.atto> | run-actor <file.atto> <i64-message>...\n";
     return 2;
   } catch (const std::exception& e) {
     std::cerr<<"oresforge: "<<e.what()<<'\n';
